@@ -177,6 +177,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       flips: signFlips(before, state),
       actions,
       recalled,
+      notable: [],
       now,
     });
     pendingReasons = [];

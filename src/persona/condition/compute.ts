@@ -1,7 +1,7 @@
 import { CONDITION_BASELINE_LIMIT, CONDITION_GAIN_RANGE, WEEKDAY_STRESS_MULTIPLIERS } from "../tuning.js";
 import { daysBetween, localDateKey, weekdayOf } from "./dates.js";
 import { holidayPhase } from "./holidays.js";
-import type { ConditionEffect, ConditionSheet, WeekdayKey } from "./sheet.js";
+import type { ConditionEffect, ConditionSheet, RareEventSpec, WeekdayKey } from "./sheet.js";
 import type { ConditionState } from "./state.js";
 
 export interface Condition {
@@ -50,6 +50,18 @@ export function noCondition(now: Date): Condition {
   };
 }
 
+/** 오늘 진행 중인 드문 사건. startOn <= today <= endOn이고 시트에 id가 있을 때만. */
+export function activeRareEvent(
+  sheet: ConditionSheet,
+  state: ConditionState,
+  today: string,
+): { spec: RareEventSpec; startOn: string; endOn: string } | null {
+  const active = state.activeEvent;
+  if (!active || active.startOn > today || today > active.endOn) return null;
+  const spec = sheet.rareEvents.find((candidate) => candidate.id === active.id);
+  return spec ? { spec, startOn: active.startOn, endOn: active.endOn } : null;
+}
+
 export function computeCondition(input: ConditionInput): Condition {
   const { sheet, state, now, extraHolidays } = input;
   if (!sheet) return noCondition(now);
@@ -94,13 +106,10 @@ export function computeCondition(input: ConditionInput): Condition {
     sources.push(`주기 ${Math.cos(angle) >= 0 ? "상승" : "하강"} 구간`);
   }
 
-  const active = state.activeEvent;
-  if (active && active.startOn <= today && today <= active.endOn) {
-    const event = sheet.rareEvents.find((candidate) => candidate.id === active.id);
-    if (event) {
-      effects.push(event.effect);
-      notable.push(`${event.label} ${daysBetween(active.startOn, today) + 1}일째`);
-    }
+  const rareEvent = activeRareEvent(sheet, state, today);
+  if (rareEvent) {
+    effects.push(rareEvent.spec.effect);
+    notable.push(`${rareEvent.spec.label} ${daysBetween(rareEvent.startOn, today) + 1}일째`);
   }
 
   if (phase) {
