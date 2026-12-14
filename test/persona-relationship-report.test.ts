@@ -153,14 +153,16 @@ describe("formatRelationshipReport", () => {
     expect(text.endsWith("기본값")).toBe(true);
   });
 
-  it("규칙이 달라도 바뀜 이력이 없으면 날짜를 빼고, 여러 이력이면 가장 최근 날짜를 쓴다", () => {
+  it("규칙이 달라도 바뀜 이력이 없으면 날짜를 뺀다", () => {
     const file = withNegativeFactor(baseFile());
     file.history = [];
-    expect(formatRelationshipReport({ file, experiences: EXPERIENCES })).toContain(
-      "  적용 중인 규칙: 기본값 + experience.negativeFactor 0.7",
-    );
-    expect(formatRelationshipReport({ file, experiences: EXPERIENCES })).not.toContain("부터");
+    const text = formatRelationshipReport({ file, experiences: EXPERIENCES });
+    expect(text).toContain("  적용 중인 규칙: 기본값 + experience.negativeFactor 0.7");
+    expect(text).not.toContain("부터");
+  });
 
+  it("바뀜 이력이 여러 개면 가장 최근 날짜를 쓴다", () => {
+    const file = withNegativeFactor(baseFile());
     file.history = [
       { at: at(12, 5), kind: "rulesChanged", detail: "a" },
       { at: at(12, 20), kind: "rulesChanged", detail: "b" },

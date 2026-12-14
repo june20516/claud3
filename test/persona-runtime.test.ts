@@ -818,6 +818,18 @@ describe("관계 연결", () => {
     expect(stressOf(runtime, "도구 실패")[0]).toBeCloseTo(4);
   });
 
+  it("친밀도에 따라 인격을 향한 칭찬 dopamine 증가 배율(0 → 1, 100 → 1.3)이 달라진다", async () => {
+    // 이벤트 변화량 dopamine 8에 배율을 곱하고, 칭찬의 stress −4가 커플링으로 dopamine +1.2를 더한다.
+    const praiseDopamine = async (intimacy: number): Promise<number> => {
+      const { runtime, call } = withRelationship({ snapshot: () => snapshotOf({ intimacy }) });
+      await call(prompt("정말 잘했어요"));
+      return runtime.snapshot().state.recentReasons.find((reason) => reason.text === "칭찬")?.dopamine ?? 0;
+    };
+    expect(await praiseDopamine(0)).toBeCloseTo(8 * 1 + 1.2);
+    expect(await praiseDopamine(50)).toBeCloseTo(8 * 1.15 + 1.2);
+    expect(await praiseDopamine(100)).toBeCloseTo(8 * 1.3 + 1.2);
+  });
+
   it("컨디션 배율과 곱한 뒤 0.5~2로 자르고, 대상이 아니면 컨디션 배율만 쓴다", async () => {
     const rules: RelationshipRules = {
       ...DEFAULT_RELATIONSHIP_RULES,
@@ -888,6 +900,17 @@ describe("관계 연결", () => {
   it("함께한 날 저장이 끝나지 않아도 UserPromptSubmit 훅은 끝난다", async () => {
     const { call } = withRelationship({ addTogetherDay: () => new Promise<void>(() => undefined) });
     expect(contextOf(await call(prompt("안녕")))).toMatch(/^\[라피 상태\]/);
+  });
+
+  it("함께한 날 저장이 reject해도 한 번만 경고하고 턴은 그대로다", async () => {
+    const { call, warnings } = withRelationship(
+      { addTogetherDay: () => Promise.reject(new Error("저장 고장")) },
+      new Date(2026, 11, 14, 23, 59),
+    );
+    expect(contextOf(await call(prompt("안녕")))).toMatch(/^\[라피 상태\]/);
+    await call(prompt("다음"));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(warnings).toEqual(["인격 관계 처리 오류: 저장 고장"]);
   });
 
   it("스냅샷 읽기가 던지면 한 번만 경고하고, 턴은 그대로이며 그 이벤트는 컨디션 배율만 쓴다", async () => {

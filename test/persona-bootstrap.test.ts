@@ -246,7 +246,8 @@ describe("openPersona", () => {
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
       expect(await readdir(conditionStatePath("rapi", dir))).toEqual([]);
-      expect((await readdir(dir)).filter((name) => name.includes("condition-state"))).toEqual(["rapi.condition-state.json"]);      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
+      expect((await readdir(dir)).filter((name) => name.includes("condition-state"))).toEqual(["rapi.condition-state.json"]);
+      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
     });
 
     it("기억 파일을 읽지 못해 기억 없이 여는 경로에서도 컨디션이 붙는다", async () => {

@@ -537,11 +537,13 @@ describe("/relationship", () => {
   });
 
   it("recompute도 같다", async () => {
-    const { context, relationship, askQuestions } = relationshipContext();
+    const controller = new AbortController();
+    const { context, relationship, askQuestions } = relationshipContext({ commandSignal: controller.signal });
     await runCommand(command("relationship", "recompute"), context);
     const io = relationship.recompute.mock.calls[0]![0];
     expect(io.ask).toBe(askQuestions);
     expect(io.print).toBe(context.print);
+    expect(io.signal).toBe(controller.signal);
   });
 
   it.each(["review", "recompute"])("%s는 턴이 실행 중이면 시작하지 않는다", async (argument) => {

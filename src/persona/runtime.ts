@@ -245,7 +245,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     }
     notedTogetherDays.add(today);
     try {
-      void relationship.addTogetherDay(today);
+      void relationship.addTogetherDay(today).catch(warnRelationship);
     } catch (error) {
       warnRelationship(error);
     }
