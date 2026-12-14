@@ -1,0 +1,131 @@
+import { CONDITION_BASELINE_LIMIT, CONDITION_GAIN_RANGE, WEEKDAY_STRESS_MULTIPLIERS } from "../tuning.js";
+import { daysBetween, localDateKey, weekdayOf } from "./dates.js";
+import { holidayPhase } from "./holidays.js";
+import type { ConditionEffect, ConditionSheet, WeekdayKey } from "./sheet.js";
+import type { ConditionState } from "./state.js";
+
+export interface Condition {
+  baseline: { stress: number; dopamine: number };
+  stressGain: number;
+  dopamineGain: number;
+  /** 드문 사건·연휴 문구. 평범한 날은 []. */
+  notable: string[];
+  /** `/condition` 표시용 출처. */
+  sources: string[];
+}
+
+export interface ConditionInput {
+  sheet: ConditionSheet | null;
+  state: ConditionState;
+  now: Date;
+  extraHolidays: readonly string[];
+}
+
+const WEEKDAY_NAMES = ["일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"] as const;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function minutesOf(time: string): number {
+  const [hour, minute] = time.split(":").map(Number);
+  return hour * 60 + minute;
+}
+
+/** start 이상 end 미만. end < start면 자정을 넘긴다. */
+function inWindow(minute: number, start: string, end: string): boolean {
+  const from = minutesOf(start);
+  const to = minutesOf(end);
+  return from <= to ? minute >= from && minute < to : minute >= from || minute < to;
+}
+
+/** 시트가 없을 때의 컨디션. 요일 stress 배율만 지금 동작과 같게 둔다. */
+export function noCondition(now: Date): Condition {
+  return {
+    baseline: { stress: 0, dopamine: 0 },
+    stressGain: WEEKDAY_STRESS_MULTIPLIERS[now.getDay()] ?? 1,
+    dopamineGain: 1,
+    notable: [],
+    sources: [],
+  };
+}
+
+export function computeCondition(input: ConditionInput): Condition {
+  const { sheet, state, now, extraHolidays } = input;
+  if (!sheet) return noCondition(now);
+
+  const today = localDateKey(now);
+  const minute = now.getHours() * 60 + now.getMinutes();
+  const weekday = weekdayOf(today);
+  const effects: ConditionEffect[] = [];
+  const sources: string[] = [];
+  const notable: string[] = [];
+  let cycleStress = 0;
+  let cycleDopamine = 0;
+
+  for (const window of sheet.daily) {
+    if (!inWindow(minute, window.start, window.end)) continue;
+    effects.push(window.effect);
+    sources.push(`${window.start}~${window.end} 시간대`);
+  }
+
+  const weekdayEffect = sheet.weekdays[String(weekday) as WeekdayKey];
+  if (weekdayEffect) {
+    effects.push(weekdayEffect);
+    sources.push(WEEKDAY_NAMES[weekday]);
+  }
+
+  const month = now.getMonth() + 1;
+  for (const season of sheet.seasons) {
+    if (!season.months.includes(month)) continue;
+    effects.push(season.effect);
+    sources.push(`${season.months.join("·")}월`);
+  }
+
+  const phase = holidayPhase(today, extraHolidays);
+  const holidayEffect = phase ? sheet.holidays[phase.phase] : undefined;
+  if (holidayEffect) effects.push(holidayEffect);
+
+  const elapsedDays = daysBetween(localDateKey(new Date(sheet.createdAt)), today);
+  for (const cycle of sheet.cycles) {
+    const angle = (2 * Math.PI * elapsedDays) / cycle.periodDays;
+    cycleStress += cycle.amplitude.stress * Math.sin(angle);
+    cycleDopamine += cycle.amplitude.dopamine * Math.sin(angle);
+    sources.push(`주기 ${Math.cos(angle) >= 0 ? "상승" : "하강"} 구간`);
+  }
+
+  const active = state.activeEvent;
+  if (active && active.startOn <= today && today <= active.endOn) {
+    const event = sheet.rareEvents.find((candidate) => candidate.id === active.id);
+    if (event) {
+      effects.push(event.effect);
+      notable.push(`${event.label} ${daysBetween(active.startOn, today) + 1}일째`);
+    }
+  }
+
+  if (phase) {
+    const label = { eve: `내일부터 ${phase.name} 연휴`, day: `${phase.name} 연휴`, after: `${phase.name} 연휴 끝` };
+    notable.push(label[phase.phase]);
+  }
+
+  let stress = cycleStress;
+  let dopamine = cycleDopamine;
+  let stressGain = 1;
+  let dopamineGain = 1;
+  for (const effect of effects) {
+    stress += effect.baseline?.stress ?? 0;
+    dopamine += effect.baseline?.dopamine ?? 0;
+    stressGain *= effect.stressGain ?? 1;
+    dopamineGain *= effect.dopamineGain ?? 1;
+  }
+
+  const limit = CONDITION_BASELINE_LIMIT;
+  const [minGain, maxGain] = CONDITION_GAIN_RANGE;
+  return {
+    baseline: { stress: clamp(stress, -limit, limit), dopamine: clamp(dopamine, -limit, limit) },
+    stressGain: clamp(stressGain, minGain, maxGain),
+    dopamineGain: clamp(dopamineGain, minGain, maxGain),
+    notable,
+    sources,
+  };
+}
