@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { initialMood } from "../src/persona/mood.js";
 import type { MoodState } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
-import { parseMemoryStatusLevel, signalEvents } from "../src/persona/signals.js";
+import { cpuUsageBetween, parseMemoryStatusLevel, signalEvents } from "../src/persona/signals.js";
 import type { SignalSources } from "../src/persona/signals.js";
 
 const PROFILE = JSON.parse(
@@ -53,6 +53,14 @@ describe("signalEvents", () => {
     ]);
   });
 
+  it("darwin처럼 CPU 사용률을 읽는 출처가 있으면 loadavg 대신 사용률이 0.8을 넘을 때만 cpuBusy", async () => {
+    const busyLoad = { loadAverage1m: 8 };
+    const at = (usage: number | undefined) => sources({ ...busyLoad, readCpuUsage: async () => usage });
+    expect(await signalEvents(freshState(WEDNESDAY_10), PROFILE, at(0.9), false)).toEqual([{ kind: "cpuBusy" }]);
+    expect(await signalEvents(freshState(WEDNESDAY_10), PROFILE, at(0.3), false)).toEqual([]);
+    expect(await signalEvents(freshState(WEDNESDAY_10), PROFILE, at(undefined), false)).toEqual([]);
+  });
+
   it("주말 세션의 첫 입력에만 weekendStart", async () => {
     const weekend = sources({ now: SATURDAY });
     expect(await signalEvents(freshState(SATURDAY), PROFILE, weekend, true)).toEqual([{ kind: "weekendStart" }]);
@@ -68,5 +76,19 @@ describe("signalEvents", () => {
   it("마지막 갱신 후 8시간이 넘었으면 returnAfterBreak", async () => {
     const longAgo = initialMood(new Date(WEDNESDAY_10.getTime() - 9 * 3_600_000));
     expect(await signalEvents(longAgo, PROFILE, sources(), false)).toEqual([{ kind: "returnAfterBreak" }]);
+  });
+});
+
+describe("cpuUsageBetween", () => {
+  const before = { idle: 100, total: 200 };
+
+  it("1 − idle 증가분 ÷ 전체 증가분", () => {
+    expect(cpuUsageBetween(before, { idle: 110, total: 300 })).toBeCloseTo(0.9);
+    expect(cpuUsageBetween(before, { idle: 170, total: 300 })).toBeCloseTo(0.3);
+  });
+
+  it("증가분이 0이거나 줄었으면 undefined", () => {
+    expect(cpuUsageBetween(before, before)).toBeUndefined();
+    expect(cpuUsageBetween(before, { idle: 90, total: 150 })).toBeUndefined();
   });
 });

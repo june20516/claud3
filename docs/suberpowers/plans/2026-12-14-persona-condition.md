@@ -1,6 +1,6 @@
 # 인격 컨디션 Implementation Plan
 
-> **agentic worker에게:** REQUIRED SUB-SKILL: 이 plan을 task 단위로 구현하려면 suberpower:subagent-driven-development(권장) 또는 suberpower:executing-plans를 사용하세요. Step은 추적을 위해 checkbox(`- [x]`) 문법을 사용합니다.
+> **agentic worker에게:** REQUIRED SUB-SKILL: 이 plan을 task 단위로 구현하려면 suberpower:subagent-driven-development(권장) 또는 suberpower:executing-plans를 사용하세요. Step은 추적을 위해 checkbox(`- [ ]`) 문법을 사용합니다.
 
 **Goal:** 인격별 컨디션 시트(하루 리듬·요일·계절·연휴·주기·드문 사건)로 기분의 감쇠 기준점과 증가분 배율을 기울이고, 같은 이벤트 반복에 체감 감소를 걸어 포화를 막으며, `/condition`·`/condition-create` 명령을 더한다.
 
