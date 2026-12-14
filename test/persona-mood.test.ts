@@ -3,15 +3,17 @@ import { describe, expect, it } from "vitest";
 import {
   advanceExtremeTurns,
   applyEvent,
+  DAMPED_EVENT_KINDS,
   decay,
   initialMood,
   isWorkTime,
   parseMoodState,
   readMood,
   rememberPrompt,
+  repeatFactor,
   signFlips,
 } from "../src/persona/mood.js";
-import type { MoodEvent, MoodState } from "../src/persona/mood.js";
+import type { EventModifiers, MoodEvent, MoodState } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 
 const PROFILE = JSON.parse(
@@ -33,8 +35,18 @@ function profileWith(overrides: Partial<PersonaProfile>): PersonaProfile {
   return { ...PROFILE, ...overrides };
 }
 
-function apply(state: MoodState, events: MoodEvent[], profile = PROFILE, now = WEDNESDAY): MoodState {
-  return events.reduce((current, event) => applyEvent(current, event, profile, now), state);
+function apply(
+  state: MoodState,
+  events: MoodEvent[],
+  profile = PROFILE,
+  now = WEDNESDAY,
+  modifiers?: EventModifiers,
+): MoodState {
+  return events.reduce((current, event) => applyEvent(current, event, profile, now, modifiers), state);
+}
+
+function modifiers(overrides: Partial<EventModifiers> = {}): EventModifiers {
+  return { stressGain: 1, dopamineGain: 1, repeatCount: 0, ...overrides };
 }
 
 describe("applyEvent", () => {
@@ -76,10 +88,47 @@ describe("applyEvent", () => {
     expect(apply(mood(), [{ kind: "praise" }], sensitive).dopamine).toBeCloseTo(6.4);
   });
 
-  it("요일 배율은 stress 증가분에만 곱한다 (월 ×1.2, 금 ×0.8)", () => {
-    expect(apply(mood(), [{ kind: "toolFailure" }], PROFILE, MONDAY).stress).toBeCloseTo(4.8);
-    expect(apply(mood(), [{ kind: "toolFailure" }], PROFILE, FRIDAY).stress).toBeCloseTo(3.2);
-    expect(apply(mood(), [{ kind: "toolSuccess" }], PROFILE, MONDAY).stress).toBeCloseTo(-1);
+  it("stressGain은 stress 증가분에만 곱한다 (월 1.2, 금 0.8)", () => {
+    const monday = modifiers({ stressGain: 1.2 });
+    const friday = modifiers({ stressGain: 0.8 });
+    expect(apply(mood(), [{ kind: "toolFailure" }], PROFILE, MONDAY, monday).stress).toBeCloseTo(4.8);
+    expect(apply(mood(), [{ kind: "toolFailure" }], PROFILE, FRIDAY, friday).stress).toBeCloseTo(3.2);
+    expect(apply(mood(), [{ kind: "toolSuccess" }], PROFILE, MONDAY, monday).stress).toBeCloseTo(-1);
+  });
+
+  it("modifiers를 안 넘기면 월요일이어도 배율 1이다", () => {
+    expect(apply(mood(), [{ kind: "toolFailure" }], PROFILE, MONDAY).stress).toBeCloseTo(4);
+  });
+
+  it("stressGain 1.5는 insult(+10)를 +15로, praise(−4)는 그대로 둔다", () => {
+    const gain = modifiers({ stressGain: 1.5 });
+    expect(apply(mood(), [{ kind: "insult" }], PROFILE, WEDNESDAY, gain).stress).toBeCloseTo(15);
+    expect(apply(mood(), [{ kind: "praise" }], PROFILE, WEDNESDAY, gain).stress).toBeCloseTo(-4);
+  });
+
+  it("dopamineGain 0.5는 praise의 dopamine +8을 +4로 줄인다 (커플링 전)", () => {
+    const next = apply(mood(), [{ kind: "praise" }], PROFILE, WEDNESDAY, modifiers({ dopamineGain: 0.5 }));
+    // 고유분 4 + 커플링 0.3 × 4
+    expect(next.dopamine).toBeCloseTo(5.2);
+  });
+
+  it("repeatCount 2는 testPassed를 0.5배로 줄인다", () => {
+    const next = apply(mood(), [{ kind: "testPassed" }], PROFILE, WEDNESDAY, modifiers({ repeatCount: 2 }));
+    expect(next.stress).toBeCloseTo(-1.5);
+    expect(next.dopamine).toBeCloseTo(3.45);
+  });
+
+  it("계산 순서: 기본 → 민감도 → Gain → 반복 체감 → 커플링", () => {
+    const sensitivity3 = profileWith({ sensitivity: { stress: 3, dopamine: 3 } });
+    const next = apply(
+      mood(),
+      [{ kind: "insult" }],
+      sensitivity3,
+      WEDNESDAY,
+      modifiers({ stressGain: 2, repeatCount: 2 }),
+    );
+    expect(next.stress).toBeCloseTo(10);
+    expect(next.dopamine).toBeCloseTo(-5.5);
   });
 
   it("사용자 행동 반응에는 민감도·요일 배율을 곱하지 않고 커플링만 적용한다", () => {
@@ -125,6 +174,44 @@ describe("decay", () => {
     const next = decay(start, WEDNESDAY);
     expect(next.stress).toBe(50);
     expect(next.dopamine).toBe(-50);
+  });
+});
+
+describe("decay 기준점", () => {
+  const at = WEDNESDAY.toISOString();
+  const minutesLater = (minutes: number) => new Date(WEDNESDAY.getTime() + minutes * 60_000);
+
+  it("기준점을 향해 감쇠한다", () => {
+    const high = decay(mood({ stress: 50, updatedAt: at }), minutesLater(30), { stress: 20, dopamine: 0 });
+    expect(high.stress).toBeCloseTo(35);
+    const low = decay(mood({ stress: 0, updatedAt: at }), minutesLater(30), { stress: 20, dopamine: 0 });
+    expect(low.stress).toBeCloseTo(10);
+    const dopamine = decay(mood({ dopamine: -40, updatedAt: at }), minutesLater(15), { stress: 0, dopamine: -20 });
+    expect(dopamine.dopamine).toBeCloseTo(-30);
+  });
+
+  it("시계가 거꾸로 가면 기준점이 있어도 변화 없다", () => {
+    const future = new Date(WEDNESDAY.getTime() + 60 * 60_000).toISOString();
+    const next = decay(mood({ stress: 50, updatedAt: future }), WEDNESDAY, { stress: 20, dopamine: 0 });
+    expect(next.stress).toBe(50);
+  });
+});
+
+describe("repeatFactor", () => {
+  it("1 / (1 + 0.5 × 횟수)", () => {
+    expect(repeatFactor(0)).toBe(1);
+    expect(repeatFactor(2)).toBeCloseTo(0.5);
+  });
+});
+
+describe("DAMPED_EVENT_KINDS", () => {
+  it("반복 체감 대상만 담는다", () => {
+    for (const kind of ["toolSuccess", "testPassed", "praise", "slowTurn", "memoryPressure", "cpuBusy"] as const) {
+      expect(DAMPED_EVENT_KINDS.has(kind)).toBe(true);
+    }
+    for (const kind of ["toolFailure", "insult", "repeatedPrompt", "userAction", "recall", "afterHours"] as const) {
+      expect(DAMPED_EVENT_KINDS.has(kind)).toBe(false);
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import type { HookCallback, HookCallbackMatcher, HookEvent, HookInput, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
+import { noCondition } from "./condition/compute.js";
 import { extractActionLines, resolveReactions } from "./actions.js";
 import type { ReactionJudge } from "./actions.js";
 import {
@@ -117,7 +118,11 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
 
   function apply(events: MoodEvent[], now: Date): void {
     for (const event of events) {
-      const next = applyEvent(state, event, profile, now);
+      const next = applyEvent(state, event, profile, now, {
+        stressGain: noCondition(now).stressGain,
+        dopamineGain: 1,
+        repeatCount: 0,
+      });
       mark(state, next, now);
       // 도구 성공은 너무 잦아 실제 원인을 밀어내므로 상태 블록의 원인에는 넣지 않는다.
       if (next.recentReasons !== state.recentReasons && event.kind !== "toolSuccess") {
