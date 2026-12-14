@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { advanceSnapshot, entryDelta, recomputeSnapshot, stageFor } from "../src/persona/relationship/compute.js";
+import {
+  advanceSnapshot,
+  applyRulesChange,
+  combineGains,
+  entryDelta,
+  formatValueChange,
+  recomputeFile,
+  recomputeSnapshot,
+  relationshipGains,
+  stageFor,
+} from "../src/persona/relationship/compute.js";
 import { appendLedger, emptyRelationshipFile } from "../src/persona/relationship/ledger.js";
 import type { RelationshipEntry, RelationshipFile } from "../src/persona/relationship/ledger.js";
 import { DEFAULT_RELATIONSHIP_RULES } from "../src/persona/relationship/rules.js";
@@ -239,5 +249,117 @@ describe("recomputeSnapshot", () => {
     expect(snapshot.intimacy).toBe(34.5);
     expect(snapshot.stage).toBe(1);
     expect(snapshot.rules).toEqual(rules);
+  });
+});
+
+const NOW = new Date(2026, 11, 14, 12, 0);
+
+function withNegative(factor: number): RelationshipRules {
+  return { ...RULES, experience: { ...RULES.experience, negativeFactor: factor } };
+}
+
+describe("applyRulesChange", () => {
+  const base = advanced([
+    entry("a", { importance: 3, intimacy: 3 }),
+    entry("b", { importance: 2, intimacy: -3, trust: -2 }),
+  ]);
+
+  it("snapshot.rules만 바꾸고 수치는 그대로 두며 이력을 남긴다", () => {
+    const changed = applyRulesChange(base, withNegative(0.7), NOW);
+    expect(changed.snapshot.rules).toEqual(withNegative(0.7));
+    expect(changed.snapshot.intimacy).toBe(base.snapshot.intimacy);
+    expect(changed.snapshot.trust).toBe(base.snapshot.trust);
+    expect(changed.snapshot.stage).toBe(base.snapshot.stage);
+    expect(changed.snapshot.appliedEntries).toBe(base.snapshot.appliedEntries);
+    expect(changed.snapshot.appliedDays).toBe(base.snapshot.appliedDays);
+    expect(changed.history.at(-1)).toEqual({
+      at: NOW.toISOString(),
+      kind: "rulesChanged",
+      detail: "experience.negativeFactor 0.5 → 0.7",
+    });
+  });
+
+  it("바뀐 항목이 여럿이면 쉼표로 잇는다", () => {
+    const rules = { ...withNegative(0.7), dailyGainCap: 4 };
+    expect(applyRulesChange(base, rules, NOW).history.at(-1)?.detail).toBe(
+      "experience.negativeFactor 0.5 → 0.7, dailyGainCap 5 → 4",
+    );
+  });
+
+  it("같은 규칙이면 같은 객체이고 이력도 없다", () => {
+    const same = applyRulesChange(base, structuredClone(RULES), NOW);
+    expect(same).toBe(base);
+    expect(same.history).toEqual([]);
+  });
+});
+
+describe("formatValueChange", () => {
+  it("내림한 정수로 전후를 보인다", () => {
+    const before = { ...advanced([]).snapshot, intimacy: 52.7, trust: 38, stage: 2 };
+    const after = { ...before, intimacy: 47.2, trust: 38.9 };
+    expect(formatValueChange(before, after)).toBe("친밀도 52 → 47, 신뢰 38 → 38, 단계 2 → 2");
+  });
+});
+
+describe("recomputeFile", () => {
+  const entries = [
+    entry("a", { at: at(12), importance: 3, intimacy: 3 }),
+    entry("b", { at: at(13), importance: 2, intimacy: -3, trust: -2 }),
+  ];
+  const changed = applyRulesChange(advanced(entries), withNegative(0.7), NOW);
+
+  it("현재 규칙으로 원장 전체를 다시 계산해 스냅샷을 바꾸고 이력을 남긴다", () => {
+    const rules = withNegative(0.7);
+    const result = recomputeFile(changed, rules, NOW);
+    expect(result.snapshot).toEqual(recomputeSnapshot(changed, rules));
+    expect(result.snapshot.intimacy).not.toBe(changed.snapshot.intimacy);
+    expect(result.history.at(-1)).toEqual({
+      at: NOW.toISOString(),
+      kind: "recomputed",
+      detail: formatValueChange(changed.snapshot, result.snapshot),
+    });
+    expect(result.entries).toBe(changed.entries);
+  });
+
+  it("확정·대기 서술은 그대로 둔다", () => {
+    const approved = { ...changed, stages: { ...changed.stages, approved: [{ stage: 1, text: "t", approvedAt: "x" }] } };
+    const result = recomputeFile(approved, withNegative(0.7), NOW);
+    expect(result.stages.approved).toBe(approved.stages.approved);
+    expect(result.stages.pending).toBe(approved.stages.pending);
+  });
+
+  it("단계가 오르면 proposalFailures를 0으로 되돌린다", () => {
+    const stuck = { ...changed, stages: { ...changed.stages, proposalFailures: 2 } };
+    const rules = { ...withNegative(0.7), start: { intimacy: 30, trust: 30 } };
+    expect(recomputeFile(stuck, rules, NOW).stages.proposalFailures).toBe(0);
+  });
+
+  it("단계가 오르지 않으면 proposalFailures를 그대로 둔다", () => {
+    const stuck = { ...changed, stages: { ...changed.stages, proposalFailures: 2 } };
+    expect(recomputeFile(stuck, withNegative(0.7), NOW).stages.proposalFailures).toBe(2);
+  });
+});
+
+describe("relationshipGains", () => {
+  const snapshotWith = (intimacy: number, trust: number) => ({ ...advanced([]).snapshot, intimacy, trust });
+
+  it("신뢰로 stress, 친밀도로 dopamine 배율을 정한다", () => {
+    expect(relationshipGains(snapshotWith(0, 0))).toEqual({ stressGain: 1, dopamineGain: 1 });
+    expect(relationshipGains(snapshotWith(0, 100)).stressGain).toBeCloseTo(0.7);
+    expect(relationshipGains(snapshotWith(100, 0)).dopamineGain).toBeCloseTo(1.3);
+  });
+});
+
+describe("combineGains", () => {
+  it("축별로 곱해 CONDITION_GAIN_RANGE로 자른다", () => {
+    expect(
+      combineGains({ stressGain: 1.8, dopamineGain: 0.5 }, { stressGain: 1.2, dopamineGain: 0.7 }),
+    ).toEqual({ stressGain: 2, dopamineGain: 0.5 });
+  });
+
+  it("범위 안이면 곱한 값 그대로다", () => {
+    const result = combineGains({ stressGain: 1.2, dopamineGain: 1 }, { stressGain: 0.7, dopamineGain: 1.3 });
+    expect(result.stressGain).toBeCloseTo(0.84);
+    expect(result.dopamineGain).toBeCloseTo(1.3);
   });
 });

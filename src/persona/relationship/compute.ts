@@ -1,6 +1,8 @@
 import { addDays, localDateKey } from "../condition/dates.js";
-import { RELATIONSHIP_GAIN_DAYS } from "../tuning.js";
+import { CONDITION_GAIN_RANGE, RELATIONSHIP_GAIN_DAYS } from "../tuning.js";
+import { pushHistory } from "./ledger.js";
 import type { DayGain, RelationshipEntry, RelationshipFile, RelationshipSnapshot } from "./ledger.js";
+import { describeRuleChanges, linear, rulesFingerprint } from "./rules.js";
 import type { RelationshipRules } from "./rules.js";
 
 export interface AxisValues {
@@ -132,4 +134,68 @@ export function recomputeSnapshot(file: RelationshipFile, rules: RelationshipRul
     },
   };
   return advanceSnapshot(fresh).snapshot;
+}
+
+/** 규칙이 바뀌었으면 snapshot.rules만 새 규칙으로 바꾸고 이력을 남긴다. 수치·단계는 그대로. 같으면 같은 객체. */
+export function applyRulesChange(file: RelationshipFile, rules: RelationshipRules, now: Date): RelationshipFile {
+  const before = file.snapshot.rules;
+  if (rulesFingerprint(before) === rulesFingerprint(rules)) return file;
+  const changed: RelationshipFile = { ...file, snapshot: { ...file.snapshot, rules: structuredClone(rules) } };
+  return pushHistory(changed, {
+    at: now.toISOString(),
+    kind: "rulesChanged",
+    detail: describeRuleChanges(before, rules).join(", "),
+  });
+}
+
+/** `"친밀도 52 → 47, 신뢰 38 → 38, 단계 2 → 2"`. 수치는 내림 정수. */
+export function formatValueChange(before: RelationshipSnapshot, after: RelationshipSnapshot): string {
+  return [
+    `친밀도 ${Math.floor(before.intimacy)} → ${Math.floor(after.intimacy)}`,
+    `신뢰 ${Math.floor(before.trust)} → ${Math.floor(after.trust)}`,
+    `단계 ${before.stage} → ${after.stage}`,
+  ].join(", ");
+}
+
+/** 스냅샷만 원장 전체로 다시 계산해 바꾸고 이력을 남긴다. 단계가 오르면 제안 실패 횟수를 0으로 되돌린다. */
+export function recomputeFile(file: RelationshipFile, rules: RelationshipRules, now: Date): RelationshipFile {
+  const snapshot = recomputeSnapshot(file, rules);
+  const risen = snapshot.stage > file.snapshot.stage;
+  const next: RelationshipFile = {
+    ...file,
+    snapshot,
+    stages: risen ? { ...file.stages, proposalFailures: 0 } : file.stages,
+  };
+  return pushHistory(next, {
+    at: now.toISOString(),
+    kind: "recomputed",
+    detail: formatValueChange(file.snapshot, snapshot),
+  });
+}
+
+export interface GainPair {
+  stressGain: number;
+  dopamineGain: number;
+}
+
+/** 신뢰는 stress, 친밀도는 dopamine 증가 배율을 기울인다. */
+export function relationshipGains(snapshot: RelationshipSnapshot): GainPair {
+  const { trustToStressGain, intimacyToDopamineGain } = snapshot.rules.sensitivity;
+  return {
+    stressGain: linear(trustToStressGain, snapshot.trust),
+    dopamineGain: linear(intimacyToDopamineGain, snapshot.intimacy),
+  };
+}
+
+function clampGain(value: number): number {
+  const [min, max] = CONDITION_GAIN_RANGE;
+  return Math.min(max, Math.max(min, value));
+}
+
+/** 컨디션 배율과 관계 배율을 축별로 곱해 허용 범위로 자른다. */
+export function combineGains(condition: GainPair, relationship: GainPair): GainPair {
+  return {
+    stressGain: clampGain(condition.stressGain * relationship.stressGain),
+    dopamineGain: clampGain(condition.dopamineGain * relationship.dopamineGain),
+  };
 }
