@@ -19,7 +19,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/session.ts` | `query()` 수명, 한 번에 한 턴씩 입력, 중단, 재연결, 모델 변경·목록, 세션 교체, 권한 위임, 권한 모드 반영·변경, plan 계획 승인, resume 시 이전 대화 불러오기(`history` 이벤트), AskUserQuestion 답 위임(`askUser`). 화면을 모른다 |
 | `src/userQuestions.ts` | AskUserQuestion 입력 검증, 답(번호·직접 입력) 해석, 질문·답 요약 문구 |
 | `src/sessionList.ts` | `listSessions`로 프로젝트 세션 목록(최신순, 제목·마지막 대화 시간) 읽기와 시간 문구 |
-| `src/sessionHistory.ts` | SDK 세션 기록 → 화면 줄(마지막 100줄) 변환과 `getSessionMessages` 읽기. 메시지 거르기 함수(`isVisible`·`userText` 등)는 기억 구간 만들기와 함께 쓴다 |
+| `src/sessionHistory.ts` | SDK 세션 기록 → 화면 줄(마지막 100줄) 변환과 `getSessionMessages` 읽기. 메시지 거르기 함수(`isVisible`·`userText` 등)는 기억 구간 만들기와 함께 쓴다. `isVisible`은 메타·서브에이전트·compact 요약과 함께 `origin`이 human이 아닌 하네스 입력(subagent 보고·작업 알림)도 뺀다 |
 | `src/usageStore.ts` | `~/.config/claud3/usage.json`(`CLAUD3_CONFIG_DIR`로 변경)의 누적 비용·시작 잔액 읽기/쓰기 |
 | `src/workspaceInfo.ts` | 상태 줄의 현재 디렉터리(`~` 축약)와 git 브랜치 읽기 |
 | `src/userConfig.ts` | `~/.config/claud3/config.json`의 claud3 전용 설정(기본 권한 모드, 개인 휴가 `holidays`) 읽기와 우선순위. 날짜 형식이 아닌 `holidays` 값은 그 값만 경고하고 버린다 |
@@ -32,7 +32,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/persona/text.ts` | 코드 포인트 단위 자르기·글자 수(`sliceChars`·`charCount`) |
 | `src/persona/profile.ts` | `PersonaProfile`·`PersonaDraft` 타입, 인격 파일 검증(`unknown`에서 좁힘), 초안 필드 걸러내기 |
 | `src/persona/mood.ts` | 기분 상태 머신 (I/O 없음): 이벤트 적용(민감도·증가분 배율·반복 체감·커플링·업무 시간 상한, 기억 회상 `recall`), 감쇠(기준점 `MoodBaseline`을 향함, 기본 0), 방향·세기, 부호 전환. 반복 체감은 `DAMPED_EVENT_KINDS`만 `repeatFactor`로 줄인다 |
-| `src/persona/turnEvents.ts` | 입력 반복(bigram 유사도)·칭찬·욕, 도구 성공·실패·테스트 통과, 느린 턴 → 이벤트, 하네스가 넣은 입력(subagent 보고·작업 알림) 판별 `isInjectedPrompt` (I/O 없음). 런타임은 source와 이 판별을 함께 보고 사용자 입력만 수치에 반영한다 |
+| `src/persona/turnEvents.ts` | 입력 반복(bigram 유사도)·칭찬·욕(따옴표·백틱 인용 구간은 뺌), 도구 성공·실패·테스트 통과, 느린 턴 → 이벤트, 하네스가 넣은 입력(subagent 보고·작업 알림) 판별 `isInjectedPrompt` (I/O 없음). 런타임은 source와 이 판별을 함께 보고 사용자 입력만 수치에 반영한다 |
 | `src/persona/signals.ts` | 시각·요일·업무 시간·쉰 시간, 메모리 여유율(darwin은 `sysctl kern.memorystatus_level`)·CPU 부하 → 이벤트 |
 | `src/persona/oneShot.ts` | 도구를 제한한 one-shot `query()`와 `structured_output`(없으면 결과 글의 JSON)·비용 읽기 |
 | `src/persona/actions.ts` | 행동 줄 `(…)` 추출(코드 블록 제외), 반응 찾기(인격 반응 → 기억 → Haiku 판단, 10초 시간 제한) |
