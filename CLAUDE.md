@@ -2,7 +2,7 @@
 
 Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용)을 쓰기 위한 개인용 터미널 코딩 CLI입니다. Claude Agent SDK(TypeScript) 위에서 Claude Code와 같은 설정(`~/.claude`의 CLAUDE.md, 플러그인, 훅, MCP)으로 동작합니다.
 
-- 설계: `docs/suberpowers/specs/2026-10-21-claud3-design.md` (인격: `docs/suberpowers/specs/2026-11-05-persona-design.md`, 컨디션: `docs/suberpowers/specs/2026-12-14-persona-condition-design.md`)
+- 설계: `docs/suberpowers/specs/2026-10-21-claud3-design.md` (인격: `docs/suberpowers/specs/2026-11-05-persona-design.md`, 컨디션: `docs/suberpowers/specs/2026-12-14-persona-condition-design.md`, 관계: `docs/suberpowers/specs/2026-12-14-persona-relationship-design.md`)
 - 0단계 확인 결과: `docs/suberpowers/notes/probe-results.md`
 - 구현 계획: `docs/suberpowers/plans/` (다음 작업은 여기서 이어서 진행)
 
@@ -23,7 +23,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/usageStore.ts` | `~/.config/claud3/usage.json`(`CLAUD3_CONFIG_DIR`로 변경)의 누적 비용·시작 잔액 읽기/쓰기 |
 | `src/workspaceInfo.ts` | 상태 줄의 현재 디렉터리(`~` 축약)와 git 브랜치 읽기 |
 | `src/userConfig.ts` | `~/.config/claud3/config.json`의 claud3 전용 설정(기본 권한 모드, 개인 휴가 `holidays`) 읽기와 우선순위. 날짜 형식이 아닌 `holidays` 값은 그 값만 경고(객체·배열은 JSON으로 표시)하고 버리고, 중복은 한 번만, 남는 날짜가 없으면 키를 넣지 않는다 |
-| `src/commands.ts` | 슬래시 명령(`/cost`·`/model`·`/mode`·`/clear`·`/compact`·`/resume`·`/help`·`/persona-create`·`/condition`·`/condition-create`) 파싱·실행과 `HELP_TEXT`. `/compact`는 SDK에 `/compact [지시]` prompt로 보낸다. 인자 없는 `/resume`은 화면의 `pickSession`으로 고른다. `/persona-create`는 화면의 `askQuestions`·`commandSignal`과 main의 `createPersona`를 쓴다. `/condition`은 런타임의 `conditionReport()`를 출력하고, `/condition-create [이름]`은 main의 컨디션 시트 만들기를 쓴다 |
+| `src/commands.ts` | 슬래시 명령(`/cost`·`/model`·`/mode`·`/clear`·`/compact`·`/resume`·`/help`·`/persona-create`·`/condition`·`/condition-create`·`/relationship`) 파싱·실행과 `HELP_TEXT`. `/compact`는 SDK에 `/compact [지시]` prompt로 보낸다. 인자 없는 `/resume`은 화면의 `pickSession`으로 고른다. `/persona-create`는 화면의 `askQuestions`·`commandSignal`과 main의 `createPersona`를 쓴다. `/condition`은 런타임의 `conditionReport()`를 출력하고, `/condition-create [이름]`은 main의 컨디션 시트 만들기를 쓴다. `/relationship`은 관계 수치 문구를 출력하고, `/relationship review`(대기 제안 승인·다시 쓰기·나중에)·`/relationship recompute`(처음부터 다시 계산)는 `askQuestions`·`commandSignal`로 묻는다 |
 | `src/diffView.ts` | Edit·Write 도구 입력을 diff 문자열(파스텔 배경 + 진한 글자, 줄 전체 폭)과 아래 요약(경로, 행·줄 수 삭제·추가)으로 변환 |
 | `src/markdown.ts` | 스트리밍 텍스트를 줄 단위로 마크다운 스타일링 |
 | `src/inputHistory.ts` | 입력 기록 파일 읽기/저장 (화면 공용, 한 줄에 JSON 문자열 하나라 여러 줄 입력도 저장, 예전 형식 줄도 읽음) |
@@ -36,15 +36,24 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/persona/signals.ts` | 시각·요일·업무 시간·쉰 시간, 메모리 여유율(darwin은 `sysctl kern.memorystatus_level`)·CPU 사용률(darwin은 `os.cpus()` 200ms 간격 두 번 읽기, 주입 `readCpuUsage`, 그 밖은 loadavg) → 이벤트 |
 | `src/persona/oneShot.ts` | 도구를 제한한 one-shot `query()`와 `structured_output`(없으면 결과 글의 JSON)·비용 읽기 |
 | `src/persona/actions.ts` | 행동 줄 `(…)` 추출(코드 블록 제외), 반응 찾기(인격 반응 → 기억 → Haiku 판단, 10초 시간 제한), 대상 판단기(`resolveTone`·`createToneJudge`: 키워드 후보가 있을 때만 Haiku가 인격을 향한 말인지 `persona`·`other`·`not_said`로 판단, `persona`만 praise·insult, 실패·시간 초과면 미반영) |
-| `src/persona/prompt.ts` | 시스템 append(인격 소개·규칙, 시작 기억 `## 기억`)와 턴별 `[이름 상태]` 문구(떠오른 기억 포함, 첫 줄 방향 뒤에 컨디션 `notable` 문구) (I/O 없음) |
-| `src/persona/store.ts` | `<configDir>/personas/`의 인격·기분 파일 읽기/쓰기, 깨진 기분 파일은 `.broken`으로. 인격 목록에서 `.mood.json`·`.memories.json`·`.condition-sheet.json`·`.condition-state.json`은 뺀다 |
-| `src/persona/memory/experience.ts` | 기억 타입·검증, 합치기·개수 정리, 시작 기억 선택, 턴별 회상(bigram), 회상 이벤트, 구간 기분 요약 (I/O 없음) |
+| `src/persona/prompt.ts` | 시스템 append(인격 소개·규칙, 시작 기억 `## 기억`)와 턴별 `[이름 상태]` 문구(떠오른 기억 포함, 첫 줄 방향 뒤에 컨디션 `notable` 문구). 시스템 append는 인격 소개 단락 뒤에 확정된 관계 서술을 `## 지금의 관계`로 넣고, 0단계이거나 확정 서술이 없으면 넣지 않는다 (I/O 없음) |
+| `src/persona/store.ts` | `<configDir>/personas/`의 인격·기분 파일 읽기/쓰기, 깨진 기분 파일은 `.broken`으로. 인격 목록에서 `.mood.json`·`.memories.json`·`.condition-sheet.json`·`.condition-state.json`·`.relationship.json`·`.relationship-rules.json`은 뺀다 |
+| `src/persona/memory/experience.ts` | 기억 타입·검증, 합치기·개수 정리, 시작 기억 선택, 턴별 회상(bigram), 회상 이벤트, 구간 기분 요약. 경험에 선택적 `relationship`(친밀도·신뢰 원래 값) (I/O 없음) |
 | `src/persona/memory/segment.ts` | SDK 세션 기록 + 커서 → 기록할 대화 구간(도구는 이름·성패만, 길이 제한, 앞 구간 맥락) (I/O 없음) |
-| `src/persona/memory/recordPrompt.ts` | 기억 기록 Haiku 프롬프트(선정 기준·중요도), JSON schema, 출력 해석 (I/O 없음) |
-| `src/persona/memory/memoryStore.ts` | `<이름>.memories.json` 읽기·저장. 저장은 `<파일>.lock` 디렉터리 잠금(최대 3초 대기, 10초 넘은 잠금은 치움) 안에서 디스크와 합치고 오래된 세션을 정리해 쓴다. 깨진 파일은 `.broken`으로 |
-| `src/persona/memory/recorder.ts` | 세션 등록·커서, 기록 대기열(한 번에 하나, 같은 세션 합치기, `urgent` 요청은 맨 앞), 기록 전 디스크 커서 반영, 구간 기준 경험 id, Haiku 호출, 실패 3회 포기, 따라잡기. 경고는 한 번, 기억 내용은 화면에 내지 않는다 |
-| `src/persona/runtime.ts` | SDK hooks(`UserPromptSubmit`·`PostToolUse(Failure)`·`Stop`, 기억이 있으면 `PreCompact`·`SessionEnd`)로 기분 갱신·저장·주입, 사용자 입력에서 대상 판단과 행동 반응 판단을 동시에(`Promise.all`) 돌려 반복 → 대상 판단 → 행동 반응 순서로 적용, 직렬화, 예외 격리, 구독. 컨디션: 입력·도구 훅·`Stop` 등 기분을 갱신하는 모든 훅에서 하루 굴림(`rollDay`)·컨디션 계산(기준점·배율은 감쇠·이벤트에 반영), 종류별 반복 창(30분, 메모리에만 둠), 하루 요약(업무 시간 밖 턴·최대 stress), 바뀐 상태 저장(실패해도 턴은 계속), `setConditionSheet`(직렬화 안에서 교체·초기 상태 저장)·`conditionReport`(`/condition`용, 직렬화 안에서 하루 굴림·바뀐 상태 저장, 계산 실패면 실패 문구). 계산·저장 경고는 런타임당 한 번. 기억: 세션 등록, 10턴·압축 직전(최대 20초 대기)·`/clear`에 기록 요청(기분 대기열 밖), 회상, 기분 표시점 |
-| `src/persona/bootstrap.ts` | `--persona` 이름으로 인격·기분·기억을 읽어 기록기와 런타임 생성, 시작 따라잡기(백그라운드), 실패 문구. 기억 파일을 읽지 못하면 경고 후 기억 없이 연다. 컨디션 시트·상태도 읽어 런타임에 넘기고(`extraHolidays`·`random` 주입), 읽지 못하면 경고 후 컨디션 없이 열고, 이유를 `disabledReason`으로 넘긴다(런타임은 그동안 상태를 저장하지 않고 `/condition`이 이유를 알린다. `setConditionSheet`로 새 시트가 들어오면 저장을 켠다) |
+| `src/persona/memory/recordPrompt.ts` | 기억 기록 Haiku 프롬프트(선정 기준·중요도), JSON schema, 출력 해석. 경험마다 친밀도·신뢰(−3~3 정수, 빠지거나 범위 밖이면 그 축 0) (I/O 없음) |
+| `src/persona/memory/memoryStore.ts` | `<이름>.memories.json` 읽기·저장. 저장은 `<파일>.lock` 디렉터리 잠금(최대 3초 대기, 10초 넘은 잠금은 치움, 잠금 코드는 `fileLock.ts`) 안에서 디스크와 합치고 오래된 세션을 정리해 쓴다. 깨진 파일은 `.broken`으로 |
+| `src/persona/memory/recorder.ts` | 세션 등록·커서, 기록 대기열(한 번에 하나, 같은 세션 합치기, `urgent` 요청은 맨 앞), 기록 전 디스크 커서 반영, 구간 기준 경험 id, Haiku 호출, 실패 3회 포기, 따라잡기. 경고는 한 번, 기억 내용은 화면에 내지 않는다. 기억 저장이 성공하면 새 경험만 `onRecorded`로 넘긴다(관계 원장용) |
+| `src/persona/fileLock.ts` | `<파일>.lock` 디렉터리 잠금(최대 3초 대기, 10초 넘은 잠금은 치움). 기억·관계 파일 저장이 함께 쓴다 |
+| `src/persona/relationship/rules.ts` | `RelationshipRules`와 기본값(동결), 규칙 파일 항목별 검증(범위 밖 항목만 경고하고 아래 단계 값 사용)·부분 병합(객체는 깊이, 배열은 통째 교체), 지문, 직선 사상 `linear`, 규칙 변경 문구 (I/O 없음) |
+| `src/persona/relationship/ledger.ts` | 관계 파일 타입·엄격한 검증(원장 위치 표시가 맞아야 함), 원장 합치기(경험 id·날짜 중복 없이 뒤에 붙임), 이력 (I/O 없음) |
+| `src/persona/relationship/compute.ts` | 스냅샷에 새 항목을 날짜 오름차순(같은 날은 함께한 날 먼저, 같은 종류는 원장 순서)으로 증분 반영, 하루 상한(양수만), 단계 오름·하향 여유, 규칙 변경 기록, 처음부터 다시 계산, 민감도 배율 (I/O 없음) |
+| `src/persona/relationship/proposal.ts` | 단계 서술 Haiku 프롬프트·schema·출력 해석, 근거 기억 고르기, 제안 생성, 확정(`withApproved`) |
+| `src/persona/relationship/report.ts` | `/relationship` 출력 문구(수치는 내림, 다음 단계까지 남은 양은 올림), 다시 계산 미리보기, 관계 꺼짐 문구 (I/O 없음) |
+| `src/persona/relationship/store.ts` | `<이름>.relationship.json` 읽기·저장(잠금 안에서 디스크와 합침, 시작 때 깨진 파일은 `.broken`)과 규칙 파일 읽기 |
+| `src/persona/relationship/tracker.ts` | 관계 추적기: 원장 추가·스냅샷 갱신·저장 재시도, 백그라운드 제안 생성(실패 횟수·포기, 생성 중 단계가 내려가면 대기를 넣지 않음), approve·rewrite(디스크 대기 단계가 같을 때만, 다르면 '다른 창에서 제안이 바뀌었어요.'), recompute |
+| `src/persona/relationship/review.ts` | `/relationship review`(승인·다시 쓰기·나중에)·`recompute` 흐름. 예외는 문구로 출력하고, 다시 쓴 뒤 중단되면 새 제안을 대기로 두었다고 알린다 |
+| `src/persona/runtime.ts` | SDK hooks(`UserPromptSubmit`·`PostToolUse(Failure)`·`Stop`, 기억이 있으면 `PreCompact`·`SessionEnd`)로 기분 갱신·저장·주입, 사용자 입력에서 대상 판단과 행동 반응 판단을 동시에(`Promise.all`) 돌려 반복 → 대상 판단 → 행동 반응 순서로 적용, 직렬화, 예외 격리, 구독. 컨디션: 입력·도구 훅·`Stop` 등 기분을 갱신하는 모든 훅에서 하루 굴림(`rollDay`)·컨디션 계산(기준점·배율은 감쇠·이벤트에 반영), 종류별 반복 창(30분, 메모리에만 둠), 하루 요약(업무 시간 밖 턴·최대 stress), 바뀐 상태 저장(실패해도 턴은 계속), `setConditionSheet`(직렬화 안에서 교체·초기 상태 저장)·`conditionReport`(`/condition`용, 직렬화 안에서 하루 굴림·바뀐 상태 저장, 계산 실패면 실패 문구). 계산·저장 경고는 런타임당 한 번. 기억: 세션 등록, 10턴·압축 직전(최대 20초 대기)·`/clear`에 기록 요청(기분 대기열 밖), 회상, 기분 표시점. 관계: 칭찬·욕·반복 입력·사용자 행동 이벤트에만 신뢰·친밀도 민감도 배율을 곱해(컨디션 배율과 곱한 뒤 범위로 자름) 적용, 그날 첫 사용자 입력(기계 입력 제외)에 함께한 날 기록(실패는 경고만), 스냅샷 갱신 구독 |
+| `src/persona/bootstrap.ts` | `--persona` 이름으로 인격·기분·기억을 읽어 기록기와 런타임 생성, 시작 따라잡기(백그라운드), 실패 문구. 기억 파일을 읽지 못하면 경고 후 기억 없이 연다. 컨디션 시트·상태도 읽어 런타임에 넘기고(`extraHolidays`·`random` 주입), 읽지 못하면 경고 후 컨디션 없이 열고, 이유를 `disabledReason`으로 넘긴다(런타임은 그동안 상태를 저장하지 않고 `/condition`이 이유를 알린다. `setConditionSheet`로 새 시트가 들어오면 저장을 켠다). 관계: 규칙 파일(전역 → 인격별)과 관계 파일을 읽어 추적기를 만들고 규칙이 바뀌었으면 `rulesChanged`를 기록(시작 때 한 번)하며, 기록기의 `onRecorded`를 추적기에 잇고, 시작 때 단계 서술 제안을 확인하고(백그라운드), 읽지 못하면 경고 후 관계 없이 열며 `/relationship`이 이유를 알린다. 결과에 `relationship`(`PersonaRelationship`: 보고·review·recompute·`hasPendingProposal`)을 담는다 |
 | `src/persona/validateFile.ts` | `--validate-persona`: 인격 파일 검사(`validateProfile` + 파일 이름과 `name` 일치), 종료 코드 0·1·2와 stderr 줄 (API 키·SDK·네트워크 없음) |
 | `src/persona/create.ts` | `/persona-create` 흐름: 참고 자료 → 조사(WebSearch·WebFetch만, 설정 격리) → 설문 → 생성 → 확인·저장 |
 | `src/persona/condition/dates.ts` | 로컬 날짜 키(`YYYY-MM-DD`) 검사·생성, 날짜 더하기·차이(UTC 기준이라 서머타임 무관) |
@@ -69,7 +78,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/ui/ink/StatusBar.tsx` | 하단 상태 줄 (폭 전체 배경 띠, 왼쪽 디렉터리·브랜치, 오른쪽 모델·모드·비용, 좁으면 디렉터리부터 자름) |
 | `src/ui/ink/useBoxTop.ts` | 입력창 top 측정(실제 커서 위치용). 값이 바뀔 때만 setState — ink `useBoxMetrics`는 연속 갱신에서 "Maximum update depth"를 일으켜 쓰지 않는다 |
 | `src/ui/ink/terminalSize.ts` | 터미널 폭 조회 (입력창 커서·diff 배경 폭·상태 줄 배치) |
-| `src/main.ts` | 인자 처리와 조립. `--plain`이거나 stdin·stdout이 TTY가 아니면 plain 화면, 아니면 Ink 화면. `--persona`면 인격 런타임을 열어 SDK 옵션과 화면에 넘긴다. `--validate-persona <파일>`은 `--help`·`--version`처럼 `readApiKey()`보다 먼저 처리해 검사 결과만 내고 끝낸다(종료 코드·stderr 형식은 persona-lab과의 계약) |
+| `src/main.ts` | 인자 처리와 조립. `--plain`이거나 stdin·stdout이 TTY가 아니면 plain 화면, 아니면 Ink 화면. `--persona`면 인격 런타임을 열어 SDK 옵션과 화면에 넘긴다. `--validate-persona <파일>`은 `--help`·`--version`처럼 `readApiKey()`보다 먼저 처리해 검사 결과만 내고 끝낸다(종료 코드·stderr 형식은 persona-lab과의 계약). 대기 중인 단계 제안이 있으면 시작 명령 `/relationship review`를 띄우되, `--resume` 고르기가 있으면 고르기가 먼저고 제안은 다음 세션으로 미룬다 |
 | `scripts/promote.sh`, `scripts/rollback.sh` | 안정판 승격·되돌리기 |
 
 ## 명령

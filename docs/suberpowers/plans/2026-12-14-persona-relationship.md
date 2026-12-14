@@ -88,7 +88,7 @@
   - `describeRuleChanges(before: RelationshipRules, after: RelationshipRules): string[]` — `"experience.negativeFactor 0.5 → 0.7"`
   - `describeRuleOverrides(rules: RelationshipRules): string[]` — 기본값과 다른 항목 `"experience.negativeFactor 0.7"`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `applyRulesOverride(DEFAULT_RELATIONSHIP_RULES, {})` → 기본값과 같고 issue 없음.
   - 깊이 병합: `{ experience: { negativeFactor: 0.7 } }` → 그 값만 바뀐다. 배열은 통째로 교체: `{ stages: [30, 60] }` → `[30, 60]`, `{ sensitivity: { events: ["praise"] } }` → `["praise"]`.
   - 항목별 거부(그 항목만 `base` 값, 나머지는 반영): `start: { intimacy: 101, trust: 20 }` → intimacy 10, trust 20, issue `{ path: "start.intimacy", message: "0~100 범위의 수가 아닙니다" }`. 범위 메시지는 `"<최소>~<최대> 범위의 수가 아닙니다"`(`stageDropMargin` 21, `experience.scale` 2.1, `negativeFactor` 1.1, `fullNegativeImportance` 0.5, `dailyTogether.trust` −6, `dailyGainCap` 101, `sensitivity.trustToStressGain.at0` 2.1, 문자열 `"5"`).
@@ -101,13 +101,13 @@
   - `parseStoredRules`: 기본값 → 같은 값, 항목 하나 빠짐 → `undefined`, 범위 밖 → `undefined`.
   - `describeRuleChanges`: negativeFactor 0.5→0.7과 stages 교체 → `["stages [20,45,75] → [20,50,80]", "experience.negativeFactor 0.5 → 0.7"]`(항목 순서는 아래 Step 3의 순서, 배열은 공백 없는 JSON). `describeRuleOverrides(기본값)` → `[]`.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-rules.test.ts` / Expected: FAIL(모듈 없음)
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-rules.test.ts` / Expected: FAIL(모듈 없음)
 
-- [ ] **Step 3: 구현** — 잎 항목 15개를 이 순서로 한 목록에 두고(경로·범위·검사 함수) 덮어쓰기·저장 검증·문구가 모두 이 목록을 돈다: `start.intimacy`, `start.trust`, `stages`, `stageDropMargin`, `experience.scale`, `experience.negativeFactor`, `experience.fullNegativeImportance`, `dailyTogether.intimacy`, `dailyTogether.trust`, `dailyGainCap`, `sensitivity.trustToStressGain.at0`, `.at100`, `sensitivity.intimacyToDopamineGain.at0`, `.at100`, `sensitivity.events`. 범위는 spec 3.1. `parseStoredRules`는 기본값 위에 `applyRulesOverride`를 하되 issue가 하나라도 있거나 잎 하나라도 빠졌으면 `undefined`.
+- [x] **Step 3: 구현** — 잎 항목 15개를 이 순서로 한 목록에 두고(경로·범위·검사 함수) 덮어쓰기·저장 검증·문구가 모두 이 목록을 돈다: `start.intimacy`, `start.trust`, `stages`, `stageDropMargin`, `experience.scale`, `experience.negativeFactor`, `experience.fullNegativeImportance`, `dailyTogether.intimacy`, `dailyTogether.trust`, `dailyGainCap`, `sensitivity.trustToStressGain.at0`, `.at100`, `sensitivity.intimacyToDopamineGain.at0`, `.at100`, `sensitivity.events`. 범위는 spec 3.1. `parseStoredRules`는 기본값 위에 `applyRulesOverride`를 하되 issue가 하나라도 있거나 잎 하나라도 빠졌으면 `undefined`.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git add src/persona/relationship/rules.ts test/persona-relationship-rules.test.ts && git commit -m "feat(persona): 관계 규칙 기본값·검증·병합"`
+- [x] **Step 5: Commit** — `git add src/persona/relationship/rules.ts test/persona-relationship-rules.test.ts && git commit -m "feat(persona): 관계 규칙 기본값·검증·병합"`
 
 ---
 
@@ -128,19 +128,19 @@
   - `appendLedger(file: RelationshipFile, added: { entries?: readonly RelationshipEntry[]; days?: readonly string[] }): RelationshipFile`
   - `pushHistory(file: RelationshipFile, event: RelationshipEvent): RelationshipFile`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `emptyRelationshipFile(DEFAULT)` → 스냅샷 `{ intimacy: 10, trust: 10, stage: 0, appliedEntries: 0, appliedDays: 0, gainsByDay: [], rules: DEFAULT }`.
   - `parseRelationshipFile`: 정상 파일(모든 필드 사용) → 같은 값. 거부(`undefined`): `version` 2, 항목 `intimacy` 4 또는 1.5, `importance` 0, `togetherDays`에 중복이나 `"2026-02-30"`, `appliedEntries`가 `entries` 길이보다 큼, 스냅샷 `intimacy` 101, `stage` −1, `snapshot.rules` 항목 누락, `approved[].stage` 0, `pending.request`가 숫자, `history[].kind` `"other"`.
   - `appendLedger`: 디스크 `entries [a, b]`에 `[b, c, c]`를 붙이면 `[a, b, c]`(새 것만, 넣은 순서, 같은 묶음 안 중복도 한 번). 날짜도 같은 방식. 새 것이 없으면 같은 객체(`toBe`). 스냅샷은 건드리지 않는다.
   - `pushHistory` 21번 → 20개, 마지막이 가장 최근.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-ledger.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-ledger.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 검증은 엄격하다(항목 하나라도 틀리면 파일 전체 `undefined`): `appliedEntries`·`appliedDays` 위치 표시가 원장과 맞아야 하기 때문이다. 시각 필드는 `Date.parse` 가능한 문자열, 수치 0~100, 원장 값 −3~3 정수.
+- [x] **Step 3: 구현** — 검증은 엄격하다(항목 하나라도 틀리면 파일 전체 `undefined`): `appliedEntries`·`appliedDays` 위치 표시가 원장과 맞아야 하기 때문이다. 시각 필드는 `Date.parse` 가능한 문자열, 수치 0~100, 원장 값 −3~3 정수.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 관계 수치 상수와 관계 파일·원장"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 관계 수치 상수와 관계 파일·원장"`
 
 ---
 
@@ -159,7 +159,7 @@
   - `advanceSnapshot(file: RelationshipFile): RelationshipFile` — 새 항목이 없으면 같은 객체
   - `recomputeSnapshot(file: RelationshipFile, rules: RelationshipRules): RelationshipSnapshot` — 시작값·0단계에서 원장 전체
 
-- [ ] **Step 1: 실패하는 테스트 작성** (기본 규칙, 항목 `at`은 `new Date(2026, 11, 14, 10).toISOString()`처럼 로컬 시각으로 만든다)
+- [x] **Step 1: 실패하는 테스트 작성** (기본 규칙, 항목 `at`은 `new Date(2026, 11, 14, 10).toISOString()`처럼 로컬 시각으로 만든다)
   - 반영량: 중요도 2, intimacy +3 → 3. 중요도 2, intimacy −2 → −1(음수 배율). 중요도 3, trust −2 → −3(`fullNegativeImportance` 3 이상이라 배율 없음). `fullNegativeImportance: 4`면 중요도 3, −2 → −1.5.
   - 하루 상한(Review Focus 4): 같은 날 중요도 3, intimacy +3 세 개 → +4.5, +0.5, 0, 친밀도 15. 이어서 같은 날 −2(중요도 2) → −1, 자르지 않음. 같은 날 함께한 날(+1) → 0. 23:59 항목과 다음 날 00:01 항목(각 +4.5) → 둘 다 반영(+9). trust 상한은 따로 센다.
   - 함께한 날: `togetherDays ["2026-12-14"]` → 친밀도 11, 신뢰 10(`dailyTogether` 1, 0).
@@ -172,13 +172,13 @@
   - 새 항목 없음 → `toBe` 같은 객체.
   - 증분 = 처음부터: 세 날짜에 걸친 항목 6개·함께한 날 3개를 날짜 순으로 두 번에 나눠 `appendLedger`→`advanceSnapshot` 한 결과의 스냅샷이 `recomputeSnapshot(전체, 같은 규칙)`과 `toEqual`.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-compute.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-compute.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — spec 4.3. 양수 반영량은 `min(d, max(0, dailyGainCap − 그날 이미 오른 양))`이고 실제 반영한 양만 `gainsByDay`에 더한다. `stageFor`: 현재 단계를 `stages.length` 이하로 줄인 뒤, 다음 경계 이상이면 오르기를 반복하고, `stages[s − 1] − stageDropMargin` 미만이면 내리기를 반복한다. `recomputeSnapshot`은 시작 스냅샷을 가진 파일로 `advanceSnapshot`을 재사용한다.
+- [x] **Step 3: 구현** — spec 4.3. 양수 반영량은 `min(d, max(0, dailyGainCap − 그날 이미 오른 양))`이고 실제 반영한 양만 `gainsByDay`에 더한다. `stageFor`: 현재 단계를 `stages.length` 이하로 줄인 뒤, 다음 경계 이상이면 오르기를 반복하고, `stages[s − 1] − stageDropMargin` 미만이면 내리기를 반복한다. `recomputeSnapshot`은 시작 스냅샷을 가진 파일로 `advanceSnapshot`을 재사용한다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 관계 증분 반영과 단계"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 관계 증분 반영과 단계"`
 
 ---
 
@@ -198,20 +198,20 @@
   - `relationshipGains(snapshot: RelationshipSnapshot): GainPair` — `snapshot.rules.sensitivity`로 `linear`
   - `combineGains(condition: GainPair, relationship: GainPair): GainPair` — 축별 곱을 `CONDITION_GAIN_RANGE`로 자름
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - 규칙 변경(spec 4.4): negativeFactor 0.7인 규칙 → `snapshot.rules`만 바뀌고 친밀도·신뢰·단계·`applied*`는 그대로, `history` 끝 `{ at: now.toISOString(), kind: "rulesChanged", detail: "experience.negativeFactor 0.5 → 0.7" }`. 여러 항목이면 `", "`로 잇는다. 같은 규칙 → `toBe`, 이력 없음.
   - `formatValueChange`: 전 `{52.7, 38, 2}`, 후 `{47.2, 38.9, 2}` → `"친밀도 52 → 47, 신뢰 38 → 38, 단계 2 → 2"`(내림).
   - 다시 계산(spec 4.5): 0.5에서 쌓은 뒤 0.7로 규칙 변경한 파일 → `recomputeFile(파일, 0.7 규칙, now)`의 스냅샷이 `recomputeSnapshot(파일, 0.7 규칙)`과 같고, `history` 끝이 `kind: "recomputed"`, detail은 `formatValueChange(전, 후)`. `stages.approved`·`pending`은 그대로. 단계가 오르면 `proposalFailures` 0.
   - `relationshipGains`: 기본 규칙에서 신뢰 0 → stress 1, 신뢰 100 → 0.7, 친밀도 100 → dopamine 1.3.
   - `combineGains({ stressGain: 1.8, dopamineGain: 0.5 }, { stressGain: 1.2, dopamineGain: 0.7 })` → `{ 2, 0.5 }`(2.16·0.35를 자름). `({1.2, 1}, {0.7, 1.3})` → `toBeCloseTo(0.84)`, `1.3`.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-compute.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-compute.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — `recomputeFile`은 `stages`·원장은 두고 스냅샷만 바꾼 뒤 이력을 넣는다.
+- [x] **Step 3: 구현** — `recomputeFile`은 `stages`·원장은 두고 스냅샷만 바꾼 뒤 이력을 넣는다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 관계 규칙 변경 기록·다시 계산·민감도 배율"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 관계 규칙 변경 기록·다시 계산·민감도 배율"`
 
 ---
 
@@ -233,7 +233,7 @@
   - `loadRelationshipRules(name: string, paths: { globalPath: string; dir: string }): Promise<{ rules: RelationshipRules; warnings: string[] }>` — 기본값 ← 전역 ← 인격별
   - `COMPANION_SUFFIXES`에 `.relationship.json`, `.relationship-rules.json`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (임시 디렉터리)
+- [x] **Step 1: 실패하는 테스트 작성** (임시 디렉터리)
   - 기존 기억 저장 테스트(잠금 3초 실패 메시지 `"기억 파일 잠금"`)가 그대로 통과한다. 관계 파일 잠금을 미리 만들어 두면 `updateRelationship`이 `"관계 파일 잠금을 얻지 못했습니다"`로 실패한다.
   - `loadRelationship`: 없음 → 시작값 파일, `warning` 없음, 파일이 생기지 않는다. JSON 깨짐·검증 실패 → `.broken` 생김, 경고 문구. 경로가 디렉터리(EISDIR) → reject.
   - `updateRelationship`: `mutate`가 디스크 내용을 받는다. 같은 객체를 돌려주면 파일이 생기지 않는다. 깨진 디스크 → reject, 파일 그대로.
@@ -241,13 +241,13 @@
   - `loadRelationshipRules`: 파일 없음 → 기본값, 경고 없음. 전역이 JSON 아님 + 인격별 정상 → 인격별 값 적용, 경고 하나 `"관계 규칙 파일을 무시해요 (<전역 경로>): JSON 형식 오류: …"`로 시작. Review Focus 2 조합 → `stages [10, 30]`, `scale 1`, 경고 `"관계 규칙 항목을 무시해요 (<인격별 경로>): stages — 1~100의 수 1~6개를 엄격히 오름차순으로 써야 합니다"`. 인격별 파일 루트가 배열 → 경고 `"관계 규칙 파일을 무시해요 (<경로>): 객체가 아닙니다"`. 읽기 오류(디렉터리) → 그 파일만 무시하고 경고 `"관계 규칙 파일을 무시해요 (<경로>): <오류>"`.
   - `listPersonas`가 `yuri.relationship.json`·`yuri.relationship-rules.json`을 인격으로 세지 않는다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-store.test.ts test/persona-memory-store.test.ts test/persona-store.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-store.test.ts test/persona-memory-store.test.ts test/persona-store.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 잠금 코드는 `memoryStore.ts`에서 옮기기만 하고 동작을 바꾸지 않는다. 규칙 파일 읽기는 파일마다 "없음 → 건너뜀, 읽기 오류·JSON 아님·루트가 객체 아님 → 파일 경고, 그 밖 → `applyRulesOverride` 후 issue마다 항목 경고"다.
+- [x] **Step 3: 구현** — 잠금 코드는 `memoryStore.ts`에서 옮기기만 하고 동작을 바꾸지 않는다. 규칙 파일 읽기는 파일마다 "없음 → 건너뜀, 읽기 오류·JSON 아님·루트가 객체 아님 → 파일 경고, 그 밖 → `applyRulesOverride` 후 issue마다 항목 경고"다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 공용 파일 잠금과 관계·규칙 파일 읽기·저장"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 공용 파일 잠금과 관계·규칙 파일 읽기·저장"`
 
 ---
 
@@ -263,7 +263,7 @@
   - `recordPrompt.ts`: `RecordedItem = Pick<Experience, "summary" | "feeling" | "importance"> & { relationship: RelationshipDelta }`
   - `recorder.ts`: `MemoryRecorderDeps.onRecorded?: (experiences: readonly Experience[]) => void`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `parseMemoryFile`: `relationship: { intimacy: 1, trust: -2 }`는 유지. `{ intimacy: 5, trust: 0 }`이나 문자열 → 그 경험은 남고 `relationship` 키만 없다. `relationship`이 없는 옛 파일도 그대로 읽힌다.
   - `RECORD_SCHEMA` 항목에 `intimacy`·`trust`가 `{ type: "integer", enum: [-3, -2, -1, 0, 1, 2, 3] }`이고 `required`에 들어 있다.
   - 프롬프트에 아래 단락이 그대로 들어 있다(‘쓰는 법’ 단락 뒤).
@@ -276,13 +276,13 @@
   - `parseRecordOutput`: 축 값이 없음·4·1.5·`"2"` → 그 축 0, 기억 항목은 남는다. −3 → −3.
   - 기록기: 기록이 저장되면 `onRecorded`가 한 번, 이번에 만든 경험만(id `${sessionId}:${lastUuid}:${index}`, `relationship` 포함) 받는다. 두 번째 기록에서는 두 번째 경험만. 저장 실패 → 부르지 않는다. 0개 기록 → 부르지 않는다. `onRecorded`가 던져도 기록 결과(커서 이동)는 저장돼 있고 경고는 기존 한 번 규칙을 따른다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-memory-experience.test.ts test/persona-memory-recordPrompt.test.ts test/persona-memory-recorder.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-memory-experience.test.ts test/persona-memory-recordPrompt.test.ts test/persona-memory-recorder.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — `commit`이 성공 여부(`Promise<boolean>`)를 돌려주게 하고, `recordOnce`는 `addExperiences`에서 만든 새 경험 목록을 기억해 두었다가 성공했을 때만 넘긴다. `onRecorded` 호출은 try로 감싸 `warn`.
+- [x] **Step 3: 구현** — `commit`이 성공 여부(`Promise<boolean>`)를 돌려주게 하고, `recordOnce`는 `addExperiences`에서 만든 새 경험 목록을 기억해 두었다가 성공했을 때만 넘긴다. `onRecorded` 호출은 try로 감싸 `warn`.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 기억 기록에 경험별 관계 변화"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 기억 기록에 경험별 관계 변화"`
 
 ---
 
@@ -305,7 +305,7 @@
   - `type StageProposalModel = (input: StageProposalInput) => Promise<StageProposalDraft>` — 실패하면 던진다
   - `createStageProposalModel(queryFn: OneShotQueryFn, env: Record<string, string | undefined>, onCost: (usd: number) => void): StageProposalModel`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `stageTextFor`: 스냅샷 0단계 → null. 확정 `[1]`, 2단계 → 1단계 서술. 확정 `[1, 3]`, 2단계 → 1단계. 확정 `[2]`, 1단계 → null.
   - `needsProposal`: 2단계, 확정 `[1]`, 대기 없음, 실패 0 → true. 실패 3 → false. 대기 있음 → false. 1단계, 확정 `[2]`(내려갔다 다시 오름) → false.
   - `withPending`: 대기가 비어 있고 `proposal.stage > highestApprovedStage`면 넣고 `proposalFailures` 0. 디스크에 이미 대기가 있으면(다른 창) 같은 객체. `replacePending`은 무조건 바꾼다. `withApproved`: 같은 단계 확정을 바꿔 넣고(`approvedAt` = now, `evidence` 유지) 대기를 비운다. `withProposalFailure`: +1.
@@ -315,13 +315,13 @@
   - `parseStageProposal`: 앞뒤 공백 제거, 201자 → 200자, `evidence`는 빈 문자열을 뺀 앞 3개, `evidence`가 배열이 아니면 `[]`, `text`가 없거나 빈 문자열 → `undefined`.
   - 모델: 가짜 `queryFn`이 받은 옵션이 Global Constraints와 같다. 성공 비용과 `OneShotQueryError` 비용 모두 `onCost`. 해석 실패 → `"단계 서술 형식이 맞지 않습니다"`로 던진다. 가짜 타이머로 `PROPOSAL_TIMEOUT_MS`가 지나면 `abortController`가 abort된다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-proposal.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-proposal.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 서술 지침: 인격(`displayName`)과 사용자의 지금 사이를 3인칭 두세 문장으로, 실제 기억을 근거로. 모델 생성 구조는 `createRecordModel`(`recorder.ts`)을 따른다.
+- [x] **Step 3: 구현** — 서술 지침: 인격(`displayName`)과 사용자의 지금 사이를 3인칭 두세 문장으로, 실제 기억을 근거로. 모델 생성 구조는 `createRecordModel`(`recorder.ts`)을 따른다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 관계 단계 서술 제안 생성"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 관계 단계 서술 제안 생성"`
 
 ---
 
@@ -348,7 +348,7 @@
     - `previewRecompute(): { before: RelationshipSnapshot; after: RelationshipSnapshot }`
     - `recompute(): Promise<{ ok: true; detail: string } | { ok: false; reason: string }>`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (가짜 디스크: `let disk; update = async (m) => (disk = m(disk))`, 실패 모드 전환 가능. 가짜 모델, 가짜 시계)
+- [x] **Step 1: 실패하는 테스트 작성** (가짜 디스크: `let disk; update = async (m) => (disk = m(disk))`, 실패 모드 전환 가능. 가짜 모델, 가짜 시계)
   - `addExperiences`: `relationship`이 있고 한 축이라도 0이 아닌 경험만 항목(`{ id, at, importance, intimacy, trust }`)이 되고, 디스크 스냅샷이 오른다. 같은 id를 두 번 넣어도 한 번.
   - `addTogetherDay("2026-12-14")` 두 번 → `togetherDays` 하나.
   - 저장 실패: `update`가 던지면 경고 한 번 `"인격 관계를 저장하지 못했습니다: <이유>"`, `current()`는 변경을 반영한다. `update`를 되살린 뒤 `addTogetherDay` → 디스크에 앞서 못 쓴 항목과 새 날짜가 모두 들어 있다(재시도). 두 번째 실패에는 경고가 없다. 세 메서드 모두 reject하지 않는다.
@@ -361,15 +361,15 @@
   - `rewrite("좀 더 다정하게")` → 모델 입력 `request`가 그 글이고 `stage`는 대기의 단계, 디스크 대기가 새 서술(`request` 저장)로 바뀐다. 모델 실패 → `{ ok: false }`, 대기 그대로, `proposalFailures` 그대로.
   - `previewRecompute()`의 `after`가 `recomputeSnapshot(current, rules)`. `recompute()` → 디스크 스냅샷 교체, `detail`은 `formatValueChange`.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-tracker.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-tracker.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
   - 모든 저장은 내부 `serialize` 큐 하나로 줄 세운다. 공통 저장 함수는 디스크 파일에 차례로 "(규칙 변경이 남아 있으면) `applyRulesChange` → 아직 못 쓴 항목·날짜 `appendLedger` → `advanceSnapshot` → 추가 변경"을 적용한다. 성공하면 결과를 메모리 상태로 삼고 못 쓴 목록을 비운다. 실패하면 같은 변경을 메모리 상태에 적용하고 목록은 남긴다.
   - 원장·규칙 변경 저장이 성공하면 `void ensureProposal()`. 제안 생성은 큐 밖에서 기다리고(60초가 저장을 막지 않게), 결과 저장(`withPending`/`withProposalFailure`)만 큐에 넣는다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 관계 추적기(원장 저장 재시도·제안 생성)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 관계 추적기(원장 저장 재시도·제안 생성)"`
 
 ---
 
@@ -387,7 +387,7 @@
   - `relationshipDisabledMessage(reason: string): string` — `` `관계 파일을 읽지 못해 이번 실행은 관계 없이 시작했어요: ${reason}` ``
   - `NO_PENDING_MESSAGE = "대기 중인 제안이 없어요."`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - spec 4.9 예시 그대로: 친밀도 38.4, 신뢰 52, 1단계, 규칙은 기본값에 negativeFactor 0.7, 확정 1단계 서술 `"이제 선배가 바쁠 때 말을 줄여 줄 줄 안다. 농담에도 웃어 준다."`, 항목 `{ id: "e1", at: 2026-12-18 로컬, importance: 3, intimacy: 3, trust: 1 }`과 그 경험 요약 `"밤새 같이 테스트를 고쳤다"`, 이력 `rulesChanged` at 2026-12-20 로컬 →
     ```
     관계
@@ -410,13 +410,13 @@
       "지금부터만"으로 적용했던 이전 규칙들은 무시하고 원장 전체를 지금 규칙으로 계산해요.
     ```
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-report.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-report.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 날짜는 로컬 `MM-DD`(`localDateKey(...).slice(5)`). 수치 변화 줄은 `formatValueChange`를 쓴다.
+- [x] **Step 3: 구현** — 날짜는 로컬 `MM-DD`(`localDateKey(...).slice(5)`). 수치 변화 줄은 `formatValueChange`를 쓴다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): /relationship 문구"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): /relationship 문구"`
 
 ---
 
@@ -433,7 +433,7 @@
   - `interface PersonaRelationshipDeps { snapshot: () => RelationshipSnapshot; addTogetherDay: (date: string) => Promise<void>; stageText: string | null }`
   - `PersonaRuntimeDeps.relationship?: PersonaRelationshipDeps` — 없으면 배율 1, 함께한 날 없음, 서술 없음
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - prompt: `buildSystemAppend(profile)`과 `buildSystemAppend(profile, undefined, null)`이 같다(기존 테스트 그대로 통과). 서술이 있으면 `사용자와의 관계: …` 줄 바로 뒤에 `""`, `"## 지금의 관계"`, 서술, 그다음 기존 `""`, `"## 말투 예시"`. 기억 단락과 함께 써도 둘 다 들어간다.
   - runtime, `relationship` 없음: 기존 테스트가 그대로 통과한다.
   - 배율(spec 4.8): 기본 규칙, 신뢰 100(stress ×0.7) → 인격을 향한 욕(`toneJudge`가 `persona`) stress 증가가 10 × 민감도 배율 × 0.7. `toolFailure`(대상 아님)는 배율 없이 4.
@@ -444,16 +444,16 @@
   - 예외 격리: `snapshot()`이 던지면 경고 한 번 `"인격 관계 처리 오류: <이유>"`, 턴은 정상이고 그 이벤트는 컨디션 배율만.
   - `systemAppend`에 `stageText`가 있으면 `## 지금의 관계` 단락이 있다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-prompt.test.ts test/persona-runtime.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-prompt.test.ts test/persona-runtime.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
   - `apply`: 이벤트 종류가 `snapshot.rules.sensitivity.events`에 있으면 `combineGains(condition, relationshipGains(snapshot))`, 아니면 지금처럼 컨디션 배율. 스냅샷 읽기·계산을 try로 감싼다.
   - `onPrompt`의 사용자 입력 분기에서 오늘 날짜가 실행 중 기록한 날짜 집합(메모리)에 없으면 넣고 `void relationship.addTogetherDay(today)`.
   - `systemAppend: buildSystemAppend(profile, memory?.startup, deps.relationship?.stageText ?? null)`.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 관계 서술 주입과 민감도 배율·함께한 날"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 관계 서술 주입과 민감도 배율·함께한 날"`
 
 ---
 
@@ -470,7 +470,7 @@
   - `createRelationshipCommands(deps: { tracker: RelationshipTracker; profile: PersonaProfile; experiences: () => readonly Experience[] }): PersonaRelationship`
   - `disabledRelationshipCommands(reason: string): PersonaRelationship` — `report`는 꺼짐 문구, `review`·`recompute`는 그 문구를 출력, `hasPendingProposal` false
 
-- [ ] **Step 1: 실패하는 테스트 작성** (Task 8의 가짜 디스크·모델로 만든 실제 추적기, 가짜 `ask`)
+- [x] **Step 1: 실패하는 테스트 작성** (Task 8의 가짜 디스크·모델로 만든 실제 추적기, 가짜 `ask`)
   - 대기 없음 → `대기 중인 제안이 없어요.`, `ask`를 부르지 않음.
   - 질문 전에 본문을 출력한다: `<단계>단계 제안`, 서술, `근거`, `- <근거>` 줄(근거가 없으면 `근거` 줄도 없음). 질문은 header `관계`, question `<displayName>와의 사이가 달라진 것 같아요. 이제 이런 사이로 지낼까요?`, 선택지 `승인`·`다시 쓰기`·`나중에`.
   - 승인 → 디스크 확정에 들어가고 대기가 비며 `다음 세션부터 반영돼요` 출력. 저장 실패 → `승인을 저장하지 못했어요: <이유>`.
@@ -480,13 +480,13 @@
   - `report()` = `formatRelationshipReport({ file: tracker.current(), experiences: experiences() })`. `hasPendingProposal()`은 대기 유무.
   - `disabledRelationshipCommands("EACCES")`: `report()`와 `review`·`recompute` 출력이 `relationshipDisabledMessage("EACCES")`.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-review.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-relationship-review.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 고른 label이 아닌 답은 다시 쓰기 요청(공백뿐이면 `request` null). 승인할 때는 사용자가 본 제안 객체를 `approve`에 넘긴다.
+- [x] **Step 3: 구현** — 고른 label이 아닌 답은 다시 쓰기 요청(공백뿐이면 `request` null). 승인할 때는 사용자가 본 제안 객체를 `approve`에 넘긴다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): /relationship review·recompute 흐름"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): /relationship review·recompute 흐름"`
 
 ---
 
@@ -502,7 +502,7 @@
   - `OpenPersonaDeps.globalRulesPath?: string` — 기본값 `globalRelationshipRulesPath()`
   - `OpenPersonaResult = { ok: true; runtime: PersonaRuntime; relationship: PersonaRelationship } | { ok: false; message: string }`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (기존 `deps(dir)` 도우미에 `globalRulesPath: join(dir, "relationship-rules.json")`을 더해 모든 테스트가 실제 설정을 읽지 않게 한다)
+- [x] **Step 1: 실패하는 테스트 작성** (기존 `deps(dir)` 도우미에 `globalRulesPath: join(dir, "relationship-rules.json")`을 더해 모든 테스트가 실제 설정을 읽지 않게 한다)
   - 관계 파일 없음 → 열리고, `systemAppend`에 `## 지금의 관계`가 없고, `relationship.report()`에 `친밀도 10`, 관계 파일이 생기지 않는다.
   - 1단계 스냅샷과 1단계 확정 서술이 있는 파일 → `systemAppend`에 그 서술.
   - 인격별 규칙 파일 `{ "experience": { "negativeFactor": 0.7 } }` + 기본 규칙으로 저장된 파일 → 연 뒤 디스크 이력 끝 `rulesChanged`·`experience.negativeFactor 0.5 → 0.7`, 수치 그대로.
@@ -513,16 +513,16 @@
   - 기억 따라잡기(기존 "커서 뒤에 대화가 남은 세션" 테스트 방식, 가짜 `queryFn`이 `intimacy: 3`인 경험을 돌려줌) → 기록이 끝나면 디스크 관계 파일 `entries`에 그 경험 id.
   - 기억 파일을 읽지 못하는 경로에서도 `relationship`이 붙어 있고 함께한 날이 기록된다(프롬프트 훅 한 번 뒤 `vi.waitFor`로 디스크 `togetherDays`를 기다린다. 저장은 훅이 기다리지 않는다).
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-bootstrap.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-bootstrap.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
   - `openRelationship(name, dir, deps, profile, experiences)`: 규칙 읽기(경고 전달) → `loadRelationship`(경고 전달, 던지면 꺼짐 경고와 `disabledRelationshipCommands`, 추적기 없음) → 추적기 생성(`update`는 `updateRelationship(name, rules, mutate, dir)`, `model`은 `createStageProposalModel(deps.queryFn, deps.env, deps.onCost)`) → `await tracker.start()`.
   - 기억 유무 두 경로 모두 `runtimeDeps.relationship = { snapshot, addTogetherDay, stageText: stageTextFor(tracker.current()) }`(추적기가 있을 때만). `experiences`는 기억이 있으면 기록기 `onChange`로 갱신되는 목록, 없으면 `[]`.
   - 기록기 `onRecorded: (added) => void tracker?.addExperiences(added)`.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 시작 때 관계 규칙·파일 읽기와 연결"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 시작 때 관계 규칙·파일 읽기와 연결"`
 
 ---
 
@@ -539,21 +539,21 @@
   - `CommandContext.relationship?: Pick<PersonaRelationship, "report" | "review" | "recompute">`
   - `main.ts`: `chooseStartupCommand(input: { pickResume: boolean; pendingProposal: boolean }): string | undefined`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `/relationship`·`/relationship review`·`/relationship recompute`, `relationship` 없음 → `NO_PERSONA_MESSAGE`.
   - `/relationship` → `report()` 문자열 출력. `/relationship review` → `review`가 `{ ask: askQuestions, print, signal }`로 불린다. 바쁠 때 → `BUSY_MESSAGE`. `askQuestions` 없음 → `이 화면에서는 관계 질문을 쓸 수 없습니다`. `recompute`도 같다. `/relationship foo` → `사용법: /relationship [review|recompute]`.
   - `HELP_TEXT`에 세 줄: `"  /relationship    인격과의 관계 수치·단계 (인격을 켰을 때)"`, `"  /relationship review     대기 중인 관계 단계 제안 보기"`, `"  /relationship recompute  관계를 지금 규칙으로 처음부터 다시 계산"`(`/condition-create` 줄 뒤).
   - `chooseStartupCommand`(Review Focus 5): `{ false, false }` → `undefined`, `{ false, true }` → `"/relationship review"`, `{ true, true }` → `"/resume"`, `{ true, false }` → `"/resume"`. `--resume <id>`는 `pickResume`가 아니므로 대기 제안이 있으면 `"/relationship review"`(`parseArgs(["--resume", "<id>"])`의 `pickResume`이 없음을 함께 단언).
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/commands.test.ts test/main.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/commands.test.ts test/main.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
   - `runCommand`의 `"relationship"`: 인자 `""`·`review`·`recompute`·그 밖. `review`·`recompute`는 `runConditionCreate`처럼 바쁨·질문 가능 검사 뒤 `await`.
   - `main.ts`: `openPersona` 결과의 `relationship`을 들고 있다가 `commandContext`에 넣고(인격이 있을 때만), `startupCommand`는 `chooseStartupCommand({ pickResume: args.pickResume === true, pendingProposal: relationship?.hasPendingProposal() ?? false })`가 `undefined`가 아닐 때만 넘긴다. 고르기와 겹쳐도 대기 제안은 파일에 남으므로 따로 할 일이 없다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): /relationship 명령과 대기 제안 시작 명령"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): /relationship 명령과 대기 제안 시작 명령"`
 
 ---
 
@@ -562,7 +562,7 @@
 **Files:**
 - Modify: `CLAUDE.md`(구조 표·명령), `README.md`(명령·설정이 적혀 있으면), `docs/suberpowers/specs/2026-12-14-persona-relationship-design.md`(구현 중 바뀐 점: `tracker.ts`, 처리 순서, 내림 표시 등), 이 plan 체크박스, 인격 성장 진행 메모(홈 메모리 `claud3-persona-growth.md`가 가리키는 위치)
 
-- [ ] **Step 1: 문서 갱신** — `CLAUDE.md` 구조 표에 `src/persona/relationship/*`·`src/persona/fileLock.ts` 행, `recordPrompt.ts`·`recorder.ts`·`experience.ts`·`memoryStore.ts`·`runtime.ts`·`prompt.ts`·`bootstrap.ts`·`store.ts`·`commands.ts`·`main.ts` 설명 갱신. 규칙 파일 위치(`<configDir>/relationship-rules.json`, `<configDir>/personas/<이름>.relationship-rules.json`)를 README 설정 절에.
-- [ ] **Step 2: 실제 확인 (사용자/controller 몫)** — `npm run dev -- --persona yuri`에서 `/relationship`(시작값 10·10, 0단계) → 프롬프트 한 번 뒤 `~/.config/claud3/personas/yuri.relationship.json`에 오늘 날짜 → 인격별 규칙 파일에 `{"dailyTogether": {"intimacy": 15}}` 같은 큰 값을 넣고 다시 시작해 이력에 `rulesChanged` → 다음 날 또는 원장으로 1단계에 오르면 백그라운드 제안(실제 Haiku 한 번) → 다음 시작 때 `/relationship review`가 자동으로 뜨는지, 승인 뒤 그다음 세션 append에 서술이 들어가는지 확인한다. 확인 뒤 테스트용 규칙 파일은 지운다. 결과를 사용자에게 보고한다.
-- [ ] **Step 3: 최종 확인** — `npm test`, `npm run typecheck`, `npm run build` 모두 통과
-- [ ] **Step 4: Commit** — `git commit -m "docs(persona): 관계 수치 구현 반영"`
+- [x] **Step 1: 문서 갱신** — `CLAUDE.md` 구조 표에 `src/persona/relationship/*`·`src/persona/fileLock.ts` 행, `recordPrompt.ts`·`recorder.ts`·`experience.ts`·`memoryStore.ts`·`runtime.ts`·`prompt.ts`·`bootstrap.ts`·`store.ts`·`commands.ts`·`main.ts` 설명 갱신. 규칙 파일 위치(`<configDir>/relationship-rules.json`, `<configDir>/personas/<이름>.relationship-rules.json`)를 README 설정 절에.
+- [ ] **Step 2: 실제 확인 (사용자/controller 몫)** — `npm run dev -- --persona yuri`에서 `/relationship`(시작값 10·10, 0단계) → 프롬프트 한 번 뒤 `~/.config/claud3/personas/yuri.relationship.json`에 오늘 날짜 → 인격별 규칙 파일에 `{"dailyTogether": {"intimacy": 5}, "stages": [12, 45, 75]}` 같은 값을 넣고 다시 시작해 이력에 `rulesChanged` → 다음 날 또는 원장으로 1단계에 오르면 백그라운드 제안(실제 Haiku 한 번) → 다음 시작 때 `/relationship review`가 자동으로 뜨는지, 승인 뒤 그다음 세션 append에 서술이 들어가는지 확인한다. 확인 뒤 테스트용 규칙 파일은 지운다. 결과를 사용자에게 보고한다.
+- [x] **Step 3: 최종 확인** — `npm test`, `npm run typecheck`, `npm run build` 모두 통과
+- [x] **Step 4: Commit** — `git commit -m "docs(persona): 관계 수치 구현 반영"`

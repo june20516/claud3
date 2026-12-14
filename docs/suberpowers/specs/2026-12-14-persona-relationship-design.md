@@ -40,7 +40,7 @@
 | `src/persona/relationship/proposal.ts` | 단계 서술 Haiku 프롬프트·schema·출력 해석, 제안 생성 | SDK |
 | `src/persona/relationship/report.ts` | `/relationship` 출력 문구, 다시 계산 미리보기 문구 | 없음 |
 | `src/persona/relationship/store.ts` | 관계 파일·규칙 파일 읽기/쓰기(잠금 안에서 디스크와 합침), 깨진 파일 `.broken` | 파일 |
-| `src/persona/relationship/tracker.ts` | 원장 추가·스냅샷 갱신·저장 재시도·제안 생성 시작을 묶는 관계 추적기(부트스트랩에서 떼어 내 테스트) | 주입 |
+| `src/persona/relationship/tracker.ts` | 원장 추가·스냅샷 갱신·저장 재시도·제안 생성·승인·다시 쓰기·다시 계산을 묶는 관계 추적기(부트스트랩에서 떼어 내 테스트. 부트스트랩은 이를 만들어 `onRecorded`와 `PersonaRelationship`에 연결) | 주입 |
 | `src/persona/relationship/review.ts` | `/relationship review`(대기 제안 승인·다시 쓰기·나중에), `/relationship recompute` 흐름 | SDK·파일 |
 | `src/persona/fileLock.ts` | `memoryStore.ts`의 디렉터리 잠금을 공용으로 옮김 | 파일 |
 | `src/persona/memory/experience.ts` | `Experience.relationship?: { intimacy; trust }`(원래 값) | 없음 |
@@ -148,15 +148,15 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
 
 ### 4.3 스냅샷 갱신 (증분)
 
-원장에 새 항목이 생기면(기록, 함께한 날) 잠금 안에서 디스크와 합친 뒤 `appliedEntries`·`appliedDays` 뒤의 항목만 스냅샷의 `rules`로 반영한다. 두 원장의 새 항목은 날짜 오름차순으로 섞어 반영하고, 같은 날이면 함께한 날을 먼저 반영한다.
+원장에 새 항목이 생기면(기록, 함께한 날) 잠금 안에서 디스크와 합친 뒤 `appliedEntries`·`appliedDays` 뒤의 항목만 스냅샷의 `rules`로 반영한다. 두 원장의 새 항목은 날짜 오름차순으로 섞어 반영한다. 같은 날이면 함께한 날을 먼저, 같은 종류끼리는 원장에 넣은 순서대로 반영한다.
 
 - 경험 항목의 날짜는 대화 시각이 아니라 기록 시각(`Experience.at`)이다. 자정 근처 대화는 다음 날 상한으로 셀 수 있다.
 - 스냅샷은 도착한 순서대로 이어 가는 관계의 역사다. 단계 하향 여유 때문에 결과가 순서에 따라 달라질 수 있어, "증분 = 처음부터 다시 계산"은 항목이 날짜 순으로 들어온 경우에만 보장한다(다른 창이 옛 날짜 항목을 늦게 붙이면 다를 수 있다).
 
 - 경험 항목, 축마다: `d = 원래 값 × 중요도 × scale`. `d < 0`이고 `중요도 < fullNegativeImportance`면 `d × negativeFactor`.
 - 함께한 날 항목: `dailyTogether`를 더한다.
-- 하루 상한: 양수 반영은 항목 날짜(로컬)의 `gainsByDay` 합이 `dailyGainCap`을 넘지 않게 자른다. 음수는 자르지 않는다.
-- 결과는 0~100으로 자르고, 단계를 다시 정한다: 친밀도가 다음 경계 이상이면 오르고(여러 단계 가능), 현재 단계 경계 − `stageDropMargin` 미만이면 내려간다.
+- 하루 상한: 함께한 날 가산을 포함해 양수 반영은 항목 날짜(로컬)의 `gainsByDay` 합이 `dailyGainCap`을 넘지 않게 자른다. 음수는 자르지 않는다.
+- 결과는 0~100으로 자른다. 내부 값은 소수를 그대로 두고, 화면에는 내림해서 보인다(4.9). 그리고 단계를 다시 정한다: 친밀도가 다음 경계 이상이면 오르고(여러 단계 가능), 현재 단계 경계 − `stageDropMargin` 미만이면 내려간다.
 - `gainsByDay`는 `RELATIONSHIP_GAIN_DAYS`일만 남긴다.
 
 ### 4.4 규칙 변경 (기본: 지금부터만)
@@ -169,16 +169,18 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
 2. 미리보기를 보여 준다: `친밀도 52 → 47, 신뢰 38 → 38, 단계 2 → 2`.
 3. `askQuestions`로 묻는다: 다시 계산 / 취소. 다시 계산이면 스냅샷을 바꾸고 이력에 `recomputed`와 바뀐 수치를 남긴다.
 4. "지금부터만"으로 적용했던 이전 규칙들은 이 계산에서 무시된다는 점을 미리보기에 한 줄로 적는다.
+5. 저장 실패는 `다시 계산을 저장하지 못했어요: <이유>`, 예상 못한 예외는 `다시 계산하지 못했어요: <이유>`, 성공은 `다시 계산했어요: <바뀐 수치>`, 취소는 `다시 계산을 취소했어요.`로 알린다. 다시 계산으로 단계가 내려가도 더 높은 단계의 대기 제안은 그대로 둔다(주입은 스냅샷 단계 이하의 확정 서술만 쓰므로 안전). 성공한 뒤에는 단계가 올랐을 수 있어 제안을 다시 확인한다.
 
 ### 4.6 단계 서술 제안
 
 1. 스냅샷을 갱신할 때(4.3)와 세션을 시작할 때, 스냅샷 단계가 "확정된 가장 높은 단계"(없으면 0)보다 높고 대기 제안이 없으면 백그라운드에서 Haiku로 현재 단계의 서술을 만든다. 입력: 인격 소개(`summary`·`relationship`·성격), 이전 단계 서술(0단계면 `relationship`), 이전 확정 이후의 기억(`STAGE_PROPOSAL_MEMORIES`개, 중요도·최근 순), 친밀도·신뢰. 출력: `text`(인격과 사용자의 지금 사이를 두세 문장, `STAGE_TEXT_MAX`자), `evidence`(근거 기억 요약 `STAGE_EVIDENCE_MAX`개).
-2. 결과를 `pending`에 저장한다. 단계가 오를 때 `proposalFailures`는 0으로 되돌린다. 실패하면 `proposalFailures`를 올리고 다음 갱신 때 다시 시도한다. `STAGE_PROPOSAL_MAX_FAILURES`번 연속 실패하면 다음 단계에 오를 때까지 포기한다.
+2. 결과를 `pending`에 저장한다. 서술을 만드는 동안 스냅샷 단계가 내려갔으면 대기를 넣지 않는다. 실패 횟수는 디스크가 아직 제안이 필요한 상태일 때만 올린다(다른 창이 이미 대기를 넣었으면 세지 않는다). 단계가 오를 때 `proposalFailures`는 0으로 되돌린다. 실패하면 `proposalFailures`를 올리고 다음 갱신 때 다시 시도한다. `STAGE_PROPOSAL_MAX_FAILURES`번 연속 실패하면 다음 단계에 오를 때까지 포기한다.
 3. 대기 제안이 있으면 다음 세션 시작 때 시작 명령 `/relationship review`를 띄운다(`--resume` 고르기와 겹치면 고르기가 먼저이고, 제안은 다음 세션으로 미룬다).
 4. 질문(`askQuestions`): header `관계`, question `<표시 이름>와의 사이가 달라진 것 같아요. 이제 이런 사이로 지낼까요?`, 본문에 서술과 근거, 선택지 `승인` / `다시 쓰기` / `나중에`. 선택지에 없는 직접 쓴 글은 다시 쓰기 요청이다.
-   - 승인: `approved`에 넣고 `pending`을 비운다. "다음 세션부터 반영돼요"를 알린다.
-   - 다시 쓰기: 요청을 붙여 다시 만들고 같은 질문을 반복한다.
-   - 나중에 또는 취소: `pending`을 그대로 둔다.
+   - 승인: `approved`에 넣고(같은 단계는 지우고 새로 넣어 단계 오름차순 유지, `proposalFailures`는 0으로) `pending`을 비운다. `승인했어요. 다음 세션부터 반영돼요.`를 알린다. 저장하지 못하면 `승인을 저장하지 못했어요: <이유>`. 여러 창이 있을 수 있어, 디스크의 대기 단계가 승인한 제안의 단계와 같을 때만 대기를 비우고 다르면 다른 창의 대기를 남긴다.
+   - 다시 쓰기: 요청을 붙여 다시 만들고 같은 질문을 반복한다. 대기가 없으면 `대기 중인 제안이 없어요.`, 새로 쓰는 동안 다른 창이 그 단계를 승인하거나 다른 단계 대기를 넣었으면 덮어쓰지 않고 `다른 창에서 제안이 바뀌었어요.`, 생성 실패는 `서술을 다시 쓰지 못했어요: <이유>`.
+   - 나중에 또는 취소: `pending`을 그대로 둔다. 다시 쓴 뒤에 중단됐으면 `새로 쓴 제안을 대기로 두었어요. /relationship review로 다시 볼 수 있어요.`
+   - 처리 중 예외는 `제안을 처리하지 못했어요: <이유>`로 출력하고 화면을 깨지 않는다.
 5. 단계가 내려가면 그 단계의 확정 서술을 쓴다. 새로 묻지 않는다. 내려갔다가 이미 확정된 단계로 다시 오를 때도 묻지 않는다.
 
 ### 4.7 주입
@@ -204,6 +206,8 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
   적용 중인 규칙: 기본값 + experience.negativeFactor 0.7 (12-20부터)
 ```
 
+- 수치는 소수점 아래를 버려 보이고(38.9 → 38), 다음 단계까지 남은 양은 올려 보인다(45 − 38.4 → 7). 그래서 "2단계까지 7"이 보이는 동안에는 아직 단계가 오르지 않았다.
+- `(…부터)`는 가장 최근 `rulesChanged`의 시각이고, 최근 기억은 원장 마지막 3개다. 확정된 서술이 없으면 `단계 <스냅샷 단계>: 확정된 서술 없음`을 보인다.
 - 인격이 없으면 `인격을 켜고(--persona) 실행했을 때만 쓸 수 있어요.`
 - `/relationship review`는 대기 제안이 없으면 `대기 중인 제안이 없어요.`
 - 관계 기능이 꺼져 있으면(5절 읽기 실패) 그 이유를 알린다.
@@ -219,6 +223,7 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
 | 규칙 항목 범위 밖 | 그 항목만 아래 단계 값, 경고 |
 | 기록 출력에 관계 값 없음·범위 밖 | 그 축 0, 기억은 그대로 |
 | 원장 저장 실패 | 경고 한 번, 다음 갱신 때 디스크와 다시 합쳐 재시도(원장은 기억 파일과 따로 저장되므로 기억 기록은 막지 않음) |
+| 승인·다시 쓰기·다시 계산 저장 실패 | 명령 출력의 이유로만 알리고 경고 줄은 더 내지 않으며, 그 변경은 메모리에도 넣지 않는다(다시 시도할 수 있다) |
 | 단계 서술 생성 실패 | `proposalFailures` 증가, 3회 연속이면 그 단계 포기 |
 | 관계 처리 중 예외 | 런타임 예외 격리. 기분 턴을 막지 않는다 |
 
@@ -232,6 +237,7 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
 - `store.ts`: 잠금 안 합치기, 두 프로세스 흉내(같은 경험 두 번), 깨진 파일 `.broken`, 읽기 실패, 인격 목록 제외.
 - `recordPrompt.ts`·`recorder.ts`: schema·프롬프트에 두 축, 해석(빠짐·범위 밖 → 0), `onRecorded`로 새 경험만 전달.
 - `proposal.ts`·`review.ts`: 단계 상승 시 생성, 실패 재시도·포기, 승인·다시 쓰기(직접 쓴 글)·나중에, 다시 계산 확인·취소.
+- `tracker.ts`: 저장 재시도, 날짜 순 반영, 제안 생성·실패·포기, 여러 창 경합(승인·다시 쓰기·생성 중 단계 하락·실패 횟수).
 - `runtime.ts`: 대상 이벤트에만 배율, 컨디션과의 곱, 그날 첫 사용자 입력에 함께한 날(기계 입력 제외), 스냅샷 갱신 반영.
 - `prompt.ts`: 0단계·확정 없음이면 append 불변, 확정 서술이 있으면 `## 지금의 관계`.
 - `commands.ts`·`main.ts`: `/relationship`, `review`, `recompute` 문구, 대기 제안이 있을 때 시작 명령, `--resume` 고르기와 겹칠 때.
