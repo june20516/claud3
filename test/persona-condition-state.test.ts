@@ -163,6 +163,11 @@ describe("recordUserTurn / recordStress", () => {
     expect(recordUserTurn(initialConditionState(), TODAY, false).days[0].afterHoursTurns).toBe(0);
   });
 
+  it("바뀔 것이 없으면(오늘 요약이 있고 업무 시간 안) 같은 객체를 돌려준다", () => {
+    const first = recordUserTurn(initialConditionState(), TODAY, true);
+    expect(recordUserTurn(first, TODAY, false)).toBe(first);
+  });
+
   it("8일을 넘은 요약은 버린다", () => {
     const state = stateWith({
       days: [

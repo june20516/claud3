@@ -225,6 +225,7 @@ function readCycles(value: unknown, issues: Issues): CycleSpec[] {
 function readRareEvents(value: unknown, issues: Issues): RareEventSpec[] {
   const items = readArray(value, "rareEvents", MAX_RARE_EVENTS, issues) ?? [];
   const result: RareEventSpec[] = [];
+  const seenIds = new Set<string>();
   items.forEach((item, index) => {
     const path = `rareEvents[${index}]`;
     const record = readRecord(item, path, issues);
@@ -233,6 +234,10 @@ function readRareEvents(value: unknown, issues: Issues): RareEventSpec[] {
     const { id, label, dailyChance, overworkFactor, durationDays } = record;
     if (typeof id !== "string" || !ID_PATTERN.test(id)) {
       issues.push(`${path}.id: 영문 소문자·숫자·-로 1~32자여야 합니다`);
+    } else if (seenIds.has(id)) {
+      issues.push(`${path}.id: id가 중복됩니다: ${id}`);
+    } else {
+      seenIds.add(id);
     }
     if (typeof label !== "string" || label.trim() === "" || charCount(label) > MAX_LABEL_CHARS) {
       issues.push(`${path}.label: 1~${MAX_LABEL_CHARS}자여야 합니다`);

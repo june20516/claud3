@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -160,6 +160,18 @@ describe("createConditionSheet", () => {
     });
     expect(calls[0]!.options.abortController).toBeInstanceOf(AbortController);
     expect(SHEET_TIMEOUT_MS).toBeGreaterThan(0);
+  });
+
+  it("상태 파일을 지우지 못해도 알리고 저장 완료까지 이어 간다", async () => {
+    // 상태 경로가 비어 있지 않은 디렉터리라 rm이 실패한다.
+    await mkdir(conditionStatePath("rapi", dir));
+    await writeFile(join(conditionStatePath("rapi", dir), "x"), "x");
+    const { queryFn } = fakeQuery([success(DRAFT)]);
+    await createConditionSheet("rapi", io(["저장"]).io, deps(queryFn));
+    const file = conditionSheetPath("rapi", dir);
+    expect(printed.some((text) => text.startsWith("컨디션 상태 파일을 지우지 못했어요: "))).toBe(true);
+    expect(saved).toHaveLength(1);
+    expect(printed.at(-1)).toBe(`컨디션 시트를 저장했어요: ${file}`);
   });
 
   it("다시 만들기 답과 직접 쓴 글은 다음 호출에 반영한다", async () => {

@@ -158,6 +158,8 @@ function updateToday(
 
 /** 사용자 입력 한 번을 오늘 요약에 반영한다. */
 export function recordUserTurn(state: ConditionState, today: string, afterHours: boolean): ConditionState {
+  // 오늘 요약이 이미 있고 늘릴 것이 없으면 바뀔 것이 없다.
+  if (!afterHours && state.days.some((day) => day.date === today)) return state;
   return updateToday(state, today, (day) => ({
     ...day,
     afterHoursTurns: day.afterHoursTurns + (afterHours ? 1 : 0),

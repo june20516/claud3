@@ -131,6 +131,24 @@ describe("openPersona", () => {
       await expect(readFile(`${conditionStatePath("rapi", dir)}.broken`, "utf8")).rejects.toThrow();
     });
 
+    it("시트 없이 열어도 setConditionSheet 뒤 프롬프트를 처리하면 상태가 저장된다", async () => {
+      await saveFixture();
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, random: () => 0.99 });
+      if (!result.ok) throw new Error("열려야 합니다");
+      await expect(readFile(conditionStatePath("rapi", dir), "utf8")).rejects.toThrow();
+      result.runtime.setConditionSheet(sheet);
+      const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
+      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
+      await hook.call(
+        undefined,
+        { hook_event_name: "UserPromptSubmit", prompt: "안녕", session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
+        undefined,
+        { signal: new AbortController().signal },
+      );
+      const saved = JSON.parse(await readFile(conditionStatePath("rapi", dir), "utf8")) as { rolledOn: string };
+      expect(saved.rolledOn).toBe("2026-12-14");
+    });
+
     it("깨진 상태 파일은 .broken으로 옮기고 경고 후 연다", async () => {
       await saveFixture();
       await saveConditionSheet(sheet, dir);

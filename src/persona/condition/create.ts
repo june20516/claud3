@@ -183,7 +183,11 @@ export async function createConditionSheet(name: string, io: PersonaCreateIo, de
     }
     const sheet: ConditionSheet = { version: 1, persona: name, createdAt: deps.clock().toISOString(), ...result.draft };
     const savedPath = await saveConditionSheet(sheet, dir);
-    await deleteConditionState(name, dir);
+    try {
+      await deleteConditionState(name, dir);
+    } catch (error) {
+      io.print(`컨디션 상태 파일을 지우지 못했어요: ${errorReason(error)}`);
+    }
     deps.onSaved?.(sheet);
     io.print(`컨디션 시트를 저장했어요: ${savedPath}`);
     return;

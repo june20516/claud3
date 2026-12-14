@@ -93,6 +93,14 @@ describe("validateConditionSheetDraft", () => {
     expect(issuesOf(result)).toContain(path);
   });
 
+  it("rareEvents의 id가 중복되면 거부한다", () => {
+    const value = draft();
+    value.rareEvents = [value.rareEvents[0], { ...value.rareEvents[0] }];
+    const result = validateConditionSheetDraft(value);
+    expect(result.ok).toBe(false);
+    expect(issuesOf(result)).toContain(`rareEvents[1].id: id가 중복됩니다: ${value.rareEvents[0].id}`);
+  });
+
   it("루트가 배열이면 거부한다", () => {
     expect(validateConditionSheetDraft([]).ok).toBe(false);
   });
