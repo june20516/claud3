@@ -203,4 +203,17 @@ describe("computeCondition 시트 있음", () => {
     expect(result.baseline.stress).toBeCloseTo(3 + 10 * Math.sin((2 * Math.PI * 6) / 28));
     expect(result.baseline.dopamine).toBeCloseTo(2);
   });
+
+  it("값이 깨져 기준점에 반영하지 못한 주기는 출처에도 넣지 않는다", () => {
+    const sheet = sheetOf({
+      createdAt: new Date(2026, 11, 8, 9, 0).toISOString(),
+      cycles: [
+        { periodDays: 0, amplitude: { stress: 5, dopamine: 5 } },
+        { periodDays: 28, amplitude: { stress: Number.NaN, dopamine: Number.NaN } },
+        { periodDays: 14, amplitude: { stress: Number.NaN, dopamine: 4 } },
+      ],
+    });
+    // 한 축이라도 반영된 주기는 출처에 남는다(d=6, 14일 주기는 cos(2π·6/14) < 0).
+    expect(compute(sheet, MONDAY_8).sources).toEqual(["주기 14일 하강 구간"]);
+  });
 });

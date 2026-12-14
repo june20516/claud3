@@ -111,8 +111,12 @@ export function computeCondition(input: ConditionInput): Condition {
   const elapsedDays = daysBetween(localDateKey(new Date(sheet.createdAt)), today);
   for (const cycle of sheet.cycles) {
     const angle = (2 * Math.PI * elapsedDays) / cycle.periodDays;
-    cycleStress += finiteOr(cycle.amplitude.stress * Math.sin(angle), 0);
-    cycleDopamine += finiteOr(cycle.amplitude.dopamine * Math.sin(angle), 0);
+    const stressPart = cycle.amplitude.stress * Math.sin(angle);
+    const dopaminePart = cycle.amplitude.dopamine * Math.sin(angle);
+    // 두 축 모두 유한하지 않으면 기준점에 반영되지 않으므로 출처에도 넣지 않는다.
+    if (!Number.isFinite(stressPart) && !Number.isFinite(dopaminePart)) continue;
+    cycleStress += finiteOr(stressPart, 0);
+    cycleDopamine += finiteOr(dopaminePart, 0);
     sources.push(`주기 ${cycle.periodDays}일 ${Math.cos(angle) >= 0 ? "상승" : "하강"} 구간`);
   }
 
