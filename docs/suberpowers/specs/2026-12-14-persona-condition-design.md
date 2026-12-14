@@ -140,8 +140,9 @@ interface Condition {
   - `weekdays`: 오늘 요일.
   - `seasons`: 이번 달이 `months`에 있으면.
   - `holidays`: 4.4의 eve·day·after.
-  - `cycles`: 기준점에 `amplitude × sin(2π × d / periodDays)`를 더한다. `d`는 `createdAt` 로컬 날짜부터 오늘까지의 날 수다.
+  - `cycles`: 기준점에 `amplitude × sin(2π × d / periodDays)`를 더한다. `d`는 `createdAt` 로컬 날짜부터 오늘까지의 날 수다. 출처 문구는 `cos(2π·d/periodDays) >= 0`이면 "주기 상승 구간", 아니면 "하강 구간"이다.
   - `rareEvents`: `activeEvent`가 오늘을 포함하고 그 `id`가 시트에 있으면.
+- `sources`(`/condition`의 반영 줄)에는 드문 사건·연휴를 넣지 않는다. 둘은 `notable`로 따로 보인다.
 - 기준점은 더한 뒤 축마다 ±40으로 자르고, 배율은 곱한 뒤 0.5~2로 자른다.
 - `notable` 문구:
   - 드문 사건: `<label> <n>일째`(시작일이 1일째).
@@ -151,7 +152,7 @@ interface Condition {
 
 기분을 갱신하는 모든 진입점(`onPrompt`·`onEvents`)에서 `rolledOn`이 `null`이거나 오늘보다 앞이면 한 번 실행하고 상태를 저장 대상으로 표시한다.
 
-1. `activeEvent.endOn < today`이면 지우고 `lastEventEndOn`에 기록한다. 시트에 없는 `id`도 지운다.
+1. `activeEvent.endOn < today`이면 지우고 `lastEventEndOn`에 기록한다. 시트에 없는 `id`도 지우되, 이때는 `lastEventEndOn`을 갱신하지 않는다.
 2. `activeEvent`가 없고 `lastEventEndOn`부터 `RARE_EVENT_COOLDOWN_DAYS`가 지났으면 `rareEvents`를 시트 순서대로 굴린다.
    - 확률 = `min(1, dailyChance × (1 + overworkFactor × 무리 점수))`
    - 무리 점수 = 최근 `OVERWORK_WINDOW_DAYS`일(오늘 제외) 중 무리한 날 수 ÷ 7
@@ -211,6 +212,8 @@ interface Condition {
   최근 7일 무리한 날 2일
 ```
 
+- 사건 줄 형식은 `<label> <총 일수>일 중 <n>일째 (<MM-DD>까지)`이고, 무리한 날 수는 `round(무리 점수 × 7)`이다.
+- `/condition`은 하루 굴림을 하지 않는다. 그날 첫 입력 전이면 새 사건이 아직 보이지 않는다.
 - 시트가 없으면 `컨디션 시트가 없어요. /condition-create로 만들 수 있어요.`
 - 인격이 없으면 `인격을 켜고(--persona) 실행했을 때만 쓸 수 있어요.`
 
@@ -237,7 +240,9 @@ interface Condition {
 | 시트 JSON·검증 실패, `persona` 불일치 | 경고 한 번(`컨디션 시트를 읽지 못해 컨디션 없이 시작해요: <이유>`), 컨디션 없이 연다. 파일은 건드리지 않는다 |
 | 상태 파일 깨짐 | `.broken`으로 옮기고 빈 상태로 시작(기분 파일과 같음) |
 | `config.json`의 `holidays` 형식 오류 | 해당 값만 무시하고 경고(기존 설정 경고 방식) |
-| 굴림·계산·저장 예외 | 런타임의 예외 격리를 따른다. 턴을 막지 않고, 그 턴은 컨디션 없이(기본값) 계산한다 |
+| 시트·상태 파일 읽기 자체 실패(권한 등) | 경고 한 번(`컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: <메시지>`), 컨디션 없이 열고 상태를 저장하지 않는다 |
+| 굴림·계산 예외 | 경고(`인격 컨디션 계산 오류: <메시지>`, 런타임당 한 번). 기분 턴은 계속되고 그 턴은 컨디션 없이(기본값) 계산한다 |
+| 상태 저장 실패 | 경고(`인격 컨디션 상태 저장 오류: <메시지>`, 런타임당 한 번). 기분 턴은 계속되고 다음 commit에서 다시 저장한다 |
 | 시계가 거꾸로 감 | 오늘이 `rolledOn`보다 앞이면 굴리지 않는다. 활성 사건은 날짜 비교로만 판정한다 |
 
 ## 6. 테스트

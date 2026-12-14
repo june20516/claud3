@@ -1,6 +1,6 @@
 # 인격 컨디션 Implementation Plan
 
-> **agentic worker에게:** REQUIRED SUB-SKILL: 이 plan을 task 단위로 구현하려면 suberpower:subagent-driven-development(권장) 또는 suberpower:executing-plans를 사용하세요. Step은 추적을 위해 checkbox(`- [ ]`) 문법을 사용합니다.
+> **agentic worker에게:** REQUIRED SUB-SKILL: 이 plan을 task 단위로 구현하려면 suberpower:subagent-driven-development(권장) 또는 suberpower:executing-plans를 사용하세요. Step은 추적을 위해 checkbox(`- [x]`) 문법을 사용합니다.
 
 **Goal:** 인격별 컨디션 시트(하루 리듬·요일·계절·연휴·주기·드문 사건)로 기분의 감쇠 기준점과 증가분 배율을 기울이고, 같은 이벤트 반복에 체감 감소를 걸어 포화를 막으며, `/condition`·`/condition-create` 명령을 더한다.
 
@@ -75,18 +75,18 @@
   - `validateConditionSheetDraft(value: unknown): SheetValidation<ConditionSheetDraft>`, `validateConditionSheet(value: unknown): SheetValidation<ConditionSheet>`
   - `CONDITION_SHEET_DRAFT_SCHEMA: Record<string, unknown>`(초안 JSON schema, `weekdays`는 `"0"`~`"6"` 속성)
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - dates: `localDateKey(new Date(2026, 11, 14, 23, 59))` → `"2026-12-14"`; `addDays("2026-12-31", 1)` → `"2027-01-01"`; `addDays("2027-03-01", -1)` → `"2027-02-28"`; `daysBetween("2026-12-14", "2027-01-02")` → `19`; `weekdayOf("2026-12-14")` → `1`.
   - sheet: 정상 시트 하나(모든 항목 사용)가 `ok: true`이고 값이 같다. 빈 배열·빈 객체만 있는 시트도 `ok: true`.
   - 거부(`ok: false`, issue 문자열에 경로 포함): 기준점 축 41 → `"daily[0].effect.baseline.stress"` 포함; `stressGain` 2.1; `dailyChance` 0.25; `durationDays` `[3, 2]`와 `[0, 1]`과 `[1, 8]`; `rareEvents` 6개; `cycles` 3개; `daily` 7개; `seasons` 5개; `months`에 13; `periodDays` 1; 진폭 21; `label` 21자; `id` `"Cold"`; `daily` `start: "25:00"`; `daily` `start === end`(Review Focus 1); `weekdays`에 `"7"`; `version` 2; `createdAt` 날짜가 아님; 루트가 배열.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-dates.test.ts test/persona-condition-sheet.test.ts` / Expected: FAIL(모듈 없음)
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-dates.test.ts test/persona-condition-sheet.test.ts` / Expected: FAIL(모듈 없음)
 
-- [ ] **Step 3: 구현** — 검증은 `isRecord`(`guards.ts`)로 좁히며 모든 issue를 모아 돌려준다. 문자열 길이는 `charCount`(`text.ts`). 시간은 `^([01]\d|2[0-3]):[0-5]\d$`, `id`는 `^[a-z0-9-]{1,32}$`. `validateConditionSheet`는 래퍼 필드를 검사한 뒤 나머지를 `validateConditionSheetDraft`로 넘긴다. 날짜 계산은 키를 `Date.UTC`로 바꿔 해서 서머타임 영향을 받지 않게 한다.
+- [x] **Step 3: 구현** — 검증은 `isRecord`(`guards.ts`)로 좁히며 모든 issue를 모아 돌려준다. 문자열 길이는 `charCount`(`text.ts`). 시간은 `^([01]\d|2[0-3]):[0-5]\d$`, `id`는 `^[a-z0-9-]{1,32}$`. `validateConditionSheet`는 래퍼 필드를 검사한 뒤 나머지를 `validateConditionSheetDraft`로 넘긴다. 날짜 계산은 키를 `Date.UTC`로 바꿔 해서 서머타임 영향을 받지 않게 한다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git add src/persona/tuning.ts src/persona/condition test/persona-condition-*.test.ts && git commit -m "feat(persona): 컨디션 수치·날짜·시트 검증"`
+- [x] **Step 5: Commit** — `git add src/persona/tuning.ts src/persona/condition test/persona-condition-*.test.ts && git commit -m "feat(persona): 컨디션 수치·날짜·시트 검증"`
 
 ---
 
@@ -106,7 +106,7 @@
   - `type HolidayPhase = { phase: "eve" | "day" | "after"; name: string }`
   - `holidayPhase(today: string, extra: readonly string[]): HolidayPhase | null`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `holidayPhase("2026-09-25", [])` → `{ phase: "day", name: "추석" }`; `"2026-09-27"`(일, 묶음 9/24~27 안) → day 추석; `"2026-09-23"` → eve 추석; `"2026-09-28"` → after 추석.
   - 2027 설: `"2027-02-05"`(금) → eve 설날(묶음 2/6~2/9); `"2027-02-10"` → after 설날.
   - 2028-10-03 → day 추석(설날·추석 우선); `"2028-10-05"` → day 추석(대체공휴일); `"2028-10-06"`(금) → eve 한글날. 추석 묶음(9/30~10/5)의 다음 날이면서 한글날 묶음(10/7~10/9)의 전날이라 eve가 이긴다.
@@ -115,13 +115,13 @@
   - 고정일: `holidayNames("2031-10-09", [])` → `["한글날"]`; `holidayNames("2031-02-01", [])` → `[]`(음력 명절 없음).
   - 우선순위: day > eve > after. `"2026-10-08"`(목, 10/5 대체공휴일 묶음의 after가 아님, 10/9 한글날 묶음의 eve) → eve 한글날. `"2026-10-06"` → after 개천절.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-holidays.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-holidays.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 묶음: 오늘(또는 내일·어제)에서 앞뒤로 "공휴일이거나 토·일"인 날을 이어 붙이고(최대 14일), 그 안에 공휴일이 하나 이상 있어야 묶음이다. 이름은 묶음 안 이름 중 "설날"·"추석"이 있으면 그것, 없으면 날짜순 첫 이름.
+- [x] **Step 3: 구현** — 묶음: 오늘(또는 내일·어제)에서 앞뒤로 "공휴일이거나 토·일"인 날을 이어 붙이고(최대 14일), 그 안에 공휴일이 하나 이상 있어야 묶음이다. 이름은 묶음 안 이름 중 "설날"·"추석"이 있으면 그것, 없으면 날짜순 첫 이름.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 내장 공휴일 표와 연휴 묶음 판정"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 내장 공휴일 표와 연휴 묶음 판정"`
 
 ---
 
@@ -145,7 +145,7 @@
   - `recordUserTurn(state: ConditionState, today: string, afterHours: boolean): ConditionState`
   - `recordStress(state: ConditionState, today: string, stress: number): ConditionState`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (시트는 `rareEvents: [{ id: "cold", label: "감기", dailyChance: 0.1, overworkFactor: 2, durationDays: [2, 4], effect: {} }]`)
+- [x] **Step 1: 실패하는 테스트 작성** (시트는 `rareEvents: [{ id: "cold", label: "감기", dailyChance: 0.1, overworkFactor: 2, durationDays: [2, 4], effect: {} }]`)
   - 처음 굴림: `random`이 `[0.05, 0.5]`를 차례로 돌려주면 `activeEvent` `{ id: "cold", startOn: today, endOn: today + 2 }`(기간 = `2 + floor(0.5 × 3)` = 3일), `rolledOn: today`.
   - 확률 경계: `random` 0.1 → 안 걸림(확률 0.1, `random < 확률`일 때 걸림).
   - 무리 가중: 최근 7일 중 무리한 날 7일(`afterHoursTurns: 10`) → 확률 0.3. `random` 0.29 → 걸림.
@@ -162,13 +162,13 @@
   - `recordStress`: 더 큰 값만 반영.
   - `parseConditionState`: 정상 → 같은 값, 필드 누락·타입 오류 → `undefined`.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-state.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-state.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 굴림 순서는 spec 4.2. 기간 = `min + floor(random() × (max − min + 1))`. 굴릴 날인지 판단: `rolledOn === null || rolledOn < today`(문자열 비교).
+- [x] **Step 3: 구현** — 굴림 순서는 spec 4.2. 기간 = `min + floor(random() × (max − min + 1))`. 굴릴 날인지 판단: `rolledOn === null || rolledOn < today`(문자열 비교).
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 컨디션 상태와 하루 굴림"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 컨디션 상태와 하루 굴림"`
 
 ---
 
@@ -186,7 +186,7 @@
   - `computeCondition(input: ConditionInput): Condition`
   - `noCondition(now: Date): Condition` — 시트 없음과 같은 값(예외 대체용)
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - 시트 없음: 월요일 → `{ baseline: {0,0}, stressGain: 1.2, dopamineGain: 1, notable: [], sources: [] }`, 금요일 → 0.8, 수요일 → 1.
   - 시트가 있으면 시트에 `weekdays`가 없어도 요일 기본 배율을 쓰지 않는다(수요일과 월요일 모두 1).
   - 합치기: `daily`(06:00~10:00, baseline `{5, -10}`, `stressGain` 1.5) + `weekdays["1"]`(baseline `{10, 0}`, `stressGain` 1.5) at 월 08:00 → baseline `{15, -10}`, `stressGain` 2.25 → 잘려서 2.
@@ -199,13 +199,13 @@
   - `notable` 순서: 드문 사건, 연휴.
   - `sources`: 월 08:00, 위 `daily`·`weekdays`, 12월 season, 주기 → `["06:00~10:00 시간대", "월요일", "12·1·2월", "주기 상승 구간"]`. 주기는 `cos(2π × d / periodDays) >= 0`이면 "상승", 아니면 "하강".
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-compute.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-compute.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — spec 4.1. 요일 이름은 `["일요일", "월요일", …, "토요일"]`.
+- [x] **Step 3: 구현** — spec 4.1. 요일 이름은 `["일요일", "월요일", …, "토요일"]`.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 컨디션 계산"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 컨디션 계산"`
 
 ---
 
@@ -224,7 +224,7 @@
   - `DAMPED_EVENT_KINDS: ReadonlySet<MoodEventKind>` — `toolSuccess`, `testPassed`, `praise`, `slowTurn`, `memoryPressure`, `cpuBusy`
   - `repeatFactor(repeatCount: number): number` — `1 / (1 + REPEAT_DAMPING × repeatCount)`
 
-- [ ] **Step 1: 실패하는 테스트 작성 / 기존 테스트 고치기**
+- [x] **Step 1: 실패하는 테스트 작성 / 기존 테스트 고치기**
   - 기존 요일 배율 테스트(월 1.2, 금 0.8)는 `modifiers`의 `stressGain`으로 같은 값을 넘기는 테스트로 바꾼다. 요일 자체는 Task 4가 맡는다.
   - `applyEvent`에 `modifiers`를 안 넘기면 월요일이어도 배율 1이다.
   - 기준점 감쇠: stress 50, baseline stress 20, 30분 → 35. stress 0, baseline 20, 30분 → 10. dopamine −40, baseline −20, 15분 → −30. 시계가 거꾸로 가면 변화 없음(기존과 같음).
@@ -233,13 +233,13 @@
   - 계산 순서: `insult`, 민감도 3(×1), `stressGain` 2, `repeatCount` 2 → stress 10 × 2 × 0.5 = 10, dopamine −5 × 0.5 − 0.3 × 10 = −5.5. 대상 여부는 런타임이 판단하므로 이 함수는 넘긴 `repeatCount`를 그대로 쓴다.
   - `DAMPED_EVENT_KINDS`에 `toolFailure`·`insult`·`repeatedPrompt`·`userAction`·`recall`·`afterHours`가 없다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-mood.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-mood.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 순서: 기본 변화량(연속 실패 가산) → 민감도 → 축별로 값이 양수면 `Gain` 곱 → 두 축에 `repeatFactor` 곱 → 커플링 → 범위·업무 시간 상한. `WEEKDAY_STRESS_MULTIPLIERS` import를 지운다.
+- [x] **Step 3: 구현** — 순서: 기본 변화량(연속 실패 가산) → 민감도 → 축별로 값이 양수면 `Gain` 곱 → 두 축에 `repeatFactor` 곱 → 커플링 → 범위·업무 시간 상한. `WEEKDAY_STRESS_MULTIPLIERS` import를 지운다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS. `test/persona-runtime.test.ts`가 요일 배율에 기대던 곳이 깨지면 Task 8에서 고친다고 적지 말고 여기서 기대값을 고친다(런타임은 아직 `modifiers`를 넘기지 않는다). `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS. `test/persona-runtime.test.ts`가 요일 배율에 기대던 곳이 깨지면 Task 8에서 고친다고 적지 말고 여기서 기대값을 고친다(런타임은 아직 `modifiers`를 넘기지 않는다). `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 기분 감쇠 기준점과 증가분 배율·반복 체감"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 기분 감쇠 기준점과 증가분 배율·반복 체감"`
 
 ---
 
@@ -261,7 +261,7 @@
   - `deleteConditionState(name: string, dir?: string): Promise<void>`(없으면 조용히)
   - `UserConfig.holidays?: string[]`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (임시 디렉터리)
+- [x] **Step 1: 실패하는 테스트 작성** (임시 디렉터리)
   - 시트 없음 → `{ sheet: null }`, `warning` 없음.
   - 시트 JSON 깨짐, 검증 실패, `persona` 불일치(Review Focus 5) → `sheet: null`, `warning`이 `"컨디션 시트를 읽지 못해 컨디션 없이 시작해요: "`로 시작, 파일은 그대로 있다.
   - 저장 후 읽기 → 같은 시트.
@@ -270,13 +270,13 @@
   - `listPersonas`가 `yuri.condition-sheet.json`·`yuri.condition-state.json`을 인격으로 세지 않는다.
   - `readUserConfig`: `{"holidays": ["2026-12-24", "2026-02-30", "20261224", 5], "permissionMode": "plan"}` → `holidays: ["2026-12-24"]`, `permissionMode: "plan"`, 경고 3개(각각 `holidays의 날짜 형식이 아닙니다: <값>` 포함). `holidays`가 배열이 아니면 `holidays는 날짜 문자열 배열이어야 합니다` 경고 하나. `holidays`만 있고 `permissionMode`가 없어도 읽는다(Review Focus 3).
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-store.test.ts test/persona-store.test.ts test/userConfig.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-store.test.ts test/persona-store.test.ts test/userConfig.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — `store.ts`의 `COMPANION_SUFFIXES`에 두 접미사를 더한다. 날짜 검증은 형식 `^\d{4}-\d{2}-\d{2}$`와 실제 날짜(`Date.UTC` 왕복이 같은 키)를 함께 본다. `readUserConfig`는 `permissionMode`·`holidays`를 따로 읽어 합치는 구조로 바꾼다.
+- [x] **Step 3: 구현** — `store.ts`의 `COMPANION_SUFFIXES`에 두 접미사를 더한다. 날짜 검증은 형식 `^\d{4}-\d{2}-\d{2}$`와 실제 날짜(`Date.UTC` 왕복이 같은 키)를 함께 본다. `readUserConfig`는 `permissionMode`·`holidays`를 따로 읽어 합치는 구조로 바꾼다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 컨디션 파일 읽기·저장과 개인 휴가 설정"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 컨디션 파일 읽기·저장과 개인 휴가 설정"`
 
 ---
 
@@ -294,7 +294,7 @@
   - `formatConditionReport(input: { sheet: ConditionSheet | null; state: ConditionState; condition: Condition; today: string }): string`
   - `NO_SHEET_MESSAGE = "컨디션 시트가 없어요. /condition-create로 만들 수 있어요."`, `NO_PERSONA_MESSAGE = "인격을 켜고(--persona) 실행했을 때만 쓸 수 있어요."`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - 평온 + `notable: ["감기 2일째"]` → 첫 줄 `[유리 상태] 방향: 평온 · 감기 2일째. stress +5, dopamine −3.`(값은 테스트 상태에 맞춘 `signed` 결과).
   - 보통 + 두 개 → `…, 세기: 보통 · 감기 2일째, 추석 연휴. stress …`.
   - `notable: []` → 첫 줄이 지금과 글자 하나 다르지 않다(기존 테스트 그대로 통과).
@@ -310,13 +310,13 @@
     (`sources`는 테스트에서 직접 준 값이다.)
   - 활성 사건이 없으면 사건 줄이 없다. 연휴 `notable`은 사건 줄 자리에 한 줄씩 나온다. `sources`가 비면 `반영: 없음`. 배율은 소수 둘째 자리까지, 뒤의 0은 뺀다(`×2`, `×1.25`). 기준점은 반올림 정수.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-prompt.test.ts test/persona-condition-report.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-prompt.test.ts test/persona-condition-report.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — `headline`의 방향 부분 끝(마침표 앞)에 `` ` · ${notable.join(", ")}` ``를 붙인다. 보고의 음수 부호는 `prompt.ts`의 `signed`와 같은 `−`를 쓴다(필요하면 `signed`를 export).
+- [x] **Step 3: 구현** — `headline`의 방향 부분 끝(마침표 앞)에 `` ` · ${notable.join(", ")}` ``를 붙인다. 보고의 음수 부호는 `prompt.ts`의 `signed`와 같은 `−`를 쓴다(필요하면 `signed`를 export).
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 상태 블록 컨디션 표시와 /condition 문구"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 상태 블록 컨디션 표시와 /condition 문구"`
 
 ---
 
@@ -334,7 +334,7 @@
   - `PersonaRuntime.setConditionSheet(sheet: ConditionSheet): void` — 시트를 바꾸고 상태를 `initialConditionState()`로 되돌린다(파일은 만든 쪽이 지운다)
   - `PersonaRuntime.conditionReport(): string` — 지금 시각 기준 `formatConditionReport`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (가짜 시계, 고정 난수, 기존 테스트 도우미)
+- [x] **Step 1: 실패하는 테스트 작성** (가짜 시계, 고정 난수, 기존 테스트 도우미)
   - 시트 없음 + `condition` 없음: 월요일 `insult` stress 증가에 1.2가 붙는다(지금과 같음).
   - 반복 체감: 같은 시각대에 `PostToolUse` 성공 테스트 명령(`testPassed`) 세 번 → 세 번째 dopamine 증가가 첫 번째의 0.5배. 31분 뒤에는 다시 1배. `toolFailure` 세 번은 체감 없음(연속 가산만).
   - 기준점: 시트 `weekdays["1"]` baseline stress 20, 기분 0에서 30분 뒤 프롬프트 → 상태의 stress 10(감쇠 후, 이벤트 없는 기계 입력으로 확인).
@@ -346,9 +346,9 @@
   - `setConditionSheet` 뒤 다음 프롬프트부터 새 시트 효과, 상태가 비워져 그날 다시 굴린다.
   - `conditionReport()`: 시트 없음 → `NO_SHEET_MESSAGE`.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-runtime.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-runtime.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
   - `refreshCondition(now): Condition`: 시트가 있으면 `rollDay`(바뀌면 저장 표시) 후 `computeCondition`. 예외는 잡아서 경고(런타임당 한 번)하고 `noCondition(now)`.
   - `onPrompt`·`onEvents`: `refreshCondition` → `decay(state, now, condition.baseline)` → `apply(events, now, condition)`.
   - `apply`: 이벤트마다 `repeatCount` = `DAMPED_EVENT_KINDS`에 있으면 그 종류의 최근 `REPEAT_WINDOW_MS` 안 적용 시각 수, 아니면 0. 적용 후 시각을 더한다. 시각 목록은 `Map<MoodEventKind, number[]>`로 메모리에만.
@@ -356,9 +356,9 @@
   - `commit`: 시트가 있고 상태가 바뀌었으면 `saveState`도 부른다.
   - `buildTurnContext`에 `notable: condition.notable`.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 런타임에 컨디션과 반복 체감 연결"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 런타임에 컨디션과 반복 체감 연결"`
 
 ---
 
@@ -372,19 +372,19 @@
 - Consumes: `loadConditionSheet`·`loadConditionState`·`saveConditionState`(Task 6), `PersonaConditionDeps`(Task 8), `UserConfig.holidays`(Task 6)
 - Produces: `OpenPersonaDeps.extraHolidays?: readonly string[]`, `OpenPersonaDeps.random?: () => number`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (임시 디렉터리, 가짜 `queryFn`)
+- [x] **Step 1: 실패하는 테스트 작성** (임시 디렉터리, 가짜 `queryFn`)
   - 시트·상태가 있으면 런타임의 `conditionReport()`에 사건 줄이 나온다.
   - 깨진 시트 → `onWarning`이 시트 경고로 한 번 불리고 인격은 열린다(`ok: true`).
   - 깨진 상태 → `.broken` 경고, 인격은 열린다.
   - 기억 파일을 읽지 못하는 경로(기존 테스트)에서도 컨디션은 붙어 있다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-bootstrap.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-bootstrap.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — `openPersona`가 시트·상태를 읽어 `runtimeDeps.condition`에 넣는다(기억 유무 두 경로 모두). `main.ts`는 `extraHolidays: userConfig.holidays ?? []`를 넘긴다.
+- [x] **Step 3: 구현** — `openPersona`가 시트·상태를 읽어 `runtimeDeps.condition`에 넣는다(기억 유무 두 경로 모두). `main.ts`는 `extraHolidays: userConfig.holidays ?? []`를 넘긴다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 시작 때 컨디션 시트·상태 읽기"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 시작 때 컨디션 시트·상태 읽기"`
 
 ---
 
@@ -405,7 +405,7 @@
   - `CommandContext.showCondition?: () => string`, `CommandContext.currentPersonaName?: string`, `CommandContext.createConditionSheet?: (name: string, io: PersonaCreateIo) => Promise<void>`
   - `COMMAND_NAMES`에 `"condition"`, `"condition-create"`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (가짜 `queryFn`이 `result` 메시지로 `structured_output` 초안을 돌려줌, 가짜 `ask`)
+- [x] **Step 1: 실패하는 테스트 작성** (가짜 `queryFn`이 `result` 메시지로 `structured_output` 초안을 돌려줌, 가짜 `ask`)
   - 프롬프트: `buildSheetPrompt`에 인격 이름·`displayName`·성격 항목·민감도·업무 시간과 범위 문구(`dailyChance는 0~0.2`, `연휴 날짜는 만들지 말고`)가 들어 있다. `request`가 있으면 `사용자 요청: <request>` 줄이 붙는다.
   - 저장: 답 `"저장"` → 파일이 생기고 `persona`·`version: 1`·`createdAt`(시계 값)이 붙는다. `onSaved`가 불리고 `컨디션 시트를 저장했어요: <경로>` 출력. 상태 파일이 있었으면 지워진다.
   - 다시 만들기: 첫 답 `"다시 만들기"` → `queryFn` 두 번째 호출. 첫 답이 직접 쓴 글 `"감기 말고 두통으로"` → 두 번째 프롬프트에 `사용자 요청: 감기 말고 두통으로`.
@@ -417,17 +417,17 @@
   - `io.signal` abort → 취소 문구, 파일 없음.
   - commands: `/condition` + `showCondition` 있음 → 그 문자열 출력. 없음 → `NO_PERSONA_MESSAGE`. `/condition-create` 인자 없음 + `currentPersonaName: "yuri"` → `createConditionSheet("yuri", …)`. 둘 다 없음 → `사용법: /condition-create [이름] (인격을 켜고 실행했다면 생략 가능)`. 바쁠 때 → 기존 `BUSY_MESSAGE`. `HELP_TEXT`에 두 명령 줄.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-create.test.ts test/commands.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-condition-create.test.ts test/commands.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
   - 질문은 `create.ts`(인격 만들기)의 `askOne` 모양을 따른다. 저장 질문: header `"컨디션 시트"`, question `"이 시트를 저장할까요?"`, 선택지 `저장`·`다시 만들기`·`취소`. 고른 label이 아닌 답은 다시 만들기 요청이다.
   - Haiku 호출 옵션은 Global Constraints. 비용은 성공·실패 모두 `onCost`.
   - `HELP_TEXT` 줄: `"  /condition       오늘 인격 컨디션 (인격을 켰을 때)"`, `"  /condition-create [이름]  인격 컨디션 시트 만들기"`.
   - `main.ts`: `showCondition: () => persona.conditionReport()`, `currentPersonaName: persona.snapshot().profile.name`(인격이 있을 때만), `createConditionSheet`는 `onSaved`에서 이름이 지금 인격이면 `persona.setConditionSheet(sheet)`.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): /condition과 /condition-create"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): /condition과 /condition-create"`
 
 ---
 
@@ -436,7 +436,7 @@
 **Files:**
 - Modify: `CLAUDE.md`(구조 표·명령), `README.md`(명령·설정이 적혀 있으면), `docs/suberpowers/specs/2026-12-14-persona-condition-design.md`(구현 중 바뀐 점), `docs/suberpowers/plans/2026-11-05-persona.md`(포화 후속 작업 체크), 이 plan 체크박스
 
-- [ ] **Step 1: 문서 갱신** — `CLAUDE.md` 구조 표에 `src/persona/condition/*` 행들, `mood.ts`(기준점·배율·반복 체감)·`runtime.ts`·`prompt.ts`·`commands.ts`·`userConfig.ts` 설명 갱신. 포화 후속 작업을 `- [x]`로.
+- [x] **Step 1: 문서 갱신** — `CLAUDE.md` 구조 표에 `src/persona/condition/*` 행들, `mood.ts`(기준점·배율·반복 체감)·`runtime.ts`·`prompt.ts`·`commands.ts`·`userConfig.ts` 설명 갱신. 포화 후속 작업을 `- [x]`로.
 - [ ] **Step 2: 실제 확인** — `npm run dev -- --persona yuri`에서 `/condition`(시트 없음 문구) → `/condition-create`로 시트 저장(실제 Haiku 한 번) → `/condition` 출력 확인 → 프롬프트 한 번 보내 대화가 정상인지 확인. 결과를 사용자에게 보고한다.
-- [ ] **Step 3: 최종 확인** — `npm test`, `npm run typecheck`, `npm run build` 모두 통과
-- [ ] **Step 4: Commit** — `git commit -m "docs(persona): 컨디션 구현 반영"`
+- [x] **Step 3: 최종 확인** — `npm test`, `npm run typecheck`, `npm run build` 모두 통과
+- [x] **Step 4: Commit** — `git commit -m "docs(persona): 컨디션 구현 반영"`
