@@ -26,6 +26,7 @@ function report(overrides: Partial<MoodState>, extra: Partial<TurnReport> = {}):
     flips: [],
     actions: [],
     recalled: [],
+    notable: [],
     now: THURSDAY_NIGHT,
     ...extra,
   };
@@ -160,5 +161,22 @@ describe("기억", () => {
     expect(weak).not.toContain("강하게 떠오름");
     const strong = buildTurnContext(PROFILE, report({}, { recalled: [{ experience: memory({ importance: 3 }), strong: true }] }));
     expect(strong).toContain("떠오른 기억: 11/19 main이 바뀌어 있었다\n강하게 떠오름 — 하던 얘기를 멈추고 먼저 꺼내도 된다.");
+  });
+});
+
+describe("buildTurnContext 컨디션 문구", () => {
+  it("평온이면 방향 뒤에 notable을 붙인다", () => {
+    const text = buildTurnContext(PROFILE, report({ stress: 5, dopamine: -3 }, { notable: ["감기 2일째"] }));
+    expect(text.split("\n")[0]).toBe("[라피 상태] 방향: 평온 · 감기 2일째. stress +5, dopamine −3.");
+  });
+
+  it("보통 세기면 세기 뒤에 여러 개를 쉼표로 붙인다", () => {
+    const text = buildTurnContext(PROFILE, report({ stress: 40, dopamine: -50 }, { notable: ["감기 2일째", "추석 연휴"] }));
+    expect(text.split("\n")[0]).toContain("세기: 보통 · 감기 2일째, 추석 연휴. stress");
+  });
+
+  it("notable이 비면 첫 줄은 그대로다", () => {
+    const text = buildTurnContext(PROFILE, report({ stress: 5, dopamine: -3 }));
+    expect(text.split("\n")[0]).toBe("[라피 상태] 방향: 평온. stress +5, dopamine −3.");
   });
 });

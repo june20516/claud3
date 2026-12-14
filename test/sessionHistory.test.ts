@@ -61,6 +61,8 @@ describe("historyLines", () => {
     const lines = historyLines([
       message("user", "요약", { isCompactSummary: true }),
       message("user", "메타", { is_meta: true }),
+      message("user", "<task-notification>\n작업 끝</task-notification>", { origin: { kind: "task-notification" } }),
+      message("user", "<agent-message from=\"a1\">보고</agent-message>", { origin: { kind: "peer", from: "a1" } }),
       message("user", "<command-name>/compact</command-name>"),
       message("user", "<local-command-stdout>Compacted</local-command-stdout>"),
       message("assistant", [{ type: "text", text: "서브에이전트" }], { parent_tool_use_id: "t1" }),
@@ -69,6 +71,12 @@ describe("historyLines", () => {
     ]);
 
     expect(plain(lines)).toEqual(["> 남는 입력"]);
+  });
+
+  it("origin이 human인 입력은 남긴다", () => {
+    const lines = historyLines([message("user", "직접 쓴 글", { origin: { kind: "human" } })]);
+
+    expect(plain(lines)).toEqual(["> 직접 쓴 글"]);
   });
 
   it("마지막 limit 줄만 남기고, 잘린 앞쪽의 빈 줄은 버린다", () => {

@@ -45,11 +45,12 @@ describe("buildSegment", () => {
     expect(buildSegment(messages, "사라진 uuid", "유리")?.lines).toEqual(["사용자: 요약 후", "유리: 응답"]);
   });
 
-  it("서브에이전트·메타·compact 요약·명령 기록은 뺀다", () => {
+  it("서브에이전트·메타·하네스 알림·compact 요약·명령 기록은 뺀다", () => {
     const messages = [
       user("진짜 입력"),
       message("assistant", [{ type: "text", text: "서브에이전트" }], { parent_tool_use_id: "t9" }),
       user("메타", { is_meta: true }),
+      user("<task-notification>\n작업 끝</task-notification>", { origin: { kind: "task-notification" } }),
       user("<command-name>/compact</command-name>"),
       user("<local-command-stdout>Compacted</local-command-stdout>"),
     ];

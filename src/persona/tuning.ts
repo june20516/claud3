@@ -56,6 +56,8 @@ export const CPU_BUSY_RATIO = 0.8;
 /** 반응 하나의 stress·dopamine 절댓값 상한. */
 export const REACTION_LIMIT = 40;
 export const JUDGE_TIMEOUT_MS = 10_000;
+/** 대상 판단기에 넘기는 사용자 입력·최근 입력 하나의 최대 글자 수. 키워드가 잘린 뒤쪽에 있으면 판단기가 볼 수 없어 반영되지 않는다(실패 시 미반영과 같은 방향). */
+export const TONE_PROMPT_MAX = 1_000;
 
 // 기억(경험 기록) — docs/suberpowers/specs/2026-11-19-persona-memory-design.md 3.2
 export const MEMORY_LIMIT = 300;
@@ -90,5 +92,28 @@ export const INSULT_KEYWORDS = ["멍청", "바보", "한심", "쓰레기", "꺼�
 
 export const TEST_COMMAND_PATTERN = /\b(npm (run )?test|vitest|jest|pytest|go test|cargo test)\b/;
 
+/** 하네스가 대화에 넣는 기계 입력(subagent 보고, 작업 완료 알림)의 시작. SDK 실행에서는 source가 system으로 오지 않아 본문으로도 가린다. */
+export const INJECTED_PROMPT_PATTERN = /^\s*<(?:agent-message\s|task-notification>)/;
+
 /** 줄 전체가 괄호인 행동 묘사 줄. 안쪽 문장이 1번 그룹이다. */
 export const ACTION_LINE_PATTERN = /^\s*\((.+)\)\s*$/;
+
+// 컨디션(시트 기반 기준점·배율). 합친 기준점의 축별 절댓값 상한은 극단(85) 근처에 머물지 않게 한다.
+export const CONDITION_BASELINE_LIMIT = 40;
+/** 합친 stress·dopamine 증가분 배율 범위. */
+export const CONDITION_GAIN_RANGE = [0.5, 2] as const;
+/** 무리 점수를 보는 날 수(오늘 제외). */
+export const OVERWORK_WINDOW_DAYS = 7;
+/** 하루에 업무 시간 밖 사용자 턴이 이 이상이면 무리한 날. */
+export const OVERWORK_AFTER_HOURS_TURNS = 10;
+/** 하루 stress 최댓값이 이 이상이면 무리한 날. */
+export const OVERWORK_STRESS = 60;
+/** 드문 사건이 끝난 뒤 새로 굴리지 않는 날 수. */
+export const RARE_EVENT_COOLDOWN_DAYS = 7;
+/** 반복으로 세는 시간 창. */
+export const REPEAT_WINDOW_MS = 30 * MINUTE_MS;
+/** 반복 체감 계수. */
+export const REPEAT_DAMPING = 0.5;
+/** 시트 초안 one-shot 예산(USD)과 시간 제한. */
+export const SHEET_BUDGET_USD = 0.1;
+export const SHEET_TIMEOUT_MS = 60_000;

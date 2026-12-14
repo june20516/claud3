@@ -38,6 +38,34 @@ describe("readUserConfig", () => {
     ]);
   });
 
+  it("holidays의 잘못된 값만 경고하고 버린다. permissionMode는 그대로 쓴다", async () => {
+    await writeConfig(
+      JSON.stringify({ holidays: ["2026-12-24", "2026-02-30", "20261224", 5], permissionMode: "plan" }),
+    );
+    const { config, warnings } = await readUserConfig(dir);
+
+    expect(config).toEqual({ holidays: ["2026-12-24"], permissionMode: "plan" });
+    const prefix = `${join(dir, "config.json")}: `;
+    expect(warnings).toEqual([
+      `${prefix}holidays의 날짜 형식이 아닙니다: 2026-02-30`,
+      `${prefix}holidays의 날짜 형식이 아닙니다: 20261224`,
+      `${prefix}holidays의 날짜 형식이 아닙니다: 5`,
+    ]);
+  });
+
+  it("holidays가 배열이 아니면 경고 하나", async () => {
+    await writeConfig(JSON.stringify({ holidays: "2026-12-24" }));
+    expect(await readUserConfig(dir)).toEqual({
+      config: {},
+      warnings: [`${join(dir, "config.json")}: holidays는 날짜 문자열 배열이어야 합니다`],
+    });
+  });
+
+  it("holidays만 있어도 읽는다", async () => {
+    await writeConfig(JSON.stringify({ holidays: ["2026-12-24"] }));
+    expect(await readUserConfig(dir)).toEqual({ config: { holidays: ["2026-12-24"] }, warnings: [] });
+  });
+
   it("JSON이 깨졌거나 객체가 아니면 무시하고 경고한다", async () => {
     await writeConfig("{ 깨진");
     expect((await readUserConfig(dir)).warnings).toEqual([`${join(dir, "config.json")}: JSON 형식이 아닙니다`]);

@@ -111,7 +111,7 @@
 | `testPassed` | −3 | +6 |
 | `repeatedPrompt` (최근 5개와 문자 bigram Jaccard ≥ 0.8) | +5 | — |
 | `slowTurn` (턴 60초 초과) | +3 | — |
-| `praise` / `insult` (키워드 목록) | −4 / +10 | +8 / −5 |
+| `praise` / `insult` (키워드 목록. 2026-12-14: 키워드는 후보이고, Haiku가 인격을 향한 말인지 판단해 `persona`일 때만 반영(실패 시 미반영)) | −4 / +10 | +8 / −5 |
 | `afterHours` (업무 시간 밖 말 걸기, `workHours`가 있을 때) | +3 | — |
 | `weekendStart` (주말 세션 첫 입력, 세션당 1회) | +5 | — |
 | `memoryPressure` (여유율 15% 미만) / `cpuBusy` (1분 loadavg ÷ 코어 수 > 0.8) | +2 / +1 | — |
@@ -138,7 +138,7 @@
 
 ### 4.5 한 턴의 처리 순서
 
-1. `UserPromptSubmit`: 감쇠 → 시간·시스템 신호 → 입력 신호(반복·칭찬·욕) → 사용자 행동 줄 반응 → 방향·세기·`extremeTurns`·부호 전환 판정 → 저장 → `additionalContext` 반환 → 패널 알림.
+1. `UserPromptSubmit`: 감쇠 → 시간·시스템 신호 → 입력 신호(반복·칭찬·욕. 칭찬·욕 대상 판단은 행동 줄 반응 판단과 동시에 돈다) → 사용자 행동 줄 반응 → 방향·세기·`extremeTurns`·부호 전환 판정 → 저장 → `additionalContext` 반환 → 패널 알림.
 2. `PostToolUse` / `PostToolUseFailure`: 이벤트 반영 → 저장 → 패널 알림. 주입하지 않는다.
 3. `Stop`: 턴 경과 시간으로 `slowTurn` 판정 → 저장.
 

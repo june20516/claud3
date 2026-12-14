@@ -9,7 +9,7 @@ import type { PersonaProfile, ValidationIssue } from "./profile.js";
 const PROFILE_SUFFIX = ".json";
 const MOOD_SUFFIX = ".mood.json";
 /** 인격 파일이 아닌 같은 디렉터리의 파일들. */
-const COMPANION_SUFFIXES = [MOOD_SUFFIX, ".memories.json"];
+const COMPANION_SUFFIXES = [MOOD_SUFFIX, ".memories.json", ".condition-sheet.json", ".condition-state.json"];
 const BROKEN_MOOD_WARNING = "기분 파일이 깨져 새로 시작합니다";
 
 export type ProfileLoadResult =

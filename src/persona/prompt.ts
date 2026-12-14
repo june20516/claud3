@@ -29,6 +29,8 @@ export interface TurnReport {
   actions: { action: string; stress: number; dopamine: number }[];
   /** 이번 입력으로 떠오른 기억. strong이면 먼저 꺼내도 된다는 문구를 붙인다. */
   recalled: { experience: Experience; strong: boolean }[];
+  /** 컨디션의 드문 사건·연휴 문구. 첫 줄 방향 뒤에 붙는다. 평범한 날은 []. */
+  notable: readonly string[];
   now: Date;
 }
 
@@ -61,7 +63,7 @@ function memoryLines(startup: StartupMemories | undefined): string[] {
 }
 
 /** 반올림한 정수에 부호를 붙인다. 음수는 U+2212 기호, 0은 부호 없이. */
-function signed(value: number): string {
+export function signed(value: number): string {
   const rounded = Math.round(value);
   if (rounded === 0) {
     return "0";
@@ -122,14 +124,15 @@ function headline(profile: PersonaProfile, report: TurnReport): string {
   const { reading, state } = report;
   const values = `stress ${signed(state.stress)}, dopamine ${signed(state.dopamine)}.`;
   const prefix = `[${profile.displayName} 상태]`;
+  const notable = report.notable.length > 0 ? ` · ${report.notable.join(", ")}` : "";
   if (reading.direction === null || reading.intensity === "calm") {
-    return `${prefix} 방향: 평온. ${values}`;
+    return `${prefix} 방향: 평온${notable}. ${values}`;
   }
   const intensity =
     reading.intensity === "extreme"
       ? `${INTENSITY_LABELS.extreme} ${state.extremeTurns}턴째`
       : INTENSITY_LABELS[reading.intensity];
-  return `${prefix} 방향: ${reading.direction}(${DIRECTION_LABELS[reading.direction]}), 세기: ${intensity}. ${values}`;
+  return `${prefix} 방향: ${reading.direction}(${DIRECTION_LABELS[reading.direction]}), 세기: ${intensity}${notable}. ${values}`;
 }
 
 function clock(now: Date): string {

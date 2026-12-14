@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDateKey } from "./persona/condition/dates.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
 import { configDir } from "./usageStore.js";
@@ -10,6 +11,8 @@ const CONFIG_FILE_NAME = "config.json";
 export interface UserConfig {
   /** 시작 권한 모드. --permission-mode가 있으면 그쪽이 우선한다. */
   permissionMode?: SelectablePermissionMode;
+  /** 개인 휴가 날짜(`YYYY-MM-DD`). 인격 컨디션이 휴일처럼 다룬다. */
+  holidays?: string[];
 }
 
 export interface UserConfigResult {
@@ -45,15 +48,50 @@ export async function readUserConfig(dir: string = configDir()): Promise<UserCon
     return { config: {}, warnings: [`${filePath}: JSON 객체가 아닙니다`] };
   }
 
-  const { permissionMode } = parsed as Record<string, unknown>;
-  if (permissionMode === undefined) {
-    return { config: {}, warnings: [] };
+  const record = parsed as Record<string, unknown>;
+  const warnings: string[] = [];
+  const config: UserConfig = {};
+
+  const permissionMode = readPermissionMode(record.permissionMode, filePath, warnings);
+  if (permissionMode !== undefined) {
+    config.permissionMode = permissionMode;
   }
-  const mode = typeof permissionMode === "string" ? parsePermissionMode(permissionMode) : undefined;
+  const holidays = readHolidays(record.holidays, filePath, warnings);
+  if (holidays !== undefined) {
+    config.holidays = holidays;
+  }
+  return { config, warnings };
+}
+
+function readPermissionMode(value: unknown, filePath: string, warnings: string[]): SelectablePermissionMode | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const mode = typeof value === "string" ? parsePermissionMode(value) : undefined;
   if (mode === undefined) {
-    return { config: {}, warnings: [`${filePath}: ${unknownPermissionModeMessage(String(permissionMode))}`] };
+    warnings.push(`${filePath}: ${unknownPermissionModeMessage(String(value))}`);
   }
-  return { config: { permissionMode: mode }, warnings: [] };
+  return mode;
+}
+
+/** 날짜 형식이 아닌 값은 그 값만 경고하고 버린다. */
+function readHolidays(value: unknown, filePath: string, warnings: string[]): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    warnings.push(`${filePath}: holidays는 날짜 문자열 배열이어야 합니다`);
+    return undefined;
+  }
+  const dates: string[] = [];
+  for (const item of value) {
+    if (typeof item === "string" && isDateKey(item)) {
+      dates.push(item);
+    } else {
+      warnings.push(`${filePath}: holidays의 날짜 형식이 아닙니다: ${String(item)}`);
+    }
+  }
+  return dates;
 }
 
 /** 실행 옵션, 설정 파일 순으로 정한다. 둘 다 없으면 SDK가 Claude Code 설정의 defaultMode를 따른다. */

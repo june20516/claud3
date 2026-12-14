@@ -2,6 +2,7 @@ import type { PostToolUseFailureHookInput, PostToolUseHookInput } from "@anthrop
 import type { MoodEvent } from "./mood.js";
 import {
   ACTION_LINE_PATTERN,
+  INJECTED_PROMPT_PATTERN,
   INSULT_KEYWORDS,
   PRAISE_KEYWORDS,
   REPEAT_SIMILARITY,
@@ -45,24 +46,34 @@ export function bigramSimilarity(a: string, b: string): number {
   return shared / (left.size + right.size - shared);
 }
 
-function containsAny(text: string, keywords: readonly string[]): boolean {
-  return keywords.some((keyword) => text.includes(keyword));
+/** subagent 보고·작업 알림처럼 하네스가 넣은 입력인지. 사용자 글 중간에 태그 이름이 나오는 것은 해당하지 않는다. */
+export function isInjectedPrompt(prompt: string): boolean {
+  return INJECTED_PROMPT_PATTERN.test(prompt);
 }
 
-/** 사용자 입력에서 반복·칭찬·욕 신호를 뽑는다. recentPrompts는 정규화된 최근 입력이다. */
+/** 사용자 입력의 반복 신호를 뽑는다. recentPrompts는 정규화된 최근 입력이다. 칭찬·욕은 toneCandidates로 후보만 잡는다. */
 export function promptEvents(prompt: string, recentPrompts: string[]): MoodEvent[] {
   const normalized = normalizePrompt(prompt);
-  const events: MoodEvent[] = [];
   if (normalized !== "" && recentPrompts.some((recent) => bigramSimilarity(normalized, recent) >= REPEAT_SIMILARITY)) {
-    events.push({ kind: "repeatedPrompt" });
+    return [{ kind: "repeatedPrompt" }];
   }
-  if (containsAny(normalized, PRAISE_KEYWORDS)) {
-    events.push({ kind: "praise" });
-  }
-  if (containsAny(normalized, INSULT_KEYWORDS)) {
-    events.push({ kind: "insult" });
-  }
-  return events;
+  return [];
+}
+
+/** 종류별로 걸린 칭찬·욕 키워드. 비어 있으면 후보가 아니다. 인격을 향한 말인지는 대상 판단기가 정한다. */
+export interface ToneCandidates {
+  praise: readonly string[];
+  insult: readonly string[];
+}
+
+function matchedKeywords(text: string, keywords: readonly string[]): string[] {
+  return keywords.filter((keyword) => text.includes(keyword));
+}
+
+/** 정규화한 입력(행동 줄 제외)에서 칭찬·욕 키워드 후보를 잡는다. */
+export function toneCandidates(prompt: string): ToneCandidates {
+  const normalized = normalizePrompt(prompt);
+  return { praise: matchedKeywords(normalized, PRAISE_KEYWORDS), insult: matchedKeywords(normalized, INSULT_KEYWORDS) };
 }
 
 function bashCommand(toolInput: unknown): string | undefined {

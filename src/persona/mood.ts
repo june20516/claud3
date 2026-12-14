@@ -10,8 +10,8 @@ import {
   MOOD_MAX,
   RECENT_PROMPTS,
   RECENT_REASONS,
+  REPEAT_DAMPING,
   SENSITIVITY_MULTIPLIERS,
-  WEEKDAY_STRESS_MULTIPLIERS,
   WORK_HOURS_CAP,
 } from "./tuning.js";
 
@@ -160,13 +160,45 @@ export function isWorkTime(workHours: WorkHours | null, now: Date): boolean {
   return current >= minutesOfDay(workHours.start) && current < minutesOfDay(workHours.end);
 }
 
-/** 마지막 갱신 이후 흐른 시간만큼 0으로 지수 감쇠한다. 시계가 거꾸로 가면 감쇠하지 않는다. */
-export function decay(state: MoodState, now: Date): MoodState {
+/** 감쇠가 향하는 기준점. 컨디션이 없으면 0이다. */
+export interface MoodBaseline {
+  stress: number;
+  dopamine: number;
+}
+
+export const ZERO_BASELINE: MoodBaseline = { stress: 0, dopamine: 0 };
+
+/** 이벤트 변화량에 곱하는 값. Gain은 증가분에만, repeatCount는 반복 체감에 쓴다. */
+export interface EventModifiers {
+  stressGain: number;
+  dopamineGain: number;
+  repeatCount: number;
+}
+
+export const NO_MODIFIERS: EventModifiers = { stressGain: 1, dopamineGain: 1, repeatCount: 0 };
+
+/** 같은 종류가 이어질 때 반복 체감을 적용하는 이벤트. 실패·욕설·행동 반응 등은 뺀다. */
+export const DAMPED_EVENT_KINDS: ReadonlySet<MoodEventKind> = new Set<MoodEventKind>([
+  "toolSuccess",
+  "testPassed",
+  "praise",
+  "slowTurn",
+  "memoryPressure",
+  "cpuBusy",
+]);
+
+/** 반복 횟수가 늘수록 변화량을 1 / (1 + 계수 × 횟수)배로 줄인다. */
+export function repeatFactor(repeatCount: number): number {
+  return 1 / (1 + REPEAT_DAMPING * repeatCount);
+}
+
+/** 마지막 갱신 이후 흐른 시간만큼 기준점으로 지수 감쇠한다. 시계가 거꾸로 가면 감쇠하지 않는다. */
+export function decay(state: MoodState, now: Date, baseline: MoodBaseline = ZERO_BASELINE): MoodState {
   const elapsedMs = Math.max(0, now.getTime() - Date.parse(state.updatedAt));
   return {
     ...state,
-    stress: state.stress * 0.5 ** (elapsedMs / HALF_LIFE_MS.stress),
-    dopamine: state.dopamine * 0.5 ** (elapsedMs / HALF_LIFE_MS.dopamine),
+    stress: baseline.stress + (state.stress - baseline.stress) * 0.5 ** (elapsedMs / HALF_LIFE_MS.stress),
+    dopamine: baseline.dopamine + (state.dopamine - baseline.dopamine) * 0.5 ** (elapsedMs / HALF_LIFE_MS.dopamine),
     updatedAt: now.toISOString(),
   };
 }
@@ -180,8 +212,13 @@ function clamp(value: number, limit: number): number {
   return Math.min(limit, Math.max(-limit, value));
 }
 
-/** 민감도·요일 배율과 연속 실패 가산을 적용한 이벤트 자체의 변화량. */
-function eventDelta(state: MoodState, event: MoodEvent, profile: PersonaProfile, now: Date): { stress: number; dopamine: number } {
+/** 민감도·배율·반복 체감과 연속 실패 가산을 적용한 이벤트 자체의 변화량(커플링 전). */
+function eventDelta(
+  state: MoodState,
+  event: MoodEvent,
+  profile: PersonaProfile,
+  modifiers: EventModifiers,
+): { stress: number; dopamine: number } {
   if (event.kind === "userAction") {
     return { stress: event.stress, dopamine: event.dopamine };
   }
@@ -191,10 +228,15 @@ function eventDelta(state: MoodState, event: MoodEvent, profile: PersonaProfile,
       ? Math.min(base.stress + FAILURE_STREAK_BONUS * state.failureStreak, FAILURE_EVENT_MAX)
       : base.stress;
   let stress = baseStress * sensitivityMultiplier(profile.sensitivity.stress);
+  let dopamine = base.dopamine * sensitivityMultiplier(profile.sensitivity.dopamine);
   if (stress > 0) {
-    stress *= WEEKDAY_STRESS_MULTIPLIERS[now.getDay()] ?? 1;
+    stress *= modifiers.stressGain;
   }
-  return { stress, dopamine: base.dopamine * sensitivityMultiplier(profile.sensitivity.dopamine) };
+  if (dopamine > 0) {
+    dopamine *= modifiers.dopamineGain;
+  }
+  const damping = repeatFactor(modifiers.repeatCount);
+  return { stress: stress * damping, dopamine: dopamine * damping };
 }
 
 function nextFailureStreak(state: MoodState, event: MoodEvent): number {
@@ -219,9 +261,15 @@ function reasonText(event: MoodEvent): string {
   return EVENT_LABELS[event.kind];
 }
 
-/** spec 4.2 순서: 민감도 → 요일 → 커플링 → 범위·업무 시간 상한. */
-export function applyEvent(state: MoodState, event: MoodEvent, profile: PersonaProfile, now: Date): MoodState {
-  const delta = eventDelta(state, event, profile, now);
+/** spec 4.5·4.6 순서: 민감도 → 증가분 배율 → 반복 체감 → 커플링 → 범위·업무 시간 상한. */
+export function applyEvent(
+  state: MoodState,
+  event: MoodEvent,
+  profile: PersonaProfile,
+  now: Date,
+  modifiers: EventModifiers = NO_MODIFIERS,
+): MoodState {
+  const delta = eventDelta(state, event, profile, modifiers);
   const coupledDopamine = delta.dopamine - COUPLING * delta.stress;
   const limit = isWorkTime(profile.workHours, now) ? WORK_HOURS_CAP : MOOD_MAX;
   const stress = clamp(state.stress + delta.stress, limit);

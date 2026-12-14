@@ -1,14 +1,17 @@
 import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
-import { createReactionJudge } from "./actions.js";
+import { createReactionJudge, createToneJudge } from "./actions.js";
 import { selectStartupMemories } from "./memory/experience.js";
 import type { Experience } from "./memory/experience.js";
 import { loadMemories, readMemories, saveMemories } from "./memory/memoryStore.js";
 import { createMemoryRecorder, createRecordModel } from "./memory/recorder.js";
+import { loadConditionSheet, loadConditionState, saveConditionState } from "./condition/store.js";
+import { initialConditionState } from "./condition/state.js";
+import type { ConditionState } from "./condition/state.js";
 import type { OneShotQueryFn } from "./oneShot.js";
 import { isValidPersonaName } from "./profile.js";
 import { createPersonaRuntime } from "./runtime.js";
-import type { PersonaRuntime } from "./runtime.js";
+import type { PersonaConditionDeps, PersonaRuntime } from "./runtime.js";
 import type { MoodState } from "./mood.js";
 import { createSystemSignalSources } from "./signals.js";
 import { listPersonas, loadMood, loadProfile, personasDir, profilePath, saveMood } from "./store.js";
@@ -23,6 +26,10 @@ export interface OpenPersonaDeps {
   dir?: string;
   /** 세션 기록 읽기. 기본값은 SDK getSessionMessages(cwd 프로젝트에서). */
   readMessages?: (sessionId: string, cwd: string) => Promise<SessionMessage[]>;
+  /** config.json의 개인 휴가 날짜. */
+  extraHolidays?: readonly string[];
+  /** 드문 사건 굴림용 난수. 기본값은 Math.random. */
+  random?: () => number;
 }
 
 export type OpenPersonaResult = { ok: true; runtime: PersonaRuntime } | { ok: false; message: string };
@@ -35,6 +42,34 @@ async function missingMessage(name: string, dir: string): Promise<string> {
   const names = await listPersonas(dir);
   const available = names.length > 0 ? names.join(", ") : "(없음) — 세션에서 /persona-create <이름>으로 만드세요";
   return `인격 '${name}'을(를) 찾지 못했습니다. 사용 가능한 인격: ${available}`;
+}
+
+/**
+ * 컨디션 시트·상태를 읽는다. 읽지 못하면 경고하고 컨디션 없이(상태는 덮어쓰지 않게) 돌려준다.
+ * 시트가 없거나 깨졌어도 저장 함수는 넘긴다(실행 중 `/condition-create`로 시트가 생길 수 있다).
+ * 시트가 없는 동안 저장하지 않는 것은 런타임이 맡는다.
+ */
+async function openCondition(name: string, dir: string, deps: OpenPersonaDeps): Promise<PersonaConditionDeps> {
+  const base = { extraHolidays: deps.extraHolidays ?? [], random: deps.random ?? Math.random };
+  try {
+    const { sheet, warning: sheetWarning } = await loadConditionSheet(name, dir);
+    if (sheetWarning !== undefined) {
+      deps.onWarning(sheetWarning);
+    }
+    const saveState = (next: ConditionState): Promise<void> => saveConditionState(name, next, dir);
+    if (sheet === null) {
+      // 상태 파일은 읽지 않는다. 새 시트를 만들면 create가 옛 상태를 지우므로 덮어써도 안전하다.
+      return { ...base, sheet: null, initialState: initialConditionState(), saveState };
+    }
+    const { state, warning: stateWarning } = await loadConditionState(name, dir);
+    if (stateWarning !== undefined) {
+      deps.onWarning(stateWarning);
+    }
+    return { ...base, sheet, initialState: state, saveState };
+  } catch (error) {
+    deps.onWarning(`컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: ${errorText(error)}`);
+    return { ...base, sheet: null, initialState: initialConditionState(), saveState: async () => undefined };
+  }
 }
 
 /** --persona 이름으로 인격과 기분을 읽어 런타임을 만든다. 실패하면 사용자에게 보일 문구를 돌려준다. */
@@ -62,8 +97,10 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
     saveMood: (next: MoodState) => saveMood(name, next, dir),
     signalSources: createSystemSignalSources,
     judge: createReactionJudge(deps.queryFn, deps.env, deps.onCost),
+    toneJudge: createToneJudge(deps.queryFn, deps.env, deps.onCost),
     clock,
     onWarning: deps.onWarning,
+    condition: await openCondition(name, dir, deps),
   };
   let memories: Awaited<ReturnType<typeof loadMemories>>;
   try {

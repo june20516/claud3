@@ -9,6 +9,7 @@ import { buildBaseOptions } from "./config.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import { setActionLineStyling } from "./markdown.js";
 import { openPersona } from "./persona/bootstrap.js";
+import { createConditionSheet } from "./persona/condition/create.js";
 import { createPersona } from "./persona/create.js";
 import { validatePersonaFile } from "./persona/validateFile.js";
 import type { PersonaRuntime } from "./persona/runtime.js";
@@ -168,6 +169,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       env,
       onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)),
       onWarning: (message) => console.error(message),
+      extraHolidays: userConfig.holidays ?? [],
     });
     if (!opened.ok) {
       console.error(opened.message);
@@ -206,6 +208,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       session,
       readUsage: () => readUsage(),
       listSessions: () => loadSessionList({ cwd: process.cwd() }),
+      ...(persona === undefined
+        ? {}
+        : { showCondition: () => persona.conditionReport(), currentPersonaName: persona.snapshot().profile.name }),
+      createConditionSheet: (name, io) =>
+        createConditionSheet(name, io, {
+          queryFn: query,
+          env,
+          onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)),
+          clock: () => new Date(),
+          onSaved: (sheet) => {
+            if (persona !== undefined && sheet.persona === persona.snapshot().profile.name) {
+              persona.setConditionSheet(sheet);
+            }
+          },
+        }),
       createPersona: (name, io) =>
         createPersona(name, io, { queryFn: query, env, onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)), clock: () => new Date() }),
     },
