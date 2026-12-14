@@ -40,6 +40,7 @@
 | `src/persona/relationship/proposal.ts` | 단계 서술 Haiku 프롬프트·schema·출력 해석, 제안 생성 | SDK |
 | `src/persona/relationship/report.ts` | `/relationship` 출력 문구, 다시 계산 미리보기 문구 | 없음 |
 | `src/persona/relationship/store.ts` | 관계 파일·규칙 파일 읽기/쓰기(잠금 안에서 디스크와 합침), 깨진 파일 `.broken` | 파일 |
+| `src/persona/relationship/tracker.ts` | 원장 추가·스냅샷 갱신·저장 재시도·제안 생성 시작을 묶는 관계 추적기(부트스트랩에서 떼어 내 테스트) | 주입 |
 | `src/persona/relationship/review.ts` | `/relationship review`(대기 제안 승인·다시 쓰기·나중에), `/relationship recompute` 흐름 | SDK·파일 |
 | `src/persona/fileLock.ts` | `memoryStore.ts`의 디렉터리 잠금을 공용으로 옮김 | 파일 |
 | `src/persona/memory/experience.ts` | `Experience.relationship?: { intimacy; trust }`(원래 값) | 없음 |
@@ -111,6 +112,8 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
 ```
 
 - 원장 합치기는 잠금 안에서 디스크를 다시 읽고, 디스크에 없는 경험 id·날짜만 **뒤에 붙인다**. 그래서 여러 창에서 써도 넣은 순서가 하나로 정해지고, `appliedEntries`·`appliedDays` 위치 표시가 유효하다.
+- 두 축이 모두 0인 경험은 원장에 넣지 않는다.
+- 실행 중에 디스크의 관계 파일이 깨진 것을 발견하면 `.broken`으로 옮기지 않고 저장 실패로 처리한다(조용히 데이터를 잃지 않게). `.broken` 처리는 시작 때 읽기에서만 한다.
 - 파일이 없으면 `entries []`, `togetherDays []`, 스냅샷은 `start` 값·0단계·반영 0개·현재 규칙으로 시작한다.
 
 ### 3.3 수치 (`tuning.ts`)
@@ -145,7 +148,10 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
 
 ### 4.3 스냅샷 갱신 (증분)
 
-원장에 새 항목이 생기면(기록, 함께한 날) 잠금 안에서 디스크와 합친 뒤 `appliedEntries`·`appliedDays` 뒤의 항목만 스냅샷의 `rules`로 반영한다.
+원장에 새 항목이 생기면(기록, 함께한 날) 잠금 안에서 디스크와 합친 뒤 `appliedEntries`·`appliedDays` 뒤의 항목만 스냅샷의 `rules`로 반영한다. 두 원장의 새 항목은 날짜 오름차순으로 섞어 반영하고, 같은 날이면 함께한 날을 먼저 반영한다.
+
+- 경험 항목의 날짜는 대화 시각이 아니라 기록 시각(`Experience.at`)이다. 자정 근처 대화는 다음 날 상한으로 셀 수 있다.
+- 스냅샷은 도착한 순서대로 이어 가는 관계의 역사다. 단계 하향 여유 때문에 결과가 순서에 따라 달라질 수 있어, "증분 = 처음부터 다시 계산"은 항목이 날짜 순으로 들어온 경우에만 보장한다(다른 창이 옛 날짜 항목을 늦게 붙이면 다를 수 있다).
 
 - 경험 항목, 축마다: `d = 원래 값 × 중요도 × scale`. `d < 0`이고 `중요도 < fullNegativeImportance`면 `d × negativeFactor`.
 - 함께한 날 항목: `dailyTogether`를 더한다.
@@ -155,7 +161,7 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
 
 ### 4.4 규칙 변경 (기본: 지금부터만)
 
-세션 시작 때 병합한 규칙의 지문이 스냅샷 `rules`와 다르면 묻지 않고 스냅샷 `rules`만 새 규칙으로 바꾼다. 수치·단계는 그대로다. 이력에 `rulesChanged`와 바뀐 항목(`experience.negativeFactor 0.5 → 0.7`)을 남긴다.
+세션 시작 때 병합한 규칙의 지문이 스냅샷 `rules`와 다르면 묻지 않고 스냅샷 `rules`만 새 규칙으로 바꾼다. 두 창을 띄운 사이에 규칙 파일을 고쳐 두 창이 서로 다른 규칙으로 시작하면 `rulesChanged`가 번갈아 기록될 수 있다(규칙 변경은 시작 때 한 번만 시도해 줄인다). 수치·단계는 그대로다. 이력에 `rulesChanged`와 바뀐 항목(`experience.negativeFactor 0.5 → 0.7`)을 남긴다.
 
 ### 4.5 처음부터 다시 계산 (`/relationship recompute`)
 
@@ -167,7 +173,7 @@ interface RelationshipEvent { at: string; kind: "rulesChanged" | "recomputed"; d
 ### 4.6 단계 서술 제안
 
 1. 스냅샷을 갱신할 때(4.3)와 세션을 시작할 때, 스냅샷 단계가 "확정된 가장 높은 단계"(없으면 0)보다 높고 대기 제안이 없으면 백그라운드에서 Haiku로 현재 단계의 서술을 만든다. 입력: 인격 소개(`summary`·`relationship`·성격), 이전 단계 서술(0단계면 `relationship`), 이전 확정 이후의 기억(`STAGE_PROPOSAL_MEMORIES`개, 중요도·최근 순), 친밀도·신뢰. 출력: `text`(인격과 사용자의 지금 사이를 두세 문장, `STAGE_TEXT_MAX`자), `evidence`(근거 기억 요약 `STAGE_EVIDENCE_MAX`개).
-2. 결과를 `pending`에 저장한다. 실패하면 `proposalFailures`를 올리고 다음 갱신 때 다시 시도한다. `STAGE_PROPOSAL_MAX_FAILURES`번 연속 실패하면 다음 단계에 오를 때까지 포기한다.
+2. 결과를 `pending`에 저장한다. 단계가 오를 때 `proposalFailures`는 0으로 되돌린다. 실패하면 `proposalFailures`를 올리고 다음 갱신 때 다시 시도한다. `STAGE_PROPOSAL_MAX_FAILURES`번 연속 실패하면 다음 단계에 오를 때까지 포기한다.
 3. 대기 제안이 있으면 다음 세션 시작 때 시작 명령 `/relationship review`를 띄운다(`--resume` 고르기와 겹치면 고르기가 먼저이고, 제안은 다음 세션으로 미룬다).
 4. 질문(`askQuestions`): header `관계`, question `<표시 이름>와의 사이가 달라진 것 같아요. 이제 이런 사이로 지낼까요?`, 본문에 서술과 근거, 선택지 `승인` / `다시 쓰기` / `나중에`. 선택지에 없는 직접 쓴 글은 다시 쓰기 요청이다.
    - 승인: `approved`에 넣고 `pending`을 비운다. "다음 세션부터 반영돼요"를 알린다.
