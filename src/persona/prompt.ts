@@ -63,6 +63,14 @@ function memoryLines(startup: StartupMemories | undefined): string[] {
   return lines;
 }
 
+/** 확정된 단계 서술이 있을 때만 "## 지금의 관계" 단락(앞 빈 줄 포함). 없으면 빈 목록이라 append가 그대로다. */
+function relationshipLines(relationshipText: string | null | undefined): string[] {
+  if (relationshipText === null || relationshipText === undefined) {
+    return [];
+  }
+  return ["", "## 지금의 관계", relationshipText];
+}
+
 function bulletList(items: string[]): string[] {
   return items.length > 0 ? items.map((item) => `- ${item}`) : ["- (없음)"];
 }
@@ -73,7 +81,11 @@ function styleLines(label: string, style: DirectionStyle): string[] {
 }
 
 /** 세션 동안 바뀌지 않는 인격 소개와 규칙. 시스템 프롬프트 끝에 한 번 붙는다. */
-export function buildSystemAppend(profile: PersonaProfile, startup?: StartupMemories): string {
+export function buildSystemAppend(
+  profile: PersonaProfile,
+  startup?: StartupMemories,
+  relationshipText?: string | null,
+): string {
   const name = profile.displayName;
   const speech = profile.speechLevel === "polite" ? "존댓말" : "반말";
   const directionLines = [
@@ -87,6 +99,7 @@ export function buildSystemAppend(profile: PersonaProfile, startup?: StartupMemo
     `# 인격: ${name}`,
     `이 대화에서 당신은 "${name}"라는 캐릭터로 사용자와 이야기한다. ${profile.summary}`,
     `사용자와의 관계: ${profile.relationship}. 사용자에게 ${speech}을 쓴다.`,
+    ...relationshipLines(relationshipText),
     "",
     "## 말투 예시",
     ...bulletList(profile.speechExamples),
