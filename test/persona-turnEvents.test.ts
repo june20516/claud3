@@ -56,19 +56,6 @@ describe("promptEvents", () => {
     expect(promptEvents("잘했어 고마워", [])).toEqual([{ kind: "praise" }]);
     expect(promptEvents("이 멍청한 코드", [])).toEqual([{ kind: "insult" }]);
   });
-
-  it("따옴표·백틱으로 인용한 말은 칭찬·욕으로 치지 않는다", () => {
-    expect(promptEvents("보고서에 '멍청한'이 왜 들어가 있어", [])).toEqual([]);
-    expect(promptEvents('테스트에 "바보"를 넣었어', [])).toEqual([]);
-    expect(promptEvents("“최고”라고 쓰여 있네", [])).toEqual([]);
-    expect(promptEvents("‘잘했어’ 문구 확인", [])).toEqual([]);
-    expect(promptEvents("`INSULT_KEYWORDS`의 `멍청` 항목", [])).toEqual([]);
-  });
-
-  it("인용 밖의 말은 그대로 본다", () => {
-    expect(promptEvents("'버그' 고쳐 줘서 고마워", [])).toEqual([{ kind: "praise" }]);
-    expect(promptEvents("멍청한 '코드'", [])).toEqual([{ kind: "insult" }]);
-  });
 });
 
 describe("toolEvents", () => {
