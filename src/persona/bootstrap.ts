@@ -10,8 +10,20 @@ import { initialConditionState } from "./condition/state.js";
 import type { ConditionState } from "./condition/state.js";
 import type { OneShotQueryFn } from "./oneShot.js";
 import { isValidPersonaName } from "./profile.js";
+import type { PersonaProfile } from "./profile.js";
 import { createPersonaRuntime } from "./runtime.js";
-import type { PersonaConditionDeps, PersonaRuntime } from "./runtime.js";
+import type { PersonaConditionDeps, PersonaRelationshipDeps, PersonaRuntime } from "./runtime.js";
+import { createStageProposalModel, stageTextFor } from "./relationship/proposal.js";
+import { createRelationshipCommands, disabledRelationshipCommands } from "./relationship/review.js";
+import type { PersonaRelationship } from "./relationship/review.js";
+import {
+  globalRelationshipRulesPath,
+  loadRelationship,
+  loadRelationshipRules,
+  updateRelationship,
+} from "./relationship/store.js";
+import { createRelationshipTracker } from "./relationship/tracker.js";
+import type { RelationshipTracker } from "./relationship/tracker.js";
 import type { MoodState } from "./mood.js";
 import { createSystemSignalSources } from "./signals.js";
 import { listPersonas, loadMood, loadProfile, personasDir, profilePath, saveMood } from "./store.js";
@@ -30,9 +42,13 @@ export interface OpenPersonaDeps {
   extraHolidays?: readonly string[];
   /** 드문 사건 굴림용 난수. 기본값은 Math.random. */
   random?: () => number;
+  /** 전역 관계 규칙 파일. 기본값은 globalRelationshipRulesPath(). */
+  globalRulesPath?: string;
 }
 
-export type OpenPersonaResult = { ok: true; runtime: PersonaRuntime } | { ok: false; message: string };
+export type OpenPersonaResult =
+  | { ok: true; runtime: PersonaRuntime; relationship: PersonaRelationship }
+  | { ok: false; message: string };
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -81,6 +97,63 @@ async function openCondition(name: string, dir: string, deps: OpenPersonaDeps): 
   }
 }
 
+interface OpenedRelationship {
+  /** `/relationship` 명령. 관계 파일을 읽지 못했으면 그 이유를 알리는 꺼진 명령. */
+  commands: PersonaRelationship;
+  /** 관계가 꺼졌으면 없다. */
+  tracker?: RelationshipTracker;
+  /** 런타임에 넘길 관계. 관계가 꺼졌으면 없다(배율 1, 함께한 날·서술 없음). */
+  runtimeDeps?: PersonaRelationshipDeps;
+}
+
+/**
+ * 관계 규칙과 관계 파일을 읽어 추적기를 연다. 관계 파일을 읽지 못하면 경고하고 관계 없이 연다
+ * (읽지 못한 파일을 덮어쓰지 않도록 추적기를 만들지 않는다).
+ */
+async function openRelationship(
+  name: string,
+  dir: string,
+  deps: OpenPersonaDeps,
+  profile: PersonaProfile,
+  experiences: () => readonly Experience[],
+): Promise<OpenedRelationship> {
+  const globalPath = deps.globalRulesPath ?? globalRelationshipRulesPath();
+  let tracker: RelationshipTracker;
+  try {
+    const { rules, warnings } = await loadRelationshipRules(name, { globalPath, dir });
+    warnings.forEach((warning) => deps.onWarning(warning));
+    const { file, warning } = await loadRelationship(name, rules, dir);
+    if (warning !== undefined) {
+      deps.onWarning(warning);
+    }
+    tracker = createRelationshipTracker({
+      profile,
+      initialFile: file,
+      rules,
+      update: (mutate) => updateRelationship(name, rules, mutate, dir),
+      model: createStageProposalModel(deps.queryFn, deps.env, deps.onCost),
+      experiences,
+      clock: deps.clock ?? (() => new Date()),
+      onWarning: deps.onWarning,
+    });
+  } catch (error) {
+    const reason = errorText(error);
+    deps.onWarning(`관계 파일을 읽지 못해 이번 실행은 관계 없이 시작합니다: ${reason}`);
+    return { commands: disabledRelationshipCommands(reason) };
+  }
+  // 규칙 변경 기록과 대기 제안 확인. reject하지 않는다.
+  await tracker.start();
+  return {
+    commands: createRelationshipCommands({ tracker, profile, experiences }),
+    tracker,
+    runtimeDeps: {
+      snapshot: () => tracker.snapshot(),
+      addTogetherDay: (date) => tracker.addTogetherDay(date),
+      stageText: stageTextFor(tracker.current()),
+    },
+  };
+}
+
 /** --persona 이름으로 인격과 기분을 읽어 런타임을 만든다. 실패하면 사용자에게 보일 문구를 돌려준다. */
 export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<OpenPersonaResult> {
   if (!isValidPersonaName(name)) {
@@ -117,12 +190,18 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
   } catch (error) {
     // 읽지도 못한 파일을 덮어쓰지 않도록 이번 실행은 기억 기능을 끄고 인격만 연다.
     deps.onWarning(`기억 파일을 읽지 못해 이번 실행은 기억 없이 시작합니다: ${errorText(error)}`);
-    return { ok: true, runtime: createPersonaRuntime(runtimeDeps) };
+    const relationship = await openRelationship(name, dir, deps, loaded.profile, () => []);
+    return {
+      ok: true,
+      runtime: createPersonaRuntime({ ...runtimeDeps, relationship: relationship.runtimeDeps }),
+      relationship: relationship.commands,
+    };
   }
   if (memories.warning !== undefined) {
     deps.onWarning(memories.warning);
   }
   let experiences: readonly Experience[] = memories.file.experiences;
+  const relationship = await openRelationship(name, dir, deps, loaded.profile, () => experiences);
   // 기록기와 런타임이 서로를 참조하므로, 기록기의 moodContext는 런타임이 만들어진 뒤에 읽는다.
   let runtime: PersonaRuntime | undefined;
   const recorder = createMemoryRecorder({
@@ -139,12 +218,14 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
     onChange: (file) => {
       experiences = file.experiences;
     },
+    onRecorded: (added) => void relationship.tracker?.addExperiences(added),
   });
   runtime = createPersonaRuntime({
     ...runtimeDeps,
     memory: { recorder, startup: selectStartupMemories(memories.file.experiences), experiences: () => experiences },
+    relationship: relationship.runtimeDeps,
   });
   // 지난 실행에서 기록하지 못한 구간(비정상 종료·종료 직전 등)을 백그라운드로 따라잡는다.
   void recorder.catchUp();
-  return { ok: true, runtime };
+  return { ok: true, runtime, relationship: relationship.commands };
 }
