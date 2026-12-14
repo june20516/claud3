@@ -264,12 +264,11 @@ describe("applyRulesChange", () => {
     entry("b", { importance: 2, intimacy: -3, trust: -2 }),
   ]);
 
-  it("snapshot.rules를 바꾸고 수치는 그대로 두며 이력을 남긴다. 경계가 같으면 단계도 그대로다", () => {
+  it("snapshot.rules를 바꾸고 수치는 그대로 두며 이력을 남긴다", () => {
     const changed = applyRulesChange(base, withNegative(0.7), NOW);
     expect(changed.snapshot.rules).toEqual(withNegative(0.7));
     expect(changed.snapshot.intimacy).toBe(base.snapshot.intimacy);
     expect(changed.snapshot.trust).toBe(base.snapshot.trust);
-    expect(changed.snapshot.stage).toBe(base.snapshot.stage);
     expect(changed.snapshot.appliedEntries).toBe(base.snapshot.appliedEntries);
     expect(changed.snapshot.appliedDays).toBe(base.snapshot.appliedDays);
     expect(changed.history.at(-1)).toEqual({
@@ -305,6 +304,13 @@ describe("applyRulesChange", () => {
     };
   }
 
+  it("단계와 무관한 규칙만 바뀌면 하향 여유 구간 안의 단계도 그대로다", () => {
+    // 42는 경계 45 아래지만 45 − 여유 5 = 40 이상이라 2단계에 머문다.
+    const changed = applyRulesChange(fileAt(42, 2), withNegative(0.7), NOW);
+    expect(changed.snapshot.stage).toBe(2);
+    expect(changed.history.at(-1)?.detail).toBe("experience.negativeFactor 0.5 → 0.7");
+  });
+
   it("단계 수가 줄면 새 경계로 단계를 다시 정하고 수치는 그대로 둔다", () => {
     const changed = applyRulesChange(fileAt(80, 3), withStages([20, 45]), NOW);
     expect(changed.snapshot.stage).toBe(2);
@@ -318,10 +324,10 @@ describe("applyRulesChange", () => {
     expect(changed.snapshot.stage).toBe(1);
   });
 
-  it("규칙 변경에는 하향 여유를 적용하지 않는다", () => {
-    // 58은 새 경계 60 − 여유 5 = 55 이상이지만, 규칙 변경은 0에서 다시 오르므로 1단계다.
+  it("새 경계에도 하향 여유를 적용한다", () => {
+    // 58은 새 경계 60 아래지만 60 − 여유 5 = 55 이상이라 2단계에 머문다.
     const changed = applyRulesChange(fileAt(58, 2), withStages([20, 60, 90]), NOW);
-    expect(changed.snapshot.stage).toBe(1);
+    expect(changed.snapshot.stage).toBe(2);
   });
 
   it("경계를 낮춰 단계가 오르면 제안 실패 횟수를 0으로 되돌린다", () => {

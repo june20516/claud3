@@ -341,7 +341,7 @@ describe("단계 서술 제안", () => {
     expect(disk.file.stages.pending?.stage).toBe(2);
   });
 
-  it("단계가 줄었어도 대상 단계가 이미 확정이면 제안을 만들지 않는다", async () => {
+  it("단계 수가 줄어 다시 정한 단계가 이미 확정이면 제안을 만들지 않는다", async () => {
     const threeStages: RelationshipRules = { ...structuredClone(RULES), stages: [20, 30, 40] };
     const initial = fileWith({ intimacy: 45, stage: 3 }, { approved: [approved(2)] }, threeStages);
     const { tracker, model } = setup(initial, { rules: RULES });

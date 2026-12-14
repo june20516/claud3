@@ -46,7 +46,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/persona/fileLock.ts` | `<파일>.lock` 디렉터리 잠금(최대 3초 대기, 10초 넘은 잠금은 치움). 기억·관계 파일 저장이 함께 쓴다 |
 | `src/persona/relationship/rules.ts` | `RelationshipRules`와 기본값(동결), 규칙 파일 항목별 검증(범위 밖 항목만 경고하고 아래 단계 값 사용)·부분 병합(객체는 깊이, 배열은 통째 교체), 지문, 직선 사상 `linear`, 규칙 변경 문구 (I/O 없음) |
 | `src/persona/relationship/ledger.ts` | 관계 파일 타입·엄격한 검증(원장 위치 표시가 맞아야 함), 원장 합치기(경험 id·날짜 중복 없이 뒤에 붙임), 이력 (I/O 없음) |
-| `src/persona/relationship/compute.ts` | 스냅샷에 새 항목을 날짜 오름차순(같은 날은 함께한 날 먼저, 같은 종류는 원장 순서)으로 증분 반영, 하루 상한(양수만), 단계 오름·하향 여유, 규칙 변경 기록(지금 친밀도와 새 경계로 하향 여유 없이 단계를 다시 정함, 수치는 그대로), 처음부터 다시 계산, 민감도 배율 (I/O 없음) |
+| `src/persona/relationship/compute.ts` | 스냅샷에 새 항목을 날짜 오름차순(같은 날은 함께한 날 먼저, 같은 종류는 원장 순서)으로 증분 반영, 하루 상한(양수만), 단계 오름·하향 여유, 규칙 변경 기록(지금 단계에서 시작해 새 규칙(하향 여유 포함)으로 단계를 다시 정함, 수치는 그대로), 처음부터 다시 계산, 민감도 배율 (I/O 없음) |
 | `src/persona/relationship/proposal.ts` | 단계 서술 Haiku 프롬프트·schema·출력 해석(signal abort와 묶음), 근거 기억 고르기, 제안 생성, 확정(`withApproved`). 제안 필요 판단은 스냅샷 단계 이하 가장 높은 확정 기준이고, 현재 단계보다 높은 대기는 낡은 것(`hasFreshPending` 거짓)으로 보고 현재 단계 제안으로 바꾼다 |
 | `src/persona/relationship/report.ts` | `/relationship` 출력 문구(수치는 내림, 다음 단계까지 남은 양은 올림), 다시 계산 미리보기, 관계 꺼짐 문구 (I/O 없음) |
 | `src/persona/relationship/store.ts` | `<이름>.relationship.json` 읽기·저장(잠금 안에서 디스크와 합침, 시작 때 깨진 파일은 `.broken`)과 규칙 파일 읽기 |

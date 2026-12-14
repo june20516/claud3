@@ -137,15 +137,14 @@ export function recomputeSnapshot(file: RelationshipFile, rules: RelationshipRul
 }
 
 /**
- * 규칙이 바뀌었으면 snapshot.rules를 새 규칙으로 바꾸고, 지금 친밀도와 새 경계로 단계를 다시 정해 이력을 남긴다.
- * 규칙 변경은 수치 흔들림이 아니므로 하향 여유 없이 0단계에서 다시 오른다. 수치는 그대로이고,
- * 단계가 오르면 제안 실패 횟수를 0으로 되돌린다. 같으면 같은 객체.
+ * 규칙이 바뀌었으면 snapshot.rules를 새 규칙으로 바꾸고, 지금 단계에서 시작해 새 규칙(하향 여유 포함)으로
+ * 단계를 다시 정해 이력을 남긴다. 수치는 그대로이고, 단계가 오르면 제안 실패 횟수를 0으로 되돌린다. 같으면 같은 객체.
  */
 export function applyRulesChange(file: RelationshipFile, rules: RelationshipRules, now: Date): RelationshipFile {
   const before = file.snapshot.rules;
   if (rulesFingerprint(before) === rulesFingerprint(rules)) return file;
   const previousStage = file.snapshot.stage;
-  const stage = stageFor(file.snapshot.intimacy, 0, { stages: rules.stages, stageDropMargin: 0 });
+  const stage = stageFor(file.snapshot.intimacy, previousStage, rules);
   const changed: RelationshipFile = {
     ...file,
     snapshot: { ...file.snapshot, stage, rules: structuredClone(rules) },
