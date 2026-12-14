@@ -1,6 +1,7 @@
 import { isRecord } from "../guards.js";
 import type { UnknownRecord } from "../guards.js";
 import { charCount } from "../text.js";
+import { isDateKey } from "./dates.js";
 import { CONDITION_BASELINE_LIMIT, CONDITION_GAIN_RANGE } from "../tuning.js";
 
 export interface ConditionEffect {
@@ -301,7 +302,13 @@ export function validateConditionSheet(value: unknown): SheetValidation<Conditio
   if (record.version !== 1) issues.push("version: 1이어야 합니다");
   if (typeof record.persona !== "string" || record.persona.trim() === "") issues.push("persona: 비어 있지 않은 문자열이어야 합니다");
   const createdAt = record.createdAt;
-  if (typeof createdAt !== "string" || !ISO_DATE_TIME_PATTERN.test(createdAt) || Number.isNaN(Date.parse(createdAt))) {
+  // 정규식·Date.parse는 `02-30` 같은 없는 날도 통과시키므로 날짜 부분을 따로 확인한다.
+  if (
+    typeof createdAt !== "string" ||
+    !ISO_DATE_TIME_PATTERN.test(createdAt) ||
+    !isDateKey(createdAt.slice(0, 10)) ||
+    Number.isNaN(Date.parse(createdAt))
+  ) {
     issues.push("createdAt: ISO 날짜·시각 문자열이어야 합니다");
   }
   const draft = readDraft(record, issues);

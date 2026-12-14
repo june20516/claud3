@@ -65,24 +65,26 @@ describe("validateConditionSheetDraft", () => {
   });
 
   const cases: Array<[string, (d: DraftShape) => void, string]> = [
-    ["기준점 축 41", (d) => { d.daily[0].effect.baseline = { stress: 41, dopamine: 0 }; }, "daily[0].effect.baseline.stress"],
-    ["stressGain 2.1", (d) => { d.weekdays["1"] = { stressGain: 2.1 }; }, "weekdays.1.stressGain"],
-    ["dailyChance 0.25", (d) => { d.rareEvents[0].dailyChance = 0.25; }, "rareEvents[0].dailyChance"],
-    ["durationDays [3, 2]", (d) => { d.rareEvents[0].durationDays = [3, 2]; }, "rareEvents[0].durationDays"],
-    ["durationDays [0, 1]", (d) => { d.rareEvents[0].durationDays = [0, 1]; }, "rareEvents[0].durationDays"],
-    ["durationDays [1, 8]", (d) => { d.rareEvents[0].durationDays = [1, 8]; }, "rareEvents[0].durationDays"],
-    ["rareEvents 6개", (d) => { d.rareEvents = Array.from({ length: 6 }, () => d.rareEvents[0]); }, "rareEvents"],
-    ["cycles 3개", (d) => { d.cycles = Array.from({ length: 3 }, () => d.cycles[0]); }, "cycles"],
-    ["daily 7개", (d) => { d.daily = Array.from({ length: 7 }, () => d.daily[0]); }, "daily"],
-    ["seasons 5개", (d) => { d.seasons = Array.from({ length: 5 }, () => d.seasons[0]); }, "seasons"],
-    ["months 13", (d) => { d.seasons[0].months = [13]; }, "seasons[0].months"],
-    ["periodDays 1", (d) => { d.cycles[0].periodDays = 1; }, "cycles[0].periodDays"],
-    ["진폭 21", (d) => { d.cycles[0].amplitude.stress = 21; }, "cycles[0].amplitude.stress"],
-    ["label 21자", (d) => { d.rareEvents[0].label = "가".repeat(21); }, "rareEvents[0].label"],
-    ["id Cold", (d) => { d.rareEvents[0].id = "Cold"; }, "rareEvents[0].id"],
-    ["start 25:00", (d) => { d.daily[0].start = "25:00"; }, "daily[0].start"],
-    ["start === end", (d) => { d.daily[0].end = d.daily[0].start; }, "daily[0]"],
-    ["weekdays 키 7", (d) => { d.weekdays["7"] = makeEffect(); }, "weekdays.7"],
+    ["기준점 축 41", (d) => { d.daily[0].effect.baseline = { stress: 41, dopamine: 0 }; }, "daily[0].effect.baseline.stress: -40~40 사이 숫자여야 합니다"],
+    ["stressGain 2.1", (d) => { d.weekdays["1"] = { stressGain: 2.1 }; }, "weekdays.1.stressGain: 0.5~2 사이 숫자여야 합니다"],
+    ["dailyChance 0.25", (d) => { d.rareEvents[0].dailyChance = 0.25; }, "rareEvents[0].dailyChance: 0~0.2 사이 숫자여야 합니다"],
+    ["durationDays [3, 2]", (d) => { d.rareEvents[0].durationDays = [3, 2]; }, "rareEvents[0].durationDays: 1~7 정수 [최소, 최대]이고 최소 ≤ 최대여야 합니다"],
+    ["durationDays [0, 1]", (d) => { d.rareEvents[0].durationDays = [0, 1]; }, "rareEvents[0].durationDays: 1~7 정수 [최소, 최대]이고 최소 ≤ 최대여야 합니다"],
+    ["durationDays [1, 8]", (d) => { d.rareEvents[0].durationDays = [1, 8]; }, "rareEvents[0].durationDays: 1~7 정수 [최소, 최대]이고 최소 ≤ 최대여야 합니다"],
+    ["rareEvents 6개", (d) => { d.rareEvents = Array.from({ length: 6 }, () => d.rareEvents[0]); }, "rareEvents: 최대 5개입니다(6개)"],
+    ["cycles 3개", (d) => { d.cycles = Array.from({ length: 3 }, () => d.cycles[0]); }, "cycles: 최대 2개입니다(3개)"],
+    ["daily 7개", (d) => { d.daily = Array.from({ length: 7 }, () => d.daily[0]); }, "daily: 최대 6개입니다(7개)"],
+    ["seasons 5개", (d) => { d.seasons = Array.from({ length: 5 }, () => d.seasons[0]); }, "seasons: 최대 4개입니다(5개)"],
+    ["months 13", (d) => { d.seasons[0].months = [13]; }, "seasons[0].months: 1~12 정수가 하나 이상 있어야 합니다"],
+    ["periodDays 1", (d) => { d.cycles[0].periodDays = 1; }, "cycles[0].periodDays: 2~365 정수여야 합니다"],
+    ["진폭 21", (d) => { d.cycles[0].amplitude.stress = 21; }, "cycles[0].amplitude.stress: 0~20 사이 숫자여야 합니다"],
+    ["label 21자", (d) => { d.rareEvents[0].label = "가".repeat(21); }, "rareEvents[0].label: 1~20자여야 합니다"],
+    ["id Cold", (d) => { d.rareEvents[0].id = "Cold"; }, "rareEvents[0].id: 영문 소문자·숫자·-로 1~32자여야 합니다"],
+    ["start 25:00", (d) => { d.daily[0].start = "25:00"; }, "daily[0].start: \"HH:MM\" 형식이어야 합니다"],
+    ["start === end", (d) => { d.daily[0].end = d.daily[0].start; }, "daily[0]: start와 end가 같을 수 없습니다"],
+    ["공백뿐인 label", (d) => { d.rareEvents[0].label = "   "; }, "rareEvents[0].label: 1~20자여야 합니다"],
+    ["빈 months", (d) => { d.seasons[0].months = []; }, "seasons[0].months: 1~12 정수가 하나 이상 있어야 합니다"],
+    ["weekdays 키 7", (d) => { d.weekdays["7"] = makeEffect(); }, "weekdays.7: 키는 \"0\"~\"6\"이어야 합니다"],
   ];
 
   it.each(cases)("거부: %s", (_name, mutate, path) => {
@@ -99,6 +101,14 @@ describe("validateConditionSheetDraft", () => {
     const result = validateConditionSheetDraft(value);
     expect(result.ok).toBe(false);
     expect(issuesOf(result)).toContain(`rareEvents[1].id: id가 중복됩니다: ${value.rareEvents[0].id}`);
+  });
+
+  it("holidays에 eve·day·after 밖의 키가 있으면 조용히 버린다", () => {
+    const value = draft();
+    (value.holidays as Record<string, EffectShape>).week = makeEffect();
+    const result = validateConditionSheetDraft(value);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.holidays).toEqual(draft().holidays);
   });
 
   it("루트가 배열이면 거부한다", () => {
@@ -126,13 +136,19 @@ describe("validateConditionSheet", () => {
   it("version 2를 거부한다", () => {
     const result = validateConditionSheet({ ...sheet(), version: 2 });
     expect(result.ok).toBe(false);
-    expect(issuesOf(result)).toContain("version");
+    expect(issuesOf(result)).toContain("version: 1이어야 합니다");
   });
 
   it("createdAt이 날짜가 아니면 거부한다", () => {
     const result = validateConditionSheet({ ...sheet(), createdAt: "어제" });
     expect(result.ok).toBe(false);
-    expect(issuesOf(result)).toContain("createdAt");
+    expect(issuesOf(result)).toContain("createdAt: ISO 날짜·시각 문자열이어야 합니다");
+  });
+
+  it("createdAt의 날짜 부분이 없는 날이면 거부한다", () => {
+    const result = validateConditionSheet({ ...sheet(), createdAt: "2026-02-30T00:00:00Z" });
+    expect(result.ok).toBe(false);
+    expect(issuesOf(result)).toContain("createdAt: ISO 날짜·시각 문자열이어야 합니다");
   });
 
   it("persona가 비어 있으면 거부한다", () => {
@@ -144,7 +160,7 @@ describe("validateConditionSheet", () => {
     value.daily[0].effect.baseline = { stress: 41, dopamine: 0 };
     const result = validateConditionSheet(value);
     expect(result.ok).toBe(false);
-    expect(issuesOf(result)).toContain("daily[0].effect.baseline.stress");
+    expect(issuesOf(result)).toContain("daily[0].effect.baseline.stress: -40~40 사이 숫자여야 합니다");
   });
 
   it("루트가 배열이면 거부한다", () => {
@@ -156,6 +172,6 @@ describe("CONDITION_SHEET_DRAFT_SCHEMA", () => {
   it("weekdays는 0~6 속성을 가진다", () => {
     const properties = CONDITION_SHEET_DRAFT_SCHEMA.properties as Record<string, { properties: Record<string, unknown> }>;
     expect(Object.keys(properties.weekdays.properties)).toEqual(["0", "1", "2", "3", "4", "5", "6"]);
-    expect(Object.keys(properties)).not.toContain("version");
+    expect(Object.keys(properties)).not.toContain("version: 1이어야 합니다");
   });
 });
