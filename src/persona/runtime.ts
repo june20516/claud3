@@ -207,10 +207,11 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
 
   function apply(events: MoodEvent[], now: Date, condition: Condition): void {
     for (const event of events) {
+      const repeatCount = takeRepeatCount(event.kind, now);
       const next = applyEvent(state, event, profile, now, {
         stressGain: condition.stressGain,
         dopamineGain: condition.dopamineGain,
-        repeatCount: takeRepeatCount(event.kind, now),
+        repeatCount,
       });
       mark(state, next, now);
       // 도구 성공은 너무 잦아 실제 원인을 밀어내므로 상태 블록의 원인에는 넣지 않는다.

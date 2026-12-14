@@ -189,7 +189,11 @@ export async function createConditionSheet(name: string, io: PersonaCreateIo, de
       io.print(`컨디션 상태 파일을 지우지 못했어요: ${errorReason(error)}`);
     }
     // 런타임은 진행 중인 hook 뒤에 시트를 바꾸고 초기 상태를 저장하므로, 지운 뒤 옛 상태가 다시 쓰여도 덮인다.
-    await deps.onSaved?.(sheet);
+    try {
+      await deps.onSaved?.(sheet);
+    } catch (error) {
+      io.print(`런타임 반영 실패: ${errorReason(error)}`);
+    }
     io.print(`컨디션 시트를 저장했어요: ${savedPath}`);
     return;
   }

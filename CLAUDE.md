@@ -52,7 +52,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/persona/condition/holidays.ts` | 내장 공휴일 표(2026~2030)와 연휴 묶음 전개, 어제·오늘·내일의 eve·day·after 판정, 개인 휴가 반영 |
 | `src/persona/condition/state.ts` | 컨디션 상태(`rolledOn`·진행 중인 드문 사건·하루 요약) 타입·검증, 하루 굴림 `rollDay`(무리 점수로 사건 확률 상승, 쿨다운), 하루 요약 기록 (I/O 없음, 난수 주입) |
 | `src/persona/condition/compute.ts` | 시트·상태·시각·휴가 → 오늘의 기준점·배율·`notable`·출처 계산. 시트가 없으면 요일 stress 배율만 (I/O 없음) |
-| `src/persona/condition/report.ts` | `/condition` 출력 문구(사건 진행·기준점·배율·반영 출처·무리한 날 수), 시트·인격 없음 문구 |
+| `src/persona/condition/report.ts` | `/condition` 출력 문구(사건 진행·기준점·배율·반영 출처·무리한 날 수), 시트·인격 없음 문구, 계산 실패 문구(`conditionFailedMessage`) |
 | `src/persona/condition/store.ts` | `<이름>.condition-sheet.json`·`.condition-state.json` 읽기·저장. 시트가 깨졌으면 파일은 두고 경고, 상태가 깨졌으면 `.broken`으로 |
 | `src/persona/condition/create.ts` | `/condition-create` 흐름: 인격 읽기 → Haiku 시트 초안(검증 실패 시 1회 재시도) → 요약 → 저장·다시 만들기·취소 → 덮어쓰기 확인 → 저장(상태 파일 삭제 뒤, 켜진 인격이면 `onSaved`로 반영하고 기다림) |
 | `src/ui/runOptions.ts` | `UiRunOptions`(`startupCommand` 포함), `ChatUi` 타입(`prompter`·`asker`). 명령 출력(`print`)과 세션 고르기(`pickSession`)는 화면이 제공한다 |

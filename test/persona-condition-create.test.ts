@@ -164,6 +164,18 @@ describe("createConditionSheet", () => {
     expect(SHEET_TIMEOUT_MS).toBeGreaterThan(0);
   });
 
+  it("런타임 반영이 실패하면 알리고 저장 완료 안내는 이어 간다", async () => {
+    const { queryFn } = fakeQuery([success(DRAFT)]);
+    const onSaved = async (): Promise<void> => {
+      throw new Error("런타임 고장");
+    };
+    await createConditionSheet("rapi", io(["저장"]).io, { ...deps(queryFn), onSaved });
+    expect(printed.slice(-2)).toEqual([
+      "런타임 반영 실패: 런타임 고장",
+      `컨디션 시트를 저장했어요: ${conditionSheetPath("rapi", dir)}`,
+    ]);
+  });
+
   it("상태 파일을 지운 뒤 onSaved를 부르고, 런타임 반영이 끝나야 저장 안내를 한다", async () => {
     const { queryFn } = fakeQuery([success(DRAFT)]);
     await writeFile(conditionStatePath("rapi", dir), "{}");
