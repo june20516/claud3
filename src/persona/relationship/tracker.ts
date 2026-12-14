@@ -6,7 +6,6 @@ import type { RelationshipEntry, RelationshipFile, RelationshipSnapshot, StagePr
 import {
   buildStageProposalInput,
   needsProposal,
-  proposalTargetStage,
   replacePending,
   withApproved,
   withPending,
@@ -187,7 +186,7 @@ export function createRelationshipTracker(deps: RelationshipTrackerDeps): Relati
 
   /** 모델 호출은 큐 밖에서 기다리고(저장을 막지 않게), 결과 저장만 큐에 넣는다. */
   async function generateProposal(): Promise<void> {
-    const stage = proposalTargetStage(state);
+    const { stage } = state.snapshot;
     try {
       const input = buildStageProposalInput(state, profile, deps.experiences(), stage, null);
       const draft = await model(input);

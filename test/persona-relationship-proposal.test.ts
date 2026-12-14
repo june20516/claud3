@@ -14,7 +14,6 @@ import {
   hasFreshPending,
   needsProposal,
   parseStageProposal,
-  proposalTargetStage,
   replacePending,
   selectProposalMemories,
   stageTextFor,
@@ -91,14 +90,6 @@ describe("단계 상태 도우미", () => {
     expect(hasFreshPending(fileAt(1))).toBe(false);
     expect(hasFreshPending(fileAt(1, [], { pending: proposal(1) }))).toBe(true);
     expect(hasFreshPending(fileAt(1, [], { pending: proposal(2) }))).toBe(false);
-  });
-
-  it("proposalTargetStage는 스냅샷 단계를 규칙의 단계 수로 자른다", () => {
-    const file = fileAt(3);
-    expect(proposalTargetStage(file)).toBe(3);
-    const shrunk = { ...file, snapshot: { ...file.snapshot, rules: { ...file.snapshot.rules, stages: [20, 30] } } };
-    expect(proposalTargetStage(shrunk)).toBe(2);
-    expect(needsProposal({ ...shrunk, stages: { ...shrunk.stages, approved: fileAt(0, [2]).stages.approved } })).toBe(false);
   });
 
   it("withPending은 대기가 비었고 확정보다 높은 단계일 때만 넣고 실패 횟수를 0으로 한다", () => {

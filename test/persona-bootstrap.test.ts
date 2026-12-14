@@ -454,6 +454,42 @@ describe("openPersona", () => {
       expect(saved.snapshot).toMatchObject({ intimacy: 15, trust: 12, stage: 0 });
     });
 
+    it("규칙의 단계가 줄면 시작 때 단계를 다시 정해 낡은 대기를 띄우지 않고 낮아진 단계 서술을 넣는다", async () => {
+      await saveFixture();
+      const base = emptyRelationshipFile(DEFAULT_RELATIONSHIP_RULES);
+      const approvedAt = "2026-12-01T00:00:00.000Z";
+      // 2단계가 확정돼 있어 다시 정한 뒤에도 needsProposal이 거짓이다(시작 때 백그라운드 제안·쓰기 없음).
+      await writeRelationship({
+        ...base,
+        snapshot: { ...base.snapshot, intimacy: 80, trust: 40, stage: 3 },
+        stages: {
+          ...base.stages,
+          approved: [
+            { stage: 2, text: "서로 편하게 농담하는 사이.", approvedAt, evidence: [] },
+            { stage: 3, text: "무엇이든 털어놓는 사이.", approvedAt, evidence: [] },
+          ],
+          pending: { stage: 3, text: "새 3단계 서술.", evidence: [], createdAt: "2026-12-13T00:00:00.000Z", request: null },
+        },
+      });
+      await writeFile(relationshipRulesPath("rapi", dir), JSON.stringify({ stages: [20, 45] }), "utf8");
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!result.ok) throw new Error("열려야 합니다");
+
+      expect((await readRelationship()).snapshot.stage).toBe(2);
+      expect(result.relationship.hasPendingProposal()).toBe(false);
+      expect(result.runtime.systemAppend).toContain("## 지금의 관계\n서로 편하게 농담하는 사이.");
+      expect(result.runtime.systemAppend).not.toContain("무엇이든 털어놓는 사이.");
+
+      const printed: string[] = [];
+      await result.relationship.review({
+        print: (text) => printed.push(text),
+        signal: new AbortController().signal,
+        ask: async (request) => ({ [request.questions[0]!.question]: "승인" }),
+      });
+      expect(printed.at(-1)).toBe("승인했어요. 3단계에 오르면 반영돼요.");
+      await waitForRelationshipUnlocked(dir, "rapi");
+    });
+
     it("규칙 파일 경고를 onWarning으로 알린다", async () => {
       await saveFixture();
       await writeFile(join(dir, "relationship-rules.json"), "{", "utf8");

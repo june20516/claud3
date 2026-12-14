@@ -36,14 +36,6 @@ export function stageTextFor(file: RelationshipFile): string | null {
   return approvedFor(file, stage)?.text ?? null;
 }
 
-/**
- * 제안할 단계. 스냅샷 단계 그대로지만, 규칙의 단계 수가 줄어 그보다 높으면 단계 수까지만
- * (스냅샷 단계는 다음 갱신 때 줄어든 규칙으로 다시 정해진다).
- */
-export function proposalTargetStage(file: RelationshipFile): number {
-  return Math.min(file.snapshot.stage, file.snapshot.rules.stages.length);
-}
-
 function isApproved(file: RelationshipFile, stage: number): boolean {
   return approvedFor(file, stage)?.stage === stage;
 }
@@ -54,12 +46,12 @@ export function hasFreshPending(file: RelationshipFile): boolean {
   return pending !== null && pending.stage <= file.snapshot.stage;
 }
 
-/** 대상 단계가 확정되지 않았고, 현재 단계 이하 대기가 없고, 실패 한도도 남았을 때만 제안을 만든다. */
+/** 현재 단계가 확정되지 않았고, 현재 단계 이하 대기가 없고, 실패 한도도 남았을 때만 제안을 만든다. */
 export function needsProposal(file: RelationshipFile): boolean {
-  const target = proposalTargetStage(file);
+  const { stage } = file.snapshot;
   return (
-    target > 0 &&
-    !isApproved(file, target) &&
+    stage > 0 &&
+    !isApproved(file, stage) &&
     !hasFreshPending(file) &&
     file.stages.proposalFailures < STAGE_PROPOSAL_MAX_FAILURES
   );

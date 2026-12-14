@@ -327,7 +327,7 @@ describe("단계 서술 제안", () => {
     expect(disk.file.stages.pending?.stage).toBe(1);
   });
 
-  it("3단계에서 규칙의 단계가 두 개로 줄면 3단계 제안을 만들지 않고 2단계로 만든다", async () => {
+  it("3단계에서 규칙의 단계가 두 개로 줄면 start 때 2단계로 다시 정하고 2단계 제안을 만든다", async () => {
     const twoStages: RelationshipRules = { ...structuredClone(RULES), stages: [20, 30] };
     const threeStages: RelationshipRules = { ...structuredClone(RULES), stages: [20, 30, 40] };
     const initial = fileWith({ intimacy: 45, stage: 3 }, { approved: [approved(1)] }, threeStages);
@@ -335,7 +335,7 @@ describe("단계 서술 제안", () => {
     await tracker.start();
     await vi.waitFor(() => expect(disk.file.stages.pending).not.toBeNull());
     await settle();
-    expect(disk.file.snapshot.stage).toBe(3);
+    expect(disk.file.snapshot.stage).toBe(2);
     expect(model).toHaveBeenCalledTimes(1);
     expect(inputAt(model, 0).stage).toBe(2);
     expect(disk.file.stages.pending?.stage).toBe(2);
