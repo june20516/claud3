@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parseArgs, readVersion, shouldUsePlainUi } from "../src/main.js";
+import { chooseStartupCommand, parseArgs, readVersion, shouldUsePlainUi } from "../src/main.js";
 
 const packageVersion = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -105,5 +105,20 @@ describe("claud3 --permission-mode", () => {
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("알 수 없는 권한 모드: bogus (default, acceptEdits, plan, auto)");
+  });
+});
+
+describe("chooseStartupCommand", () => {
+  it("고르기와 대기 제안 조합별 시작 명령", () => {
+    expect(chooseStartupCommand({ pickResume: false, pendingProposal: false })).toBeUndefined();
+    expect(chooseStartupCommand({ pickResume: false, pendingProposal: true })).toBe("/relationship review");
+    expect(chooseStartupCommand({ pickResume: true, pendingProposal: true })).toBe("/resume");
+    expect(chooseStartupCommand({ pickResume: true, pendingProposal: false })).toBe("/resume");
+  });
+
+  it("--resume <id>는 고르기가 아니라서 대기 제안이 있으면 관계 검토가 뜬다", () => {
+    const args = parseArgs(["--resume", "0f8fad5b-d9cb-469f-a165-70867728950e"]);
+    expect(args.pickResume).toBeUndefined();
+    expect(chooseStartupCommand({ pickResume: args.pickResume === true, pendingProposal: true })).toBe("/relationship review");
   });
 });
