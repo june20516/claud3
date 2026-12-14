@@ -660,12 +660,65 @@ describe("컨디션 연결", () => {
   it("setConditionSheet 뒤 다음 입력부터 새 시트를 쓰고 상태를 비워 그날 다시 굴린다", async () => {
     const { runtime, call } = withCondition({ random: () => 0 });
     expect(firstLine(await call(prompt("안녕")))).not.toContain("감기");
-    runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
+    await runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
     expect(firstLine(await call(prompt("다음")))).toContain(" · 감기 1일째");
   });
 
-  it("conditionReport는 시트가 없으면 안내 문구, 있으면 오늘 컨디션을 낸다", () => {
-    expect(setup().runtime.conditionReport()).toBe(NO_SHEET_MESSAGE);
-    expect(withCondition().runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+  it("진행 중인 hook이 끝난 뒤에 시트를 바꾸고, 초기 상태를 저장한 뒤 새 시트로 굴린다", async () => {
+    let release = (): void => undefined;
+    let entered = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const judging = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const toneJudge: ToneJudge = async () => {
+      entered();
+      await gate;
+      return { insult: "persona" };
+    };
+    const { runtime, call, savedStates } = withCondition({ random: () => 0 }, MONDAY, { toneJudge });
+    const running = call(prompt("이 멍청한"));
+    // hook이 판단기를 기다리는 동안 시트를 바꾼다.
+    await judging;
+    const replacing = runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
+    release();
+    expect(firstLine(await running)).not.toContain("감기");
+    await replacing;
+    // 앞의 hook은 옛 시트로 굴린 상태를 저장하고, 교체는 그 뒤에 초기 상태를 저장한다.
+    expect(savedStates.map((state) => state.rolledOn)).toEqual(["2026-12-14", null]);
+    expect(firstLine(await call(prompt("다음")))).toContain(" · 감기 1일째");
+    expect(savedStates.at(-1)?.activeEvent).toEqual({ id: "cold", startOn: "2026-12-14", endOn: "2026-12-16" });
+  });
+
+  it("conditionReport는 시트가 없으면 안내 문구, 있으면 오늘 컨디션을 낸다", async () => {
+    expect(await setup().runtime.conditionReport()).toBe(NO_SHEET_MESSAGE);
+    expect(await withCondition().runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+  });
+
+  it("conditionReport는 첫 입력 전에도 하루를 굴려 새 사건을 보여 주고 상태를 저장한다", async () => {
+    const { runtime, savedStates } = withCondition({ sheet: sheetOf({ rareEvents: [COLD] }), random: () => 0 });
+    expect(await runtime.conditionReport()).toContain("감기 3일 중 1일째");
+    expect(savedStates.at(-1)?.activeEvent).toEqual({ id: "cold", startOn: "2026-12-14", endOn: "2026-12-16" });
+  });
+
+  it("setConditionSheet 직후 conditionReport에 새 시트의 사건이 보인다", async () => {
+    const { runtime, call } = withCondition({ random: () => 0 });
+    await call(prompt("안녕"));
+    await runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
+    expect(await runtime.conditionReport()).toContain("감기 3일 중 1일째");
+  });
+
+  it("conditionReport는 계산이 실패하면 경고하고 시트 없음과 다른 실패 문구를 낸다", async () => {
+    const sheet = sheetOf();
+    Object.defineProperty(sheet, "daily", {
+      get() {
+        throw new Error("계산 고장");
+      },
+    });
+    const { runtime, warnings } = withCondition({ sheet });
+    expect(await runtime.conditionReport()).toBe("컨디션을 계산하지 못했어요: 계산 고장");
+    expect(warnings).toEqual(["인격 컨디션 계산 오류: 계산 고장"]);
   });
 });

@@ -2,7 +2,7 @@ import type { HookCallback, HookCallbackMatcher, HookEvent, HookInput, HookJSONO
 import { computeCondition, noCondition } from "./condition/compute.js";
 import type { Condition } from "./condition/compute.js";
 import { localDateKey } from "./condition/dates.js";
-import { formatConditionReport } from "./condition/report.js";
+import { conditionFailedMessage, formatConditionReport } from "./condition/report.js";
 import type { ConditionSheet } from "./condition/sheet.js";
 import { initialConditionState, recordStress, recordUserTurn, rollDay } from "./condition/state.js";
 import type { ConditionState } from "./condition/state.js";
@@ -91,10 +91,13 @@ export interface PersonaRuntime {
   subscribe(listener: (snapshot: PersonaSnapshot) => void): () => void;
   /** 기록기가 구간 시간대의 기분을 요약할 때 쓴다. */
   moodContext(): { reasons: readonly MoodReason[]; markers: readonly MoodMarker[] };
-  /** 시트를 바꾸고 컨디션 상태를 비운다. 상태 파일은 시트를 만든 쪽이 지운다. */
-  setConditionSheet(sheet: ConditionSheet): void;
-  /** `/condition` 출력. 지금 시각 기준. */
-  conditionReport(): string;
+  /**
+   * 진행 중인 hook 뒤에(직렬화) 시트를 바꾸고 컨디션 상태를 비워 저장한다.
+   * 시트를 만든 쪽이 상태 파일을 먼저 지워도, 앞선 hook이 옛 상태를 다시 쓴 것을 초기 상태로 덮는다.
+   */
+  setConditionSheet(sheet: ConditionSheet): Promise<void>;
+  /** `/condition` 출력. 지금 시각 기준으로 하루를 굴리고(직렬화), 바뀐 상태는 저장한다. */
+  conditionReport(): Promise<string>;
 }
 
 function errorText(error: unknown): string {
@@ -166,27 +169,22 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     }
   }
 
-  /** 지금 상태로 컨디션을 계산한다. 예외는 경고(런타임당 한 번)하고 시트 없는 값을 쓴다. */
-  function currentCondition(now: Date): Condition {
+  /** 시트가 있으면 하루 굴림 후 컨디션을 계산한다. 굴림·계산 예외는 그대로 던진다. */
+  function rollAndCompute(now: Date): Condition {
+    if (sheet !== null) {
+      conditionState = rollDay(sheet, conditionState, localDateKey(now), conditionDeps.random);
+    }
+    return computeCondition({ sheet, state: conditionState, now, extraHolidays: conditionDeps.extraHolidays });
+  }
+
+  /** hook용. 굴림·계산 예외는 경고(런타임당 한 번)하고 시트 없는 값을 쓴다. */
+  function refreshCondition(now: Date): Condition {
     try {
-      return computeCondition({ sheet, state: conditionState, now, extraHolidays: conditionDeps.extraHolidays });
+      return rollAndCompute(now);
     } catch (error) {
       warnCondition(error);
       return noCondition(now);
     }
-  }
-
-  /** 시트가 있으면 하루 굴림 후 컨디션을 계산한다. 굴림 예외도 시트 없는 값으로 넘어간다. */
-  function refreshCondition(now: Date): Condition {
-    if (sheet !== null) {
-      try {
-        conditionState = rollDay(sheet, conditionState, localDateKey(now), conditionDeps.random);
-      } catch (error) {
-        warnCondition(error);
-        return noCondition(now);
-      }
-    }
-    return currentCondition(now);
   }
 
   /** 기분이 바뀐 뒤 오늘 최대 stress를 남긴다. */
@@ -233,21 +231,27 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     noteStress(now);
   }
 
-  async function commit(): Promise<void> {
-    await deps.saveMood(state);
-    if (sheet !== null && conditionState !== savedConditionState) {
-      const saving = conditionState;
-      // 컨디션 저장 실패는 기분 턴을 막지 않는다. 저장본을 갱신하지 않아 다음 commit에서 다시 저장한다.
-      try {
-        await conditionDeps.saveState(saving);
-        savedConditionState = saving;
-      } catch (error) {
-        if (!conditionSaveWarned) {
-          conditionSaveWarned = true;
-          deps.onWarning(`인격 컨디션 상태 저장 오류: ${errorText(error)}`);
-        }
+  /** 시트가 있고 컨디션 상태가 바뀌었으면 저장한다. */
+  async function saveCondition(): Promise<void> {
+    if (sheet === null || conditionState === savedConditionState) {
+      return;
+    }
+    const saving = conditionState;
+    // 컨디션 저장 실패는 기분 턴을 막지 않는다. 저장본을 갱신하지 않아 다음 commit에서 다시 저장한다.
+    try {
+      await conditionDeps.saveState(saving);
+      savedConditionState = saving;
+    } catch (error) {
+      if (!conditionSaveWarned) {
+        conditionSaveWarned = true;
+        deps.onWarning(`인격 컨디션 상태 저장 오류: ${errorText(error)}`);
       }
     }
+  }
+
+  async function commit(): Promise<void> {
+    await deps.saveMood(state);
+    await saveCondition();
     const current = snapshot();
     for (const listener of listeners) {
       listener(current);
@@ -437,14 +441,25 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       return () => listeners.delete(listener);
     },
     moodContext: () => ({ reasons: state.recentReasons, markers }),
-    setConditionSheet(next) {
-      sheet = next;
-      conditionState = initialConditionState();
-    },
-    conditionReport() {
-      const now = deps.clock();
-      const condition = currentCondition(now);
-      return formatConditionReport({ sheet, state: conditionState, condition, today: localDateKey(now) });
-    },
+    setConditionSheet: (next) =>
+      serialize(async () => {
+        sheet = next;
+        conditionState = initialConditionState();
+        await saveCondition();
+      }),
+    conditionReport: () =>
+      serialize(async () => {
+        const now = deps.clock();
+        let report: string;
+        try {
+          const condition = rollAndCompute(now);
+          report = formatConditionReport({ sheet, state: conditionState, condition, today: localDateKey(now) });
+        } catch (error) {
+          warnCondition(error);
+          report = conditionFailedMessage(errorText(error));
+        }
+        await saveCondition();
+        return report;
+      }),
   };
 }

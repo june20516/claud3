@@ -217,9 +217,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           env,
           onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)),
           clock: () => new Date(),
-          onSaved: (sheet) => {
+          onSaved: async (sheet) => {
             if (persona !== undefined && sheet.persona === persona.snapshot().profile.name) {
-              persona.setConditionSheet(sheet);
+              await persona.setConditionSheet(sheet);
             }
           },
         }),

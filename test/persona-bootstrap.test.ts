@@ -113,7 +113,7 @@ describe("openPersona", () => {
       await saveConditionSheet(sheet, dir);
       await writeFile(conditionStatePath("rapi", dir), JSON.stringify(activeState), "utf8");
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
-      expect(result.ok && result.runtime.conditionReport()).toContain("감기 기운 3일 중 2일째");
+      expect(result.ok && (await result.runtime.conditionReport())).toContain("감기 기운 3일 중 2일째");
     });
 
     it("깨진 시트는 경고 한 번 후 컨디션 없이 연다", async () => {
@@ -136,7 +136,7 @@ describe("openPersona", () => {
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now, random: () => 0.99 });
       if (!result.ok) throw new Error("열려야 합니다");
       await expect(readFile(conditionStatePath("rapi", dir), "utf8")).rejects.toThrow();
-      result.runtime.setConditionSheet(sheet);
+      await result.runtime.setConditionSheet(sheet);
       const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
       if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
       await hook.call(
@@ -158,7 +158,7 @@ describe("openPersona", () => {
       expect(result.ok).toBe(true);
       expect(warnings).toHaveLength(1);
       expect(await readFile(`${conditionStatePath("rapi", dir)}.broken`, "utf8")).toBe("{");
-      expect(result.ok && result.runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+      expect(result.ok && (await result.runtime.conditionReport())).toMatch(/^오늘 컨디션\n/);
     });
 
     it("시트를 읽지 못하면 경고하고 컨디션 없이 연다", async () => {
@@ -167,7 +167,7 @@ describe("openPersona", () => {
       const warnings: string[] = [];
       const result = await openPersona("rapi", { ...deps(dir), onWarning: (text) => warnings.push(text) });
       expect(result.ok).toBe(true);
-      expect(result.ok && result.runtime.conditionReport()).toMatch(/^컨디션 시트가 없어요/);
+      expect(result.ok && (await result.runtime.conditionReport())).toMatch(/^컨디션 시트가 없어요/);
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
     });
@@ -178,7 +178,7 @@ describe("openPersona", () => {
       await writeFile(conditionStatePath("rapi", dir), JSON.stringify(activeState), "utf8");
       await mkdir(memoriesPath("rapi", dir));
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
-      expect(result.ok && result.runtime.conditionReport()).toContain("감기 기운 3일 중 2일째");
+      expect(result.ok && (await result.runtime.conditionReport())).toContain("감기 기운 3일 중 2일째");
     });
   });
 

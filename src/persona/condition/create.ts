@@ -20,8 +20,8 @@ export interface ConditionCreateDeps {
   clock: () => Date;
   /** 인격 디렉터리. 기본값은 personasDir(). */
   dir?: string;
-  /** 시트를 저장한 직후 부른다(지금 켜진 인격이면 런타임에 반영). */
-  onSaved?: (sheet: ConditionSheet) => void;
+  /** 시트를 저장하고 상태 파일을 지운 뒤 부르고 끝날 때까지 기다린다(지금 켜진 인격이면 런타임에 반영). */
+  onSaved?: (sheet: ConditionSheet) => Promise<void>;
 }
 
 const SHEET_MODEL = "claude-haiku-5-5";
@@ -188,7 +188,8 @@ export async function createConditionSheet(name: string, io: PersonaCreateIo, de
     } catch (error) {
       io.print(`컨디션 상태 파일을 지우지 못했어요: ${errorReason(error)}`);
     }
-    deps.onSaved?.(sheet);
+    // 런타임은 진행 중인 hook 뒤에 시트를 바꾸고 초기 상태를 저장하므로, 지운 뒤 옛 상태가 다시 쓰여도 덮인다.
+    await deps.onSaved?.(sheet);
     io.print(`컨디션 시트를 저장했어요: ${savedPath}`);
     return;
   }

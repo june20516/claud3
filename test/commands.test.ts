@@ -428,9 +428,9 @@ describe("/condition", () => {
     expect(HELP_TEXT).toContain("  /condition-create [이름]  인격 컨디션 시트 만들기");
   });
 
-  it("showCondition이 있으면 그 문자열을 출력한다", async () => {
+  it("showCondition이 있으면 기다렸다가 그 문자열을 출력한다", async () => {
     const { context, printed } = createContext();
-    await runCommand(command("condition"), { ...context, showCondition: () => "오늘 컨디션\n  보통" });
+    await runCommand(command("condition"), { ...context, showCondition: async () => "오늘 컨디션\n  보통" });
     expect(printed).toEqual(["오늘 컨디션\n  보통"]);
   });
 

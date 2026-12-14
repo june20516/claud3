@@ -111,7 +111,9 @@ describe("createConditionSheet", () => {
       onCost: (usd) => costs.push(usd),
       clock: () => new Date("2026-12-14T00:00:00.000Z"),
       dir,
-      onSaved: (sheet) => saved.push(sheet),
+      onSaved: async (sheet) => {
+        saved.push(sheet);
+      },
     };
   }
 
@@ -160,6 +162,20 @@ describe("createConditionSheet", () => {
     });
     expect(calls[0]!.options.abortController).toBeInstanceOf(AbortController);
     expect(SHEET_TIMEOUT_MS).toBeGreaterThan(0);
+  });
+
+  it("상태 파일을 지운 뒤 onSaved를 부르고, 런타임 반영이 끝나야 저장 안내를 한다", async () => {
+    const { queryFn } = fakeQuery([success(DRAFT)]);
+    await writeFile(conditionStatePath("rapi", dir), "{}");
+    let stateExisted: boolean | undefined;
+    const onSaved = async (): Promise<void> => {
+      stateExisted = await exists(conditionStatePath("rapi", dir));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      printed.push("반영 끝");
+    };
+    await createConditionSheet("rapi", io(["저장"]).io, { ...deps(queryFn), onSaved });
+    expect(stateExisted).toBe(false);
+    expect(printed.slice(-2)).toEqual(["반영 끝", `컨디션 시트를 저장했어요: ${conditionSheetPath("rapi", dir)}`]);
   });
 
   it("상태 파일을 지우지 못해도 알리고 저장 완료까지 이어 간다", async () => {

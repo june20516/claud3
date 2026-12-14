@@ -44,7 +44,7 @@ export interface CommandContext {
   /** 인격 만들기. main이 SDK·비용 기록을 묶어 제공한다. */
   createPersona?: (name: string, io: PersonaCreateIo) => Promise<void>;
   /** 오늘 인격 컨디션 문구. 인격을 켰을 때만 main이 제공한다. */
-  showCondition?: () => string;
+  showCondition?: () => Promise<string>;
   /** 지금 켜진 인격 이름. /condition-create의 기본 이름이다. */
   currentPersonaName?: string;
   /** 컨디션 시트 만들기. main이 SDK·비용 기록을 묶어 제공한다. */
@@ -323,7 +323,7 @@ export async function runCommand(
       await runPersonaCreate(context, argument);
       return;
     case "condition":
-      context.print(context.showCondition?.() ?? NO_PERSONA_MESSAGE);
+      context.print(context.showCondition === undefined ? NO_PERSONA_MESSAGE : await context.showCondition());
       return;
     case "condition-create":
       await runConditionCreate(context, argument);

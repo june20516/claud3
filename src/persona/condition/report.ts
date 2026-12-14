@@ -10,6 +10,11 @@ import type { ConditionState } from "./state.js";
 export const NO_SHEET_MESSAGE = "컨디션 시트가 없어요. /condition-create로 만들 수 있어요.";
 export const NO_PERSONA_MESSAGE = "인격을 켜고(--persona) 실행했을 때만 쓸 수 있어요.";
 
+/** 시트는 있지만 계산이 실패했을 때. 시트 없음 문구나 기본값으로 꾸미지 않는다. */
+export function conditionFailedMessage(reason: string): string {
+  return `컨디션을 계산하지 못했어요: ${reason}`;
+}
+
 export interface ConditionReportInput {
   sheet: ConditionSheet | null;
   state: ConditionState;
