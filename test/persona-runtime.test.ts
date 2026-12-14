@@ -692,6 +692,38 @@ describe("컨디션 연결", () => {
     expect(savedStates.at(-1)?.activeEvent).toEqual({ id: "cold", startOn: "2026-12-14", endOn: "2026-12-16" });
   });
 
+  it("conditionReport는 진행 중인 hook이 끝난 뒤에 굴리고 저장한다", async () => {
+    let release = (): void => undefined;
+    let entered = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const judging = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const toneJudge: ToneJudge = async () => {
+      entered();
+      await gate;
+      return { insult: "persona" };
+    };
+    const { runtime, call, savedStates, setTime } = withCondition({}, MONDAY, { toneJudge });
+    const running = call(prompt("이 멍청한"));
+    await judging;
+    // 다음 날로 넘겨 보고가 굴림·저장을 하게 한다.
+    setTime(new Date(2026, 11, 15, 10, 0));
+    let reported = false;
+    const reporting = runtime.conditionReport().then((text) => {
+      reported = true;
+      return text;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reported).toBe(false);
+    release();
+    await running;
+    expect(await reporting).toMatch(/^오늘 컨디션\n/);
+    expect(savedStates.map((state) => state.rolledOn)).toEqual(["2026-12-14", "2026-12-15"]);
+  });
+
   it("conditionReport는 시트가 없으면 안내 문구, 있으면 오늘 컨디션을 낸다", async () => {
     expect(await setup().runtime.conditionReport()).toBe(NO_SHEET_MESSAGE);
     expect(await withCondition().runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
