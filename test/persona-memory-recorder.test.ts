@@ -63,6 +63,64 @@ function setup(overrides: Partial<MemoryRecorderDeps> = {}, initialFile: MemoryF
 
 const sessionOf = (file: MemoryFile, id = "s1"): TrackedSession | undefined => file.sessions.find((item) => item.sessionId === id);
 
+const withRelationship = (summary: string, intimacy: number, trust: number) => ({
+  experiences: [{ summary, feeling: "음.", importance: 2, intimacy, trust }],
+});
+
+describe("onRecorded", () => {
+  it("저장되면 이번에 만든 경험만 관계 변화와 함께 한 번씩 넘긴다", async () => {
+    const onRecorded = vi.fn();
+    const { recorder, sessionsMessages } = setup({ onRecorded, model: modelReturning(withRelationship("첫 일", 2, -1), withRelationship("둘째 일", 0, 3)) });
+    recorder.register("s1", "/work");
+    await recorder.request("s1");
+    const firstEnd = sessionsMessages.get("s1")?.at(-1)?.uuid;
+    expect(onRecorded).toHaveBeenCalledTimes(1);
+    expect(onRecorded.mock.calls[0]?.[0]).toMatchObject([{ id: `s1:${firstEnd}:0`, summary: "첫 일", relationship: { intimacy: 2, trust: -1 } }]);
+
+    sessionsMessages.set("s1", [...(sessionsMessages.get("s1") ?? []), ...exchange("둘째 대화")]);
+    await recorder.request("s1");
+    const secondEnd = sessionsMessages.get("s1")?.at(-1)?.uuid;
+    expect(onRecorded).toHaveBeenCalledTimes(2);
+    expect(onRecorded.mock.calls[1]?.[0]).toMatchObject([{ id: `s1:${secondEnd}:0`, summary: "둘째 일", relationship: { intimacy: 0, trust: 3 } }]);
+    expect(onRecorded.mock.calls[1]?.[0]).toHaveLength(1);
+  });
+
+  it("저장이 실패하면 부르지 않는다", async () => {
+    const onRecorded = vi.fn();
+    const save = vi.fn(async () => {
+      throw new Error("권한 없음");
+    });
+    const { recorder } = setup({ onRecorded, save });
+    recorder.register("s1", "/work");
+    await recorder.request("s1");
+    expect(onRecorded).not.toHaveBeenCalled();
+  });
+
+  it("기록된 경험이 0개면 부르지 않는다", async () => {
+    const onRecorded = vi.fn();
+    const { recorder, deps } = setup({ onRecorded, model: modelReturning({ experiences: [] }) });
+    recorder.register("s1", "/work");
+    await recorder.request("s1");
+    expect(deps.model).toHaveBeenCalledTimes(1);
+    expect(onRecorded).not.toHaveBeenCalled();
+  });
+
+  it("던져도 기록은 저장돼 있고 경고는 한 번만 낸다", async () => {
+    const onRecorded = vi.fn(() => {
+      throw new Error("원장 실패");
+    });
+    const { recorder, sessionsMessages, warnings } = setup({ onRecorded, model: modelReturning(withRelationship("첫 일", 1, 1), withRelationship("둘째 일", 1, 1)) });
+    recorder.register("s1", "/work");
+    await recorder.request("s1");
+    expect(sessionOf(recorder.current())?.cursor).toBe(sessionsMessages.get("s1")?.at(-1)?.uuid);
+    expect(recorder.current().experiences).toHaveLength(1);
+    sessionsMessages.set("s1", [...(sessionsMessages.get("s1") ?? []), ...exchange("둘째 대화")]);
+    await recorder.request("s1");
+    expect(onRecorded).toHaveBeenCalledTimes(2);
+    expect(warnings).toEqual(["인격 기억을 기록하지 못했습니다: 원장 실패"]);
+  });
+});
+
 describe("createMemoryRecorder", () => {
   it("등록은 바로 저장한다(커서 null)", async () => {
     const { recorder, saved } = setup();

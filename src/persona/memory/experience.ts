@@ -20,6 +20,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type Importance = 1 | 2 | 3;
 
+/** 한 경험이 두 사람의 관계에 준 변화. 축마다 −3~3 정수. */
+export interface RelationshipDelta {
+  intimacy: number;
+  trust: number;
+}
+
 /** 인격이 기억하는 일 하나. 근거(세션·기분 변화)를 함께 둔다. */
 export interface Experience {
   id: string;
@@ -31,6 +37,8 @@ export interface Experience {
   sessionId: string;
   moodReasons: string[];
   moodDelta: { stress: number; dopamine: number };
+  /** 옛 기억 파일에는 없다. */
+  relationship?: RelationshipDelta;
 }
 
 /** 이 인격이 켜졌던 세션과 기록 커서. */
@@ -74,6 +82,18 @@ export function emptyMemoryFile(): MemoryFile {
   return { version: 1, experiences: [], sessions: [] };
 }
 
+/** 관계 축 값은 −3~3 정수만 받는다. */
+export function isRelationshipAxis(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= -3 && value <= 3;
+}
+
+function parseRelationship(value: unknown): RelationshipDelta | undefined {
+  if (!isRecord(value) || !isRelationshipAxis(value.intimacy) || !isRelationshipAxis(value.trust)) {
+    return undefined;
+  }
+  return { intimacy: value.intimacy, trust: value.trust };
+}
+
 function parseExperience(value: unknown): Experience | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -94,6 +114,7 @@ function parseExperience(value: unknown): Experience | undefined {
   ) {
     return undefined;
   }
+  const relationship = parseRelationship(value.relationship);
   return {
     id,
     summary: sliceChars(summary, SUMMARY_MAX),
@@ -103,6 +124,7 @@ function parseExperience(value: unknown): Experience | undefined {
     sessionId,
     moodReasons,
     moodDelta: { stress: moodDelta.stress, dopamine: moodDelta.dopamine },
+    ...(relationship === undefined ? {} : { relationship }),
   };
 }
 

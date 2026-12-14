@@ -60,6 +60,8 @@ export interface MemoryRecorderDeps {
   onCost: (usd: number) => void;
   onWarning: (message: string) => void;
   onChange: (file: MemoryFile) => void;
+  /** 기억 저장이 성공했을 때 이번에 만든 경험만 넘긴다. */
+  onRecorded?: (experiences: readonly Experience[]) => void;
 }
 
 export interface MemoryRecorder {
@@ -159,27 +161,23 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
     return done;
   }
 
-  /** update를 적용해 저장한다. 실패하면 메모리 상태를 바꾸지 않는다. 저장 대기 중 등록된 세션은 합쳐서 지킨다. */
-  async function commit(update: (current: MemoryFile) => MemoryFile): Promise<void> {
+  /** update를 적용해 저장하고 성공 여부를 돌려준다. 실패하면 메모리 상태를 바꾸지 않는다. 저장 대기 중 등록된 세션은 합쳐서 지킨다. */
+  async function commit(update: (current: MemoryFile) => MemoryFile): Promise<boolean> {
     try {
       const saved = await deps.save(update(file));
       // 저장 결과가 이기고(같은 시각이어도), 저장하는 동안 메모리에만 생긴 세션은 남긴다.
       file = mergeMemoryFiles(file, saved);
       deps.onChange(file);
+      return true;
     } catch (error) {
       warn(error);
+      return false;
     }
   }
 
-  function addExperiences(
-    current: MemoryFile,
-    session: TrackedSession,
-    segmentEnd: string,
-    items: RecordedItem[],
-    now: string,
-  ): MemoryFile {
+  function buildExperiences(session: TrackedSession, segmentEnd: string, items: RecordedItem[], now: string): Experience[] {
     const mood = summarizeSegmentMood(deps.moodContext().reasons, [], session.recordedUntil, now);
-    const added = items.map(
+    return items.map(
       (item, index): Experience => ({
         // 구간에서 정해지는 id라, 두 프로세스가 같은 구간을 겹쳐 기록해도 합칠 때 하나가 된다.
         id: `${session.sessionId}:${segmentEnd}:${index}`,
@@ -190,7 +188,6 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
         moodDelta: mood.moodDelta,
       }),
     );
-    return { ...current, experiences: pruneExperiences([...current.experiences, ...added]) };
   }
 
   /** 같은 인격의 다른 프로세스가 이미 기록한 구간을 다시 기록하지 않도록 디스크의 커서를 먼저 합친다. */
@@ -255,15 +252,27 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
       await commit((current) => updateSession(current, sessionId, change));
       return;
     }
-    const recorded = items;
-    await commit((current) =>
-      updateSession(addExperiences(current, session, segment.lastUuid, recorded, now), sessionId, {
+    const added = buildExperiences(session, segment.lastUuid, items, now);
+    const saved = await commit((current) =>
+      updateSession({ ...current, experiences: pruneExperiences([...current.experiences, ...added]) }, sessionId, {
         cursor: segment.lastUuid,
         failures: 0,
         recordedUntil: now,
         lastReadAt: now,
       }),
     );
+    if (saved && added.length > 0) {
+      notifyRecorded(added);
+    }
+  }
+
+  /** 관계 쪽 처리가 던져도 기록 결과는 이미 저장돼 있다. */
+  function notifyRecorded(added: readonly Experience[]): void {
+    try {
+      deps.onRecorded?.(added);
+    } catch (error) {
+      warn(error);
+    }
   }
 
   // 작업은 꺼낼 때 목록에서 빠지므로, 기록 중에 온 같은 세션 요청은 끝난 뒤 새 커서부터 한 번 더 돈다.
@@ -284,14 +293,14 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
               { sessionId, cwd, cursor: null, failures: 0, lastSeenAt: now, lastReadAt: null, recordedUntil: now },
             ],
           };
-      void enqueue(() => commit((current) => current));
+      void enqueue(async () => void (await commit((current) => current)));
     },
     request,
     async catchUp() {
       const trimmed = trimSessions(file.sessions, deps.clock());
       if (trimmed.length !== file.sessions.length) {
         file = { ...file, sessions: trimmed };
-        await enqueue(() => commit((current) => current));
+        await enqueue(async () => void (await commit((current) => current)));
       }
       await Promise.all(trimmed.map((item) => request(item.sessionId)));
     },
