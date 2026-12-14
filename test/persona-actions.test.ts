@@ -354,6 +354,23 @@ describe("createToneJudge", () => {
     expect(calls[0]!.prompt).not.toContain("가".repeat(999));
   });
 
+  it("최근 입력도 1000자로 자른다", async () => {
+    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
+    await createToneJudge(queryFn, {}, () => {})({ ...params, recentPrompts: [`나${"다".repeat(2_000)}`] });
+    expect(calls[0]!.prompt).toContain(`- ${JSON.stringify(`나${"다".repeat(999)}`)}`);
+    expect(calls[0]!.prompt).not.toContain("다".repeat(1_000));
+  });
+
+  it("넘긴 signal의 abort를 Haiku 호출의 abortController로 잇는다", async () => {
+    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
+    const controller = new AbortController();
+    await createToneJudge(queryFn, {}, () => {})({ ...params, signal: controller.signal });
+    const abortController = calls[0]!.options.abortController!;
+    expect(abortController.signal.aborted).toBe(false);
+    controller.abort();
+    expect(abortController.signal.aborted).toBe(true);
+  });
+
   it("출력 형식이 틀리면 undefined, 모르는 값만 빠뜨린다", async () => {
     const wrong = fakeQuery([successResult("persona")]);
     expect(await createToneJudge(wrong.queryFn, {}, () => {})(params)).toBeUndefined();

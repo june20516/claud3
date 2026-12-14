@@ -146,7 +146,7 @@ export async function createConditionSheet(name: string, io: PersonaCreateIo, de
     return;
   }
   if (!loaded.ok) {
-    io.print(`인격 "${name}"을 읽지 못했어요.`);
+    io.print(`인격 "${name}"을 읽지 못했어요: ${loaded.issues[0]?.message ?? "형식이 올바르지 않습니다"}`);
     return;
   }
   const cancel = (): void => io.print(CANCELLED);
@@ -169,8 +169,8 @@ export async function createConditionSheet(name: string, io: PersonaCreateIo, de
       return;
     }
     if (choice !== SAVE) {
-      // 고른 label이 아닌 답은 다시 만들기 요청 문구다.
-      request = choice === REGENERATE ? undefined : choice;
+      // 고른 label이 아닌 답은 다시 만들기 요청 문구다. 공백뿐이면 요청 없이 다시 만든다.
+      request = choice === REGENERATE || choice.trim() === "" ? undefined : choice.trim();
       continue;
     }
     const file = conditionSheetPath(name, dir);

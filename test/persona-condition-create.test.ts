@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSheetPrompt, createConditionSheet, summarizeSheet } from "../src/persona/condition/create.js";
 import type { ConditionCreateDeps } from "../src/persona/condition/create.js";
 import type { ConditionSheetDraft } from "../src/persona/condition/sheet.js";
 import { conditionSheetPath, conditionStatePath } from "../src/persona/condition/store.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { OneShotQueryFn } from "../src/persona/oneShot.js";
+import { DIRECTIONS } from "../src/persona/profile.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import { saveProfile } from "../src/persona/store.js";
 import { SHEET_BUDGET_USD, SHEET_TIMEOUT_MS } from "../src/persona/tuning.js";
@@ -65,6 +66,10 @@ describe("buildSheetPrompt", () => {
       expect(prompt).toContain(text);
     }
     expect(prompt).not.toContain("사용자 요청:");
+    // 평소(calm)와 네 방향의 성향은 서로 다른 줄이라 각각 한 번만 들어간다.
+    for (const style of [FIXTURE.directions.calm, ...DIRECTIONS.map((direction) => FIXTURE.directions[direction])]) {
+      expect(prompt.split(style.normal.tendency)).toHaveLength(2);
+    }
     expect(buildSheetPrompt(FIXTURE, "두통으로")).toContain("사용자 요청: 두통으로");
   });
 });
@@ -161,7 +166,6 @@ describe("createConditionSheet", () => {
       maxBudgetUsd: SHEET_BUDGET_USD,
     });
     expect(calls[0]!.options.abortController).toBeInstanceOf(AbortController);
-    expect(SHEET_TIMEOUT_MS).toBeGreaterThan(0);
   });
 
   it("런타임 반영이 실패하면 알리고 저장 완료 안내는 이어 간다", async () => {
@@ -240,6 +244,8 @@ describe("createConditionSheet", () => {
     const retry = fakeQuery([success(OUT_OF_RANGE, 0.01), success(DRAFT, 0.02)]);
     await createConditionSheet("rapi", io(["저장"]).io, deps(retry.queryFn));
     expect(retry.calls).toHaveLength(2);
+    expect(retry.calls[0]!.prompt).not.toContain("이전 출력의 문제:");
+    expect(retry.calls[1]!.prompt).toContain("이전 출력의 문제: rareEvents[0].dailyChance");
     expect(saved).toHaveLength(1);
     expect(costs).toEqual([0.01, 0.02]);
 
@@ -260,11 +266,65 @@ describe("createConditionSheet", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("저장 질문에 공백만 답하면 요청 없이 다시 만든다", async () => {
+    const { queryFn, calls } = fakeQuery([success(DRAFT)]);
+    await createConditionSheet("rapi", io(["   ", "저장"]).io, deps(queryFn));
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.prompt).not.toContain("사용자 요청:");
+  });
+
+  it("직접 쓴 요청은 앞뒤 공백을 뗀다", async () => {
+    const { queryFn, calls } = fakeQuery([success(DRAFT)]);
+    await createConditionSheet("rapi", io([" 두통으로 ", "저장"]).io, deps(queryFn));
+    expect(calls[1]!.prompt).toContain("사용자 요청: 두통으로");
+    expect(calls[1]!.prompt).not.toContain("사용자 요청:  ");
+  });
+
+  it("인격 파일이 깨졌으면 첫 문제 이유를 붙여 안내한다", async () => {
+    await writeFile(join(dir, "rapi.json"), "{깨짐");
+    const { queryFn, calls } = fakeQuery([success(DRAFT)]);
+    await createConditionSheet("rapi", io([]).io, deps(queryFn));
+    expect(printed).toHaveLength(1);
+    expect(printed[0]).toMatch(/^인격 "rapi"을 읽지 못했어요: JSON 형식 오류/);
+    expect(calls).toHaveLength(0);
+  });
+
   it("인격이 없으면 안내한다", async () => {
     const { queryFn, calls } = fakeQuery([success(DRAFT)]);
     await createConditionSheet("nobody", io([]).io, deps(queryFn));
     expect(printed).toEqual(['인격 "nobody"을 찾을 수 없어요.']);
     expect(calls).toHaveLength(0);
+  });
+
+  it("SHEET_TIMEOUT_MS가 지나면 Haiku 호출을 abort하고 실패 문구로 끝낸다", async () => {
+    vi.useFakeTimers();
+    try {
+      let captured: AbortController | undefined;
+      let started!: () => void;
+      const startedPromise = new Promise<void>((resolve) => (started = resolve));
+      const queryFn: OneShotQueryFn = (params) => {
+        const abortController = params.options.abortController!;
+        captured = abortController;
+        return (async function* () {
+          started();
+          await new Promise<void>((_, reject) => {
+            abortController.signal.addEventListener("abort", () => reject(new Error("시간 초과")), { once: true });
+          });
+          yield success(DRAFT);
+        })();
+      };
+      const pending = createConditionSheet("rapi", io([]).io, deps(queryFn));
+      await startedPromise;
+      await vi.advanceTimersByTimeAsync(SHEET_TIMEOUT_MS - 1);
+      expect(captured?.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(captured?.signal.aborted).toBe(true);
+      expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 시간 초과");
+      expect(await exists(conditionSheetPath("rapi", dir))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("생성 중 중단하면 취소 문구로 끝내고 파일을 만들지 않는다", async () => {

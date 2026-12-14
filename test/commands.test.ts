@@ -476,6 +476,16 @@ describe("/condition-create", () => {
     expect(createConditionSheet).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["askQuestions가 없는 화면", { askQuestions: undefined }],
+    ["createConditionSheet가 없는 실행", { createConditionSheet: undefined }],
+  ])("%s이면 쓸 수 없다고 안내한다", async (_label, missing) => {
+    const { context, printed, createConditionSheet } = conditionContext({ currentPersonaName: "yuri", ...missing });
+    await runCommand(command("condition-create"), context);
+    expect(printed).toEqual(["이 화면에서는 컨디션 시트 만들기를 쓸 수 없습니다"]);
+    expect(createConditionSheet).not.toHaveBeenCalled();
+  });
+
   it("턴이 실행 중이면 시작하지 않는다", async () => {
     const { context, printed, createConditionSheet } = conditionContext({ currentPersonaName: "yuri" }, true);
     await runCommand(command("condition-create"), context);
