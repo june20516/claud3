@@ -119,11 +119,16 @@ describe("openPersona", () => {
     it("깨진 시트는 경고 한 번 후 컨디션 없이 연다", async () => {
       await saveFixture();
       await writeFile(conditionSheetPath("rapi", dir), "{", "utf8");
+      // 상태 파일도 깨뜨려 두면, 시트 실패 때 상태를 읽으려 들 경우 .broken이 생겨 잡아낸다.
+      await writeFile(conditionStatePath("rapi", dir), "{", "utf8");
+      const before = await readFile(conditionStatePath("rapi", dir), "utf8");
       const warnings: string[] = [];
       const result = await openPersona("rapi", { ...deps(dir), onWarning: (text) => warnings.push(text) });
       expect(result.ok).toBe(true);
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^컨디션 시트를 읽지 못해/);
+      expect(await readFile(conditionStatePath("rapi", dir), "utf8")).toBe(before);
+      await expect(readFile(`${conditionStatePath("rapi", dir)}.broken`, "utf8")).rejects.toThrow();
     });
 
     it("깨진 상태 파일은 .broken으로 옮기고 경고 후 연다", async () => {
@@ -135,6 +140,7 @@ describe("openPersona", () => {
       expect(result.ok).toBe(true);
       expect(warnings).toHaveLength(1);
       expect(await readFile(`${conditionStatePath("rapi", dir)}.broken`, "utf8")).toBe("{");
+      expect(result.ok && result.runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
     });
 
     it("시트를 읽지 못하면 경고하고 컨디션 없이 연다", async () => {
