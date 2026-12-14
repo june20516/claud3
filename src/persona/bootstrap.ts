@@ -45,18 +45,18 @@ async function missingMessage(name: string, dir: string): Promise<string> {
 }
 
 /**
- * 컨디션 시트·상태를 읽는다. 읽지 못하면 경고하고 컨디션 없이(상태는 덮어쓰지 않게) 돌려준다.
+ * 컨디션 시트·상태를 읽는다. 읽지 못하면 경고하고 컨디션 없이, 저장 꺼짐 표시(`disabledReason`)와 함께 돌려준다.
  * 시트가 없거나 깨졌어도 저장 함수는 넘긴다(실행 중 `/condition-create`로 시트가 생길 수 있다).
  * 시트가 없는 동안 저장하지 않는 것은 런타임이 맡는다.
  */
 async function openCondition(name: string, dir: string, deps: OpenPersonaDeps): Promise<PersonaConditionDeps> {
   const base = { extraHolidays: deps.extraHolidays ?? [], random: deps.random ?? Math.random };
+  const saveState = (next: ConditionState): Promise<void> => saveConditionState(name, next, dir);
   try {
     const { sheet, warning: sheetWarning } = await loadConditionSheet(name, dir);
     if (sheetWarning !== undefined) {
       deps.onWarning(sheetWarning);
     }
-    const saveState = (next: ConditionState): Promise<void> => saveConditionState(name, next, dir);
     if (sheet === null) {
       // 상태 파일은 읽지 않는다. 새 시트를 만들면 create가 옛 상태를 지우므로 덮어써도 안전하다.
       return { ...base, sheet: null, initialState: initialConditionState(), saveState };
@@ -67,8 +67,17 @@ async function openCondition(name: string, dir: string, deps: OpenPersonaDeps): 
     }
     return { ...base, sheet, initialState: state, saveState };
   } catch (error) {
-    deps.onWarning(`컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: ${errorText(error)}`);
-    return { ...base, sheet: null, initialState: initialConditionState(), saveState: async () => undefined };
+    const reason = errorText(error);
+    deps.onWarning(`컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: ${reason}`);
+    return {
+      ...base,
+      sheet: null,
+      initialState: initialConditionState(),
+      // 읽지 못한 파일을 덮어쓰지 않도록 런타임은 disabledReason이 있는 동안 저장하지 않는다.
+      // 새 시트를 만들면(create가 옛 상태 파일을 지운 뒤 setConditionSheet) 저장이 켜진다.
+      saveState,
+      disabledReason: reason,
+    };
   }
 }
 

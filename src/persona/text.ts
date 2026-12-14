@@ -8,3 +8,12 @@ export function sliceChars(text: string, max: number): string {
 export function charCount(text: string): number {
   return [...text].length;
 }
+
+/** 반올림한 정수에 부호를 붙인다. 음수는 U+2212 기호, 0은 부호 없이. */
+export function signed(value: number): string {
+  const rounded = Math.round(value);
+  if (rounded === 0) {
+    return "0";
+  }
+  return rounded > 0 ? `+${rounded}` : `−${Math.abs(rounded)}`;
+}

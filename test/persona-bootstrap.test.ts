@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -113,7 +113,7 @@ describe("openPersona", () => {
       await saveConditionSheet(sheet, dir);
       await writeFile(conditionStatePath("rapi", dir), JSON.stringify(activeState), "utf8");
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
-      expect(result.ok && result.runtime.conditionReport()).toContain("감기 기운 3일 중 2일째");
+      expect(result.ok && (await result.runtime.conditionReport())).toContain("감기 기운 3일 중 2일째");
     });
 
     it("깨진 시트는 경고 한 번 후 컨디션 없이 연다", async () => {
@@ -136,7 +136,7 @@ describe("openPersona", () => {
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now, random: () => 0.99 });
       if (!result.ok) throw new Error("열려야 합니다");
       await expect(readFile(conditionStatePath("rapi", dir), "utf8")).rejects.toThrow();
-      result.runtime.setConditionSheet(sheet);
+      await result.runtime.setConditionSheet(sheet);
       const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
       if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
       await hook.call(
@@ -158,7 +158,7 @@ describe("openPersona", () => {
       expect(result.ok).toBe(true);
       expect(warnings).toHaveLength(1);
       expect(await readFile(`${conditionStatePath("rapi", dir)}.broken`, "utf8")).toBe("{");
-      expect(result.ok && result.runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+      expect(result.ok && (await result.runtime.conditionReport())).toMatch(/^오늘 컨디션\n/);
     });
 
     it("시트를 읽지 못하면 경고하고 컨디션 없이 연다", async () => {
@@ -167,9 +167,55 @@ describe("openPersona", () => {
       const warnings: string[] = [];
       const result = await openPersona("rapi", { ...deps(dir), onWarning: (text) => warnings.push(text) });
       expect(result.ok).toBe(true);
-      expect(result.ok && result.runtime.conditionReport()).toMatch(/^컨디션 시트가 없어요/);
+      expect(result.ok && (await result.runtime.conditionReport())).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작했어요: .+/);
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
+    });
+
+    it("읽기 실패로 연 뒤 setConditionSheet를 부르면 저장을 켜고 평소 보고를 낸다", async () => {
+      await saveFixture();
+      await mkdir(conditionSheetPath("rapi", dir));
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, random: () => 0.99 });
+      if (!result.ok) throw new Error("열려야 합니다");
+      const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
+      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
+      const send = (prompt: string) =>
+        hook.call(
+          undefined,
+          { hook_event_name: "UserPromptSubmit", prompt, session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
+          undefined,
+          { signal: new AbortController().signal },
+        );
+      await send("안녕");
+      await expect(readFile(conditionStatePath("rapi", dir), "utf8")).rejects.toThrow();
+      await result.runtime.setConditionSheet(sheet);
+      await send("다음");
+      const saved = JSON.parse(await readFile(conditionStatePath("rapi", dir), "utf8")) as { rolledOn: string };
+      expect(saved.rolledOn).toBe("2026-12-14");
+      expect(await result.runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+    });
+
+    it("시트는 정상이고 상태만 읽지 못하면 경고 한 번 후 컨디션 없이 열고 상태를 저장하지 않는다", async () => {
+      await saveFixture();
+      await saveConditionSheet(sheet, dir);
+      // 상태 경로가 디렉터리라 읽기에서 예외가 난다.
+      await mkdir(conditionStatePath("rapi", dir));
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, onWarning: (text) => warnings.push(text) });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(await result.runtime.conditionReport()).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작했어요: .*EISDIR/);
+      const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
+      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
+      await hook.call(
+        undefined,
+        { hook_event_name: "UserPromptSubmit", prompt: "안녕", session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
+        undefined,
+        { signal: new AbortController().signal },
+      );
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
+      expect(await readdir(conditionStatePath("rapi", dir))).toEqual([]);
+      expect((await readdir(dir)).filter((name) => name.includes("condition-state"))).toEqual(["rapi.condition-state.json"]);
     });
 
     it("기억 파일을 읽지 못해 기억 없이 여는 경로에서도 컨디션이 붙는다", async () => {
@@ -178,7 +224,7 @@ describe("openPersona", () => {
       await writeFile(conditionStatePath("rapi", dir), JSON.stringify(activeState), "utf8");
       await mkdir(memoriesPath("rapi", dir));
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
-      expect(result.ok && result.runtime.conditionReport()).toContain("감기 기운 3일 중 2일째");
+      expect(result.ok && (await result.runtime.conditionReport())).toContain("감기 기운 3일 중 2일째");
     });
   });
 

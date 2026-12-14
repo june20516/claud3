@@ -22,18 +22,18 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/sessionHistory.ts` | SDK 세션 기록 → 화면 줄(마지막 100줄) 변환과 `getSessionMessages` 읽기. 메시지 거르기 함수(`isVisible`·`userText` 등)는 기억 구간 만들기와 함께 쓴다. `isVisible`은 메타·서브에이전트·compact 요약과 함께 `origin`이 human이 아닌 하네스 입력(subagent 보고·작업 알림)도 뺀다 |
 | `src/usageStore.ts` | `~/.config/claud3/usage.json`(`CLAUD3_CONFIG_DIR`로 변경)의 누적 비용·시작 잔액 읽기/쓰기 |
 | `src/workspaceInfo.ts` | 상태 줄의 현재 디렉터리(`~` 축약)와 git 브랜치 읽기 |
-| `src/userConfig.ts` | `~/.config/claud3/config.json`의 claud3 전용 설정(기본 권한 모드, 개인 휴가 `holidays`) 읽기와 우선순위. 날짜 형식이 아닌 `holidays` 값은 그 값만 경고하고 버린다 |
+| `src/userConfig.ts` | `~/.config/claud3/config.json`의 claud3 전용 설정(기본 권한 모드, 개인 휴가 `holidays`) 읽기와 우선순위. 날짜 형식이 아닌 `holidays` 값은 그 값만 경고(객체·배열은 JSON으로 표시)하고 버리고, 중복은 한 번만, 남는 날짜가 없으면 키를 넣지 않는다 |
 | `src/commands.ts` | 슬래시 명령(`/cost`·`/model`·`/mode`·`/clear`·`/compact`·`/resume`·`/help`·`/persona-create`·`/condition`·`/condition-create`) 파싱·실행과 `HELP_TEXT`. `/compact`는 SDK에 `/compact [지시]` prompt로 보낸다. 인자 없는 `/resume`은 화면의 `pickSession`으로 고른다. `/persona-create`는 화면의 `askQuestions`·`commandSignal`과 main의 `createPersona`를 쓴다. `/condition`은 런타임의 `conditionReport()`를 출력하고, `/condition-create [이름]`은 main의 컨디션 시트 만들기를 쓴다 |
 | `src/diffView.ts` | Edit·Write 도구 입력을 diff 문자열(파스텔 배경 + 진한 글자, 줄 전체 폭)과 아래 요약(경로, 행·줄 수 삭제·추가)으로 변환 |
 | `src/markdown.ts` | 스트리밍 텍스트를 줄 단위로 마크다운 스타일링 |
 | `src/inputHistory.ts` | 입력 기록 파일 읽기/저장 (화면 공용, 한 줄에 JSON 문자열 하나라 여러 줄 입력도 저장, 예전 형식 줄도 읽음) |
 | `src/persona/tuning.ts` | 인격 수치 상수(변화량·배율·반감기·경계값)와 칭찬·욕·테스트 명령·행동 줄 패턴 |
 | `src/persona/guards.ts` | `unknown` 좁히기 도우미(`isRecord`) |
-| `src/persona/text.ts` | 코드 포인트 단위 자르기·글자 수(`sliceChars`·`charCount`) |
+| `src/persona/text.ts` | 코드 포인트 단위 자르기·글자 수(`sliceChars`·`charCount`), 부호 붙인 정수 문구(`signed`) |
 | `src/persona/profile.ts` | `PersonaProfile`·`PersonaDraft` 타입, 인격 파일 검증(`unknown`에서 좁힘), 초안 필드 걸러내기 |
 | `src/persona/mood.ts` | 기분 상태 머신 (I/O 없음): 이벤트 적용(민감도·증가분 배율·반복 체감·커플링·업무 시간 상한, 기억 회상 `recall`), 감쇠(기준점 `MoodBaseline`을 향함, 기본 0), 방향·세기, 부호 전환. 반복 체감은 `DAMPED_EVENT_KINDS`만 `repeatFactor`로 줄인다 |
 | `src/persona/turnEvents.ts` | 입력 반복(bigram 유사도), 칭찬·욕 키워드 후보(`toneCandidates`, 이벤트는 대상 판단기가 정함), 도구 성공·실패·테스트 통과, 느린 턴 → 이벤트, 하네스가 넣은 입력(subagent 보고·작업 알림) 판별 `isInjectedPrompt` (I/O 없음). 런타임은 source와 이 판별을 함께 보고 사용자 입력만 수치에 반영한다 |
-| `src/persona/signals.ts` | 시각·요일·업무 시간·쉰 시간, 메모리 여유율(darwin은 `sysctl kern.memorystatus_level`)·CPU 부하 → 이벤트 |
+| `src/persona/signals.ts` | 시각·요일·업무 시간·쉰 시간, 메모리 여유율(darwin은 `sysctl kern.memorystatus_level`)·CPU 사용률(darwin은 `os.cpus()` 200ms 간격 두 번 읽기, 주입 `readCpuUsage`, 그 밖은 loadavg) → 이벤트 |
 | `src/persona/oneShot.ts` | 도구를 제한한 one-shot `query()`와 `structured_output`(없으면 결과 글의 JSON)·비용 읽기 |
 | `src/persona/actions.ts` | 행동 줄 `(…)` 추출(코드 블록 제외), 반응 찾기(인격 반응 → 기억 → Haiku 판단, 10초 시간 제한), 대상 판단기(`resolveTone`·`createToneJudge`: 키워드 후보가 있을 때만 Haiku가 인격을 향한 말인지 `persona`·`other`·`not_said`로 판단, `persona`만 praise·insult, 실패·시간 초과면 미반영) |
 | `src/persona/prompt.ts` | 시스템 append(인격 소개·규칙, 시작 기억 `## 기억`)와 턴별 `[이름 상태]` 문구(떠오른 기억 포함, 첫 줄 방향 뒤에 컨디션 `notable` 문구) (I/O 없음) |
@@ -43,8 +43,8 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/persona/memory/recordPrompt.ts` | 기억 기록 Haiku 프롬프트(선정 기준·중요도), JSON schema, 출력 해석 (I/O 없음) |
 | `src/persona/memory/memoryStore.ts` | `<이름>.memories.json` 읽기·저장. 저장은 `<파일>.lock` 디렉터리 잠금(최대 3초 대기, 10초 넘은 잠금은 치움) 안에서 디스크와 합치고 오래된 세션을 정리해 쓴다. 깨진 파일은 `.broken`으로 |
 | `src/persona/memory/recorder.ts` | 세션 등록·커서, 기록 대기열(한 번에 하나, 같은 세션 합치기, `urgent` 요청은 맨 앞), 기록 전 디스크 커서 반영, 구간 기준 경험 id, Haiku 호출, 실패 3회 포기, 따라잡기. 경고는 한 번, 기억 내용은 화면에 내지 않는다 |
-| `src/persona/runtime.ts` | SDK hooks(`UserPromptSubmit`·`PostToolUse(Failure)`·`Stop`, 기억이 있으면 `PreCompact`·`SessionEnd`)로 기분 갱신·저장·주입, 사용자 입력에서 대상 판단과 행동 반응 판단을 동시에(`Promise.all`) 돌려 반복 → 대상 판단 → 행동 반응 순서로 적용, 직렬화, 예외 격리, 구독. 컨디션: 입력·도구 훅·`Stop` 등 기분을 갱신하는 모든 훅에서 하루 굴림(`rollDay`)·컨디션 계산(기준점·배율은 감쇠·이벤트에 반영), 종류별 반복 창(30분, 메모리에만 둠), 하루 요약(업무 시간 밖 턴·최대 stress), 바뀐 상태 저장(실패해도 턴은 계속), `setConditionSheet`·`conditionReport`(`/condition`용). 계산·저장 경고는 런타임당 한 번. 기억: 세션 등록, 10턴·압축 직전(최대 20초 대기)·`/clear`에 기록 요청(기분 대기열 밖), 회상, 기분 표시점 |
-| `src/persona/bootstrap.ts` | `--persona` 이름으로 인격·기분·기억을 읽어 기록기와 런타임 생성, 시작 따라잡기(백그라운드), 실패 문구. 기억 파일을 읽지 못하면 경고 후 기억 없이 연다. 컨디션 시트·상태도 읽어 런타임에 넘기고(`extraHolidays`·`random` 주입), 읽지 못하면 경고 후 컨디션 없이 열며 상태는 저장하지 않는다 |
+| `src/persona/runtime.ts` | SDK hooks(`UserPromptSubmit`·`PostToolUse(Failure)`·`Stop`, 기억이 있으면 `PreCompact`·`SessionEnd`)로 기분 갱신·저장·주입, 사용자 입력에서 대상 판단과 행동 반응 판단을 동시에(`Promise.all`) 돌려 반복 → 대상 판단 → 행동 반응 순서로 적용, 직렬화, 예외 격리, 구독. 컨디션: 입력·도구 훅·`Stop` 등 기분을 갱신하는 모든 훅에서 하루 굴림(`rollDay`)·컨디션 계산(기준점·배율은 감쇠·이벤트에 반영), 종류별 반복 창(30분, 메모리에만 둠), 하루 요약(업무 시간 밖 턴·최대 stress), 바뀐 상태 저장(실패해도 턴은 계속), `setConditionSheet`(직렬화 안에서 교체·초기 상태 저장)·`conditionReport`(`/condition`용, 직렬화 안에서 하루 굴림·바뀐 상태 저장, 계산 실패면 실패 문구). 계산·저장 경고는 런타임당 한 번. 기억: 세션 등록, 10턴·압축 직전(최대 20초 대기)·`/clear`에 기록 요청(기분 대기열 밖), 회상, 기분 표시점 |
+| `src/persona/bootstrap.ts` | `--persona` 이름으로 인격·기분·기억을 읽어 기록기와 런타임 생성, 시작 따라잡기(백그라운드), 실패 문구. 기억 파일을 읽지 못하면 경고 후 기억 없이 연다. 컨디션 시트·상태도 읽어 런타임에 넘기고(`extraHolidays`·`random` 주입), 읽지 못하면 경고 후 컨디션 없이 열고, 이유를 `disabledReason`으로 넘긴다(런타임은 그동안 상태를 저장하지 않고 `/condition`이 이유를 알린다. `setConditionSheet`로 새 시트가 들어오면 저장을 켠다) |
 | `src/persona/validateFile.ts` | `--validate-persona`: 인격 파일 검사(`validateProfile` + 파일 이름과 `name` 일치), 종료 코드 0·1·2와 stderr 줄 (API 키·SDK·네트워크 없음) |
 | `src/persona/create.ts` | `/persona-create` 흐름: 참고 자료 → 조사(WebSearch·WebFetch만, 설정 격리) → 설문 → 생성 → 확인·저장 |
 | `src/persona/condition/dates.ts` | 로컬 날짜 키(`YYYY-MM-DD`) 검사·생성, 날짜 더하기·차이(UTC 기준이라 서머타임 무관) |
@@ -52,9 +52,9 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/persona/condition/holidays.ts` | 내장 공휴일 표(2026~2030)와 연휴 묶음 전개, 어제·오늘·내일의 eve·day·after 판정, 개인 휴가 반영 |
 | `src/persona/condition/state.ts` | 컨디션 상태(`rolledOn`·진행 중인 드문 사건·하루 요약) 타입·검증, 하루 굴림 `rollDay`(무리 점수로 사건 확률 상승, 쿨다운), 하루 요약 기록 (I/O 없음, 난수 주입) |
 | `src/persona/condition/compute.ts` | 시트·상태·시각·휴가 → 오늘의 기준점·배율·`notable`·출처 계산. 시트가 없으면 요일 stress 배율만 (I/O 없음) |
-| `src/persona/condition/report.ts` | `/condition` 출력 문구(사건 진행·기준점·배율·반영 출처·무리한 날 수), 시트·인격 없음 문구 |
+| `src/persona/condition/report.ts` | `/condition` 출력 문구(사건 진행·기준점·배율·반영 출처·무리한 날 수), 시트·인격 없음 문구, 계산 실패 문구(`conditionFailedMessage`), 시작 때 파일을 읽지 못해 꺼진 경우 문구(`conditionDisabledMessage`) |
 | `src/persona/condition/store.ts` | `<이름>.condition-sheet.json`·`.condition-state.json` 읽기·저장. 시트가 깨졌으면 파일은 두고 경고, 상태가 깨졌으면 `.broken`으로 |
-| `src/persona/condition/create.ts` | `/condition-create` 흐름: 인격 읽기 → Haiku 시트 초안(검증 실패 시 1회 재시도) → 요약 → 저장·다시 만들기·취소 → 덮어쓰기 확인 → 저장(상태 파일 삭제, 켜진 인격이면 `onSaved`로 반영) |
+| `src/persona/condition/create.ts` | `/condition-create` 흐름: 인격 읽기 → Haiku 시트 초안(검증 실패 시 1회 재시도) → 요약 → 저장·다시 만들기·취소 → 덮어쓰기 확인 → 저장(상태 파일 삭제 뒤, 켜진 인격이면 `onSaved`로 반영하고 기다림) |
 | `src/ui/runOptions.ts` | `UiRunOptions`(`startupCommand` 포함), `ChatUi` 타입(`prompter`·`asker`). 명령 출력(`print`)과 세션 고르기(`pickSession`)는 화면이 제공한다 |
 | `src/ui/plain.ts` | readline 화면(`--plain`, TTY가 아닐 때), 상태 줄(권한 모드 포함), 여러 줄 입력, 입력 기록, 권한 질문, 계획 승인 질문, Shift+Tab 모드 순환. 로직 없이 이벤트를 그리기만 한다. Ink와 같이 쓰는 문구(`formatTokenCount`, 압축 결과 줄)도 둔다 |
 | `src/ui/ink/index.tsx` | `createInkUi` — Ink 화면 생성·실행 (기본 화면) |

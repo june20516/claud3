@@ -20,8 +20,8 @@ export interface ConditionCreateDeps {
   clock: () => Date;
   /** 인격 디렉터리. 기본값은 personasDir(). */
   dir?: string;
-  /** 시트를 저장한 직후 부른다(지금 켜진 인격이면 런타임에 반영). */
-  onSaved?: (sheet: ConditionSheet) => void;
+  /** 시트를 저장하고 상태 파일을 지운 뒤 부르고 끝날 때까지 기다린다(지금 켜진 인격이면 런타임에 반영). */
+  onSaved?: (sheet: ConditionSheet) => Promise<void>;
 }
 
 const SHEET_MODEL = "claude-haiku-5-5";
@@ -30,6 +30,7 @@ const SHEET_MAX_TURNS = 3;
 /** 첫 생성과 검증 실패 뒤 다시 요청 한 번. */
 const GENERATION_ATTEMPTS = 2;
 const CANCELLED = "컨디션 시트 만들기를 취소했어요";
+const TIMEOUT_REASON = `시간 초과(${SHEET_TIMEOUT_MS / 1000}초)`;
 const SAVE = "저장";
 const REGENERATE = "다시 만들기";
 const CANCEL = "취소";
@@ -94,7 +95,12 @@ async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: 
   let reason = "";
   for (let attempt = 0; attempt < GENERATION_ATTEMPTS; attempt += 1) {
     const abortController = linkedAbortController(signal);
-    const timer = setTimeout(() => abortController.abort(), SHEET_TIMEOUT_MS);
+    // 사용자 취소·일반 실패와 구분해 시간 초과 문구를 내려고 남긴다.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abortController.abort();
+    }, SHEET_TIMEOUT_MS);
     const options: Options = {
       model: SHEET_MODEL,
       tools: [],
@@ -122,7 +128,7 @@ async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: 
       if (error instanceof OneShotQueryError) {
         deps.onCost(error.costUsd);
       }
-      return { ok: false, reason: errorReason(error) };
+      return { ok: false, reason: timedOut ? TIMEOUT_REASON : errorReason(error) };
     } finally {
       clearTimeout(timer);
     }
@@ -146,7 +152,7 @@ export async function createConditionSheet(name: string, io: PersonaCreateIo, de
     return;
   }
   if (!loaded.ok) {
-    io.print(`인격 "${name}"을 읽지 못했어요.`);
+    io.print(`인격 "${name}"을 읽지 못했어요: ${loaded.issues[0]?.message ?? "형식이 올바르지 않습니다"}`);
     return;
   }
   const cancel = (): void => io.print(CANCELLED);
@@ -169,8 +175,8 @@ export async function createConditionSheet(name: string, io: PersonaCreateIo, de
       return;
     }
     if (choice !== SAVE) {
-      // 고른 label이 아닌 답은 다시 만들기 요청 문구다.
-      request = choice === REGENERATE ? undefined : choice;
+      // 고른 label이 아닌 답은 다시 만들기 요청 문구다. 공백뿐이면 요청 없이 다시 만든다.
+      request = choice === REGENERATE || choice.trim() === "" ? undefined : choice.trim();
       continue;
     }
     const file = conditionSheetPath(name, dir);
@@ -188,7 +194,12 @@ export async function createConditionSheet(name: string, io: PersonaCreateIo, de
     } catch (error) {
       io.print(`컨디션 상태 파일을 지우지 못했어요: ${errorReason(error)}`);
     }
-    deps.onSaved?.(sheet);
+    // 런타임은 진행 중인 hook 뒤에 시트를 바꾸고 초기 상태를 저장하므로, 지운 뒤 옛 상태가 다시 쓰여도 덮인다.
+    try {
+      await deps.onSaved?.(sheet);
+    } catch (error) {
+      io.print(`런타임 반영 실패: ${errorReason(error)}`);
+    }
     io.print(`컨디션 시트를 저장했어요: ${savedPath}`);
     return;
   }

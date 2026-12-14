@@ -192,13 +192,18 @@ export function repeatFactor(repeatCount: number): number {
   return 1 / (1 + REPEAT_DAMPING * repeatCount);
 }
 
+/** 축 하나를 반감기 halfLifeMs로 기준점을 향해 감쇠한다. */
+function decayAxis(value: number, target: number, elapsedMs: number, halfLifeMs: number): number {
+  return target + (value - target) * 0.5 ** (elapsedMs / halfLifeMs);
+}
+
 /** 마지막 갱신 이후 흐른 시간만큼 기준점으로 지수 감쇠한다. 시계가 거꾸로 가면 감쇠하지 않는다. */
 export function decay(state: MoodState, now: Date, baseline: MoodBaseline = ZERO_BASELINE): MoodState {
   const elapsedMs = Math.max(0, now.getTime() - Date.parse(state.updatedAt));
   return {
     ...state,
-    stress: baseline.stress + (state.stress - baseline.stress) * 0.5 ** (elapsedMs / HALF_LIFE_MS.stress),
-    dopamine: baseline.dopamine + (state.dopamine - baseline.dopamine) * 0.5 ** (elapsedMs / HALF_LIFE_MS.dopamine),
+    stress: decayAxis(state.stress, baseline.stress, elapsedMs, HALF_LIFE_MS.stress),
+    dopamine: decayAxis(state.dopamine, baseline.dopamine, elapsedMs, HALF_LIFE_MS.dopamine),
     updatedAt: now.toISOString(),
   };
 }

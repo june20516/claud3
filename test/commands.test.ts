@@ -1,7 +1,6 @@
 import type { ModelInfo, PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { HELP_TEXT, parseInput, runCommand } from "../src/commands.js";
-import { NO_PERSONA_MESSAGE } from "../src/persona/condition/report.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { CommandContext, ParsedInput } from "../src/commands.js";
 import type { SessionListItem } from "../src/sessionList.js";
@@ -429,16 +428,16 @@ describe("/condition", () => {
     expect(HELP_TEXT).toContain("  /condition-create [이름]  인격 컨디션 시트 만들기");
   });
 
-  it("showCondition이 있으면 그 문자열을 출력한다", async () => {
+  it("showCondition이 있으면 기다렸다가 그 문자열을 출력한다", async () => {
     const { context, printed } = createContext();
-    await runCommand(command("condition"), { ...context, showCondition: () => "오늘 컨디션\n  보통" });
+    await runCommand(command("condition"), { ...context, showCondition: async () => "오늘 컨디션\n  보통" });
     expect(printed).toEqual(["오늘 컨디션\n  보통"]);
   });
 
   it("showCondition이 없으면 인격 없음 안내를 출력한다", async () => {
     const { context, printed } = createContext();
     await runCommand(command("condition"), context);
-    expect(printed).toEqual([NO_PERSONA_MESSAGE]);
+    expect(printed).toEqual(["인격을 켜고(--persona) 실행했을 때만 쓸 수 있어요."]);
   });
 });
 
@@ -474,6 +473,16 @@ describe("/condition-create", () => {
     const { context, printed, createConditionSheet } = conditionContext();
     await runCommand(command("condition-create"), context);
     expect(printed).toEqual(["사용법: /condition-create [이름] (인격을 켜고 실행했다면 생략 가능)"]);
+    expect(createConditionSheet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["askQuestions가 없는 화면", { askQuestions: undefined }],
+    ["createConditionSheet가 없는 실행", { createConditionSheet: undefined }],
+  ])("%s이면 쓸 수 없다고 안내한다", async (_label, missing) => {
+    const { context, printed, createConditionSheet } = conditionContext({ currentPersonaName: "yuri", ...missing });
+    await runCommand(command("condition-create"), context);
+    expect(printed).toEqual(["이 화면에서는 컨디션 시트 만들기를 쓸 수 없습니다"]);
     expect(createConditionSheet).not.toHaveBeenCalled();
   });
 

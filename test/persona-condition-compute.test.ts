@@ -38,6 +38,17 @@ describe("computeCondition 시트 없음", () => {
     expect(compute(null, new Date(2026, 11, 16, 8, 0)).stressGain).toBe(1);
   });
 
+  it("시트가 없으면 연휴여도 notable은 비고 요일 배율만 쓴다", () => {
+    // 2026-09-25(금)은 추석 연휴
+    expect(compute(null, new Date(2026, 8, 25, 12, 0))).toEqual({
+      baseline: { stress: 0, dopamine: 0 },
+      stressGain: 0.8,
+      dopamineGain: 1,
+      notable: [],
+      sources: [],
+    });
+  });
+
   it("noCondition은 시트 없음과 같다", () => {
     expect(noCondition(MONDAY_8)).toEqual(compute(null, MONDAY_8));
   });
@@ -144,8 +155,65 @@ describe("computeCondition 시트 있음", () => {
       seasons: [{ months: [12, 1, 2], effect: { stressGain: 1.1 } }],
       cycles: [{ periodDays: 28, amplitude: { stress: 5, dopamine: 0 } }],
     });
-    expect(compute(sheet, MONDAY_8).sources).toEqual(["06:00~10:00 시간대", "월요일", "12·1·2월", "주기 상승 구간"]);
+    expect(compute(sheet, MONDAY_8).sources).toEqual(["06:00~10:00 시간대", "월요일", "12·1·2월", "주기 28일 상승 구간"]);
     // 12-12 기준 d=14, cos(π) < 0
-    expect(compute(sheet, new Date(2026, 11, 26, 8, 0)).sources.at(-1)).toBe("주기 하강 구간");
+    expect(compute(sheet, new Date(2026, 11, 26, 8, 0)).sources.at(-1)).toBe("주기 28일 하강 구간");
+  });
+
+  it("주기가 둘이면 기준점을 합치고 출처는 주기마다 따로 적는다", () => {
+    const sheet = sheetOf({
+      createdAt: new Date(2026, 11, 8, 9, 0).toISOString(),
+      cycles: [
+        { periodDays: 28, amplitude: { stress: 10, dopamine: 0 } },
+        { periodDays: 7, amplitude: { stress: 4, dopamine: 6 } },
+      ],
+    });
+    // 12-08 기준 d=7: 28일 주기는 sin(π/2)=1, 7일 주기는 sin(2π)≈0이고 cos(2π)=1
+    const result = compute(sheet, new Date(2026, 11, 15, 8, 0));
+    expect(result.baseline.stress).toBeCloseTo(10);
+    expect(result.baseline.dopamine).toBeCloseTo(0);
+    expect(result.sources).toEqual(["주기 28일 상승 구간", "주기 7일 상승 구간"]);
+    // d=14: 28일 주기 하강(cos π < 0), 7일 주기 상승(cos 4π = 1)
+    expect(compute(sheet, new Date(2026, 11, 22, 8, 0)).sources).toEqual(["주기 28일 하강 구간", "주기 7일 상승 구간"]);
+  });
+
+  it("유한하지 않은 효과 하나만 건너뛰고 나머지는 그대로 쓴다", () => {
+    // 검증을 통과한 시트에서는 생기지 않는 값을 일부러 넣어 방어를 확인한다.
+    const broken = sheetOf({
+      weekdays: { "1": { baseline: { stress: Number.NaN, dopamine: 7 }, stressGain: Number.NaN, dopamineGain: 1.5 } },
+      seasons: [{ months: [12], effect: { baseline: { stress: 6, dopamine: 0 }, stressGain: 1.25 } }],
+    });
+    const result = compute(broken, MONDAY_8);
+    expect(result.baseline).toEqual({ stress: 6, dopamine: 7 });
+    expect(result.stressGain).toBe(1.25);
+    expect(result.dopamineGain).toBe(1.5);
+  });
+
+  it("주기 하나가 NaN이어도 요일 기준점과 다른 주기는 유지한다", () => {
+    const sheet = sheetOf({
+      createdAt: new Date(2026, 11, 8, 9, 0).toISOString(),
+      weekdays: { "1": { baseline: { stress: 3, dopamine: 2 } } },
+      cycles: [
+        { periodDays: 0, amplitude: { stress: 5, dopamine: 5 } },
+        { periodDays: 28, amplitude: { stress: 10, dopamine: 0 } },
+      ],
+    });
+    // 12-08 기준 d=6 → 28일 주기 sin(2π·6/28)
+    const result = compute(sheet, MONDAY_8);
+    expect(result.baseline.stress).toBeCloseTo(3 + 10 * Math.sin((2 * Math.PI * 6) / 28));
+    expect(result.baseline.dopamine).toBeCloseTo(2);
+  });
+
+  it("값이 깨져 기준점에 반영하지 못한 주기는 출처에도 넣지 않는다", () => {
+    const sheet = sheetOf({
+      createdAt: new Date(2026, 11, 8, 9, 0).toISOString(),
+      cycles: [
+        { periodDays: 0, amplitude: { stress: 5, dopamine: 5 } },
+        { periodDays: 28, amplitude: { stress: Number.NaN, dopamine: Number.NaN } },
+        { periodDays: 14, amplitude: { stress: Number.NaN, dopamine: 4 } },
+      ],
+    });
+    // 한 축이라도 반영된 주기는 출처에 남는다(d=6, 14일 주기는 cos(2π·6/14) < 0).
+    expect(compute(sheet, MONDAY_8).sources).toEqual(["주기 14일 하강 구간"]);
   });
 });

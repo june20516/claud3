@@ -2,7 +2,7 @@ import type { HookCallback, HookCallbackMatcher, HookEvent, HookInput, HookJSONO
 import { computeCondition, noCondition } from "./condition/compute.js";
 import type { Condition } from "./condition/compute.js";
 import { localDateKey } from "./condition/dates.js";
-import { formatConditionReport } from "./condition/report.js";
+import { conditionDisabledMessage, conditionFailedMessage, formatConditionReport } from "./condition/report.js";
 import type { ConditionSheet } from "./condition/sheet.js";
 import { initialConditionState, recordStress, recordUserTurn, rollDay } from "./condition/state.js";
 import type { ConditionState } from "./condition/state.js";
@@ -57,6 +57,11 @@ export interface PersonaConditionDeps {
   /** config.json의 개인 휴가 날짜. */
   extraHolidays: readonly string[];
   random: () => number;
+  /**
+   * 시작할 때 컨디션 파일을 읽지 못해 컨디션 없이 열었으면 그 이유. 이 값이 있는 동안 상태를 저장하지 않고,
+   * `/condition`은 시트 없음 대신 이 이유를 알린다. setConditionSheet가 지우고 저장을 켠다.
+   */
+  disabledReason?: string;
 }
 
 /** 컨디션 없이 여는 기본값. 시트가 없으면 상태를 저장하지 않는다. */
@@ -91,10 +96,13 @@ export interface PersonaRuntime {
   subscribe(listener: (snapshot: PersonaSnapshot) => void): () => void;
   /** 기록기가 구간 시간대의 기분을 요약할 때 쓴다. */
   moodContext(): { reasons: readonly MoodReason[]; markers: readonly MoodMarker[] };
-  /** 시트를 바꾸고 컨디션 상태를 비운다. 상태 파일은 시트를 만든 쪽이 지운다. */
-  setConditionSheet(sheet: ConditionSheet): void;
-  /** `/condition` 출력. 지금 시각 기준. */
-  conditionReport(): string;
+  /**
+   * 진행 중인 hook 뒤에(직렬화) 시트를 바꾸고 컨디션 상태를 비워 저장한다.
+   * 시트를 만든 쪽이 상태 파일을 먼저 지워도, 앞선 hook이 옛 상태를 다시 쓴 것을 초기 상태로 덮는다.
+   */
+  setConditionSheet(sheet: ConditionSheet): Promise<void>;
+  /** `/condition` 출력. 지금 시각 기준으로 하루를 굴리고(직렬화), 바뀐 상태는 저장한다. */
+  conditionReport(): Promise<string>;
 }
 
 function errorText(error: unknown): string {
@@ -130,6 +138,8 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   let savedConditionState = conditionState;
   let conditionWarned = false;
   let conditionSaveWarned = false;
+  /** 시작 때 컨디션 파일을 읽지 못한 이유. 있는 동안은 읽지 못한 파일을 덮어쓰지 않도록 저장하지 않는다. */
+  let disabledReason = conditionDeps.disabledReason;
   /** 반복 체감용 종류별 최근 적용 시각(ms). 메모리에만 두고 재시작하면 비운다. */
   const appliedTimes = new Map<MoodEventKind, number[]>();
 
@@ -166,27 +176,22 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     }
   }
 
-  /** 지금 상태로 컨디션을 계산한다. 예외는 경고(런타임당 한 번)하고 시트 없는 값을 쓴다. */
-  function currentCondition(now: Date): Condition {
+  /** 시트가 있으면 하루 굴림 후 컨디션을 계산한다. 굴림·계산 예외는 그대로 던진다. */
+  function rollAndCompute(now: Date): Condition {
+    if (sheet !== null) {
+      conditionState = rollDay(sheet, conditionState, localDateKey(now), conditionDeps.random);
+    }
+    return computeCondition({ sheet, state: conditionState, now, extraHolidays: conditionDeps.extraHolidays });
+  }
+
+  /** hook용. 굴림·계산 예외는 경고(런타임당 한 번)하고 시트 없는 값을 쓴다. */
+  function refreshCondition(now: Date): Condition {
     try {
-      return computeCondition({ sheet, state: conditionState, now, extraHolidays: conditionDeps.extraHolidays });
+      return rollAndCompute(now);
     } catch (error) {
       warnCondition(error);
       return noCondition(now);
     }
-  }
-
-  /** 시트가 있으면 하루 굴림 후 컨디션을 계산한다. 굴림 예외도 시트 없는 값으로 넘어간다. */
-  function refreshCondition(now: Date): Condition {
-    if (sheet !== null) {
-      try {
-        conditionState = rollDay(sheet, conditionState, localDateKey(now), conditionDeps.random);
-      } catch (error) {
-        warnCondition(error);
-        return noCondition(now);
-      }
-    }
-    return currentCondition(now);
   }
 
   /** 기분이 바뀐 뒤 오늘 최대 stress를 남긴다. */
@@ -194,27 +199,27 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     conditionState = recordStress(conditionState, localDateKey(now), state.stress);
   }
 
-  /** 같은 종류 이벤트가 최근 REPEAT_WINDOW_MS 안에 적용된 횟수. 체감 대상이 아니면 0. */
-  function repeatCountOf(kind: MoodEventKind, now: Date): number {
+  /**
+   * 같은 종류 이벤트가 최근 REPEAT_WINDOW_MS 안에 적용된 횟수를 돌려주고, 이번 적용 시각을 남긴다.
+   * 체감 대상이 아니면 남기지 않고 0.
+   */
+  function takeRepeatCount(kind: MoodEventKind, now: Date): number {
     if (!DAMPED_EVENT_KINDS.has(kind)) {
       return 0;
     }
     const recent = (appliedTimes.get(kind) ?? []).filter((at) => now.getTime() - at < REPEAT_WINDOW_MS);
-    appliedTimes.set(kind, recent);
+    appliedTimes.set(kind, [...recent, now.getTime()]);
     return recent.length;
   }
 
   function apply(events: MoodEvent[], now: Date, condition: Condition): void {
     for (const event of events) {
-      const repeatCount = repeatCountOf(event.kind, now);
+      const repeatCount = takeRepeatCount(event.kind, now);
       const next = applyEvent(state, event, profile, now, {
         stressGain: condition.stressGain,
         dopamineGain: condition.dopamineGain,
         repeatCount,
       });
-      if (DAMPED_EVENT_KINDS.has(event.kind)) {
-        appliedTimes.set(event.kind, [...(appliedTimes.get(event.kind) ?? []), now.getTime()]);
-      }
       mark(state, next, now);
       // 도구 성공은 너무 잦아 실제 원인을 밀어내므로 상태 블록의 원인에는 넣지 않는다.
       if (next.recentReasons !== state.recentReasons && event.kind !== "toolSuccess") {
@@ -234,21 +239,27 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     noteStress(now);
   }
 
-  async function commit(): Promise<void> {
-    await deps.saveMood(state);
-    if (sheet !== null && conditionState !== savedConditionState) {
-      const saving = conditionState;
-      // 컨디션 저장 실패는 기분 턴을 막지 않는다. 저장본을 갱신하지 않아 다음 commit에서 다시 저장한다.
-      try {
-        await conditionDeps.saveState(saving);
-        savedConditionState = saving;
-      } catch (error) {
-        if (!conditionSaveWarned) {
-          conditionSaveWarned = true;
-          deps.onWarning(`인격 컨디션 상태 저장 오류: ${errorText(error)}`);
-        }
+  /** 시트가 있고 컨디션 상태가 바뀌었으면 저장한다. */
+  async function saveCondition(): Promise<void> {
+    if (sheet === null || disabledReason !== undefined || conditionState === savedConditionState) {
+      return;
+    }
+    const saving = conditionState;
+    // 컨디션 저장 실패는 기분 턴을 막지 않는다. 저장본을 갱신하지 않아 다음 commit에서 다시 저장한다.
+    try {
+      await conditionDeps.saveState(saving);
+      savedConditionState = saving;
+    } catch (error) {
+      if (!conditionSaveWarned) {
+        conditionSaveWarned = true;
+        deps.onWarning(`인격 컨디션 상태 저장 오류: ${errorText(error)}`);
       }
     }
+  }
+
+  async function commit(): Promise<void> {
+    await deps.saveMood(state);
+    await saveCondition();
     const current = snapshot();
     for (const listener of listeners) {
       listener(current);
@@ -438,14 +449,30 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       return () => listeners.delete(listener);
     },
     moodContext: () => ({ reasons: state.recentReasons, markers }),
-    setConditionSheet(next) {
-      sheet = next;
-      conditionState = initialConditionState();
-    },
-    conditionReport() {
-      const now = deps.clock();
-      const condition = currentCondition(now);
-      return formatConditionReport({ sheet, state: conditionState, condition, today: localDateKey(now) });
-    },
+    setConditionSheet: (next) =>
+      serialize(async () => {
+        sheet = next;
+        conditionState = initialConditionState();
+        // 새 시트는 옛 상태 파일을 지운 뒤 들어오므로, 읽지 못했던 파일을 덮어쓸 걱정 없이 저장을 켠다.
+        disabledReason = undefined;
+        await saveCondition();
+      }),
+    conditionReport: () =>
+      serialize(async () => {
+        if (disabledReason !== undefined) {
+          return conditionDisabledMessage(disabledReason);
+        }
+        const now = deps.clock();
+        let report: string;
+        try {
+          const condition = rollAndCompute(now);
+          report = formatConditionReport({ sheet, state: conditionState, condition, today: localDateKey(now) });
+        } catch (error) {
+          warnCondition(error);
+          report = conditionFailedMessage(errorText(error));
+        }
+        await saveCondition();
+        return report;
+      }),
   };
 }

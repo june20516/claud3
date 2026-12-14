@@ -74,7 +74,12 @@ function readPermissionMode(value: unknown, filePath: string, warnings: string[]
   return mode;
 }
 
-/** 날짜 형식이 아닌 값은 그 값만 경고하고 버린다. */
+/** 경고에 보일 값. 객체·배열은 `[object Object]` 대신 JSON으로 보인다. */
+function displayValue(value: unknown): string {
+  return typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
+}
+
+/** 날짜 형식이 아닌 값은 그 값만 경고하고 버린다. 중복은 한 번만, 남는 날짜가 없으면 undefined. */
 function readHolidays(value: unknown, filePath: string, warnings: string[]): string[] | undefined {
   if (value === undefined) {
     return undefined;
@@ -83,15 +88,15 @@ function readHolidays(value: unknown, filePath: string, warnings: string[]): str
     warnings.push(`${filePath}: holidays는 날짜 문자열 배열이어야 합니다`);
     return undefined;
   }
-  const dates: string[] = [];
+  const dates = new Set<string>();
   for (const item of value) {
     if (typeof item === "string" && isDateKey(item)) {
-      dates.push(item);
+      dates.add(item);
     } else {
-      warnings.push(`${filePath}: holidays의 날짜 형식이 아닙니다: ${String(item)}`);
+      warnings.push(`${filePath}: holidays의 날짜 형식이 아닙니다: ${displayValue(item)}`);
     }
   }
-  return dates;
+  return dates.size > 0 ? [...dates] : undefined;
 }
 
 /** 실행 옵션, 설정 파일 순으로 정한다. 둘 다 없으면 SDK가 Claude Code 설정의 defaultMode를 따른다. */

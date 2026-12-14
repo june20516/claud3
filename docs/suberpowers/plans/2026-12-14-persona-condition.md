@@ -1,6 +1,6 @@
 # 인격 컨디션 Implementation Plan
 
-> **agentic worker에게:** REQUIRED SUB-SKILL: 이 plan을 task 단위로 구현하려면 suberpower:subagent-driven-development(권장) 또는 suberpower:executing-plans를 사용하세요. Step은 추적을 위해 checkbox(`- [x]`) 문법을 사용합니다.
+> **agentic worker에게:** REQUIRED SUB-SKILL: 이 plan을 task 단위로 구현하려면 suberpower:subagent-driven-development(권장) 또는 suberpower:executing-plans를 사용하세요. Step은 추적을 위해 checkbox(`- [ ]`) 문법을 사용합니다.
 
 **Goal:** 인격별 컨디션 시트(하루 리듬·요일·계절·연휴·주기·드문 사건)로 기분의 감쇠 기준점과 증가분 배율을 기울이고, 같은 이벤트 반복에 체감 감소를 걸어 포화를 막으며, `/condition`·`/condition-create` 명령을 더한다.
 
@@ -331,8 +331,8 @@
 - Produces:
   - `interface PersonaConditionDeps { sheet: ConditionSheet | null; initialState: ConditionState; saveState: (state: ConditionState) => Promise<void>; extraHolidays: readonly string[]; random: () => number }`
   - `PersonaRuntimeDeps.condition?: PersonaConditionDeps` — 없으면 `{ sheet: null, initialState: initialConditionState(), saveState: 저장 안 함, extraHolidays: [], random: Math.random }`과 같다
-  - `PersonaRuntime.setConditionSheet(sheet: ConditionSheet): void` — 시트를 바꾸고 상태를 `initialConditionState()`로 되돌린다(파일은 만든 쪽이 지운다)
-  - `PersonaRuntime.conditionReport(): string` — 지금 시각 기준 `formatConditionReport`
+  - `PersonaRuntime.setConditionSheet(sheet: ConditionSheet): void` — 시트를 바꾸고 상태를 `initialConditionState()`로 되돌린다(파일은 만든 쪽이 지운다) (2026-12-14 이후: Promise를 돌려줌, 직렬화 안에서 처리)
+  - `PersonaRuntime.conditionReport(): string` — 지금 시각 기준 `formatConditionReport` (2026-12-14 이후: `Promise<string>`을 돌려줌, 직렬화 안에서 굴림·저장 후 보고)
 
 - [x] **Step 1: 실패하는 테스트 작성** (가짜 시계, 고정 난수, 기존 테스트 도우미)
   - 시트 없음 + `condition` 없음: 월요일 `insult` stress 증가에 1.2가 붙는다(지금과 같음).
@@ -398,7 +398,7 @@
 **Interfaces:**
 - Consumes: `runStructuredQuery`·`OneShotQueryError`, `loadProfile`, `validateConditionSheetDraft`·`CONDITION_SHEET_DRAFT_SCHEMA`(Task 1), `saveConditionSheet`·`conditionSheetPath`·`deleteConditionState`(Task 6), `PersonaCreateIo`, `NO_PERSONA_MESSAGE`(Task 7)
 - Produces:
-  - `interface ConditionCreateDeps { queryFn: OneShotQueryFn; env: Record<string, string | undefined>; onCost: (usd: number) => void; clock: () => Date; dir?: string; onSaved?: (sheet: ConditionSheet) => void }`
+  - `interface ConditionCreateDeps { queryFn: OneShotQueryFn; env: Record<string, string | undefined>; onCost: (usd: number) => void; clock: () => Date; dir?: string; onSaved?: (sheet: ConditionSheet) => void }` (2026-12-14 이후: `onSaved`는 Promise를 돌려주고 create가 기다림, 실패하면 `런타임 반영 실패: <이유>` 출력)
   - `buildSheetPrompt(profile: PersonaProfile, request?: string): string`
   - `summarizeSheet(sheet: ConditionSheetDraft): string`
   - `createConditionSheet(name: string, io: PersonaCreateIo, deps: ConditionCreateDeps): Promise<void>`
@@ -423,7 +423,7 @@
   - 질문은 `create.ts`(인격 만들기)의 `askOne` 모양을 따른다. 저장 질문: header `"컨디션 시트"`, question `"이 시트를 저장할까요?"`, 선택지 `저장`·`다시 만들기`·`취소`. 고른 label이 아닌 답은 다시 만들기 요청이다.
   - Haiku 호출 옵션은 Global Constraints. 비용은 성공·실패 모두 `onCost`.
   - `HELP_TEXT` 줄: `"  /condition       오늘 인격 컨디션 (인격을 켰을 때)"`, `"  /condition-create [이름]  인격 컨디션 시트 만들기"`.
-  - `main.ts`: `showCondition: () => persona.conditionReport()`, `currentPersonaName: persona.snapshot().profile.name`(인격이 있을 때만), `createConditionSheet`는 `onSaved`에서 이름이 지금 인격이면 `persona.setConditionSheet(sheet)`.
+  - `main.ts`: `showCondition: () => persona.conditionReport()`, `currentPersonaName: persona.snapshot().profile.name`(인격이 있을 때만), `createConditionSheet`는 `onSaved`에서 이름이 지금 인격이면 `persona.setConditionSheet(sheet)`. (2026-12-14 이후: `await`로 기다림, `showCondition`도 Promise)
 
 - [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 

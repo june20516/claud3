@@ -5,7 +5,7 @@ import {
   OVERWORK_WINDOW_DAYS,
   RARE_EVENT_COOLDOWN_DAYS,
 } from "../tuning.js";
-import { addDays, daysBetween } from "./dates.js";
+import { addDays, daysBetween, isDateKey } from "./dates.js";
 import type { ConditionSheet } from "./sheet.js";
 
 /** 하루 요약. 무리한 날 판정에 쓴다. */
@@ -39,15 +39,23 @@ function isString(value: unknown): value is string {
   return typeof value === "string";
 }
 
-function isCount(value: unknown): value is number {
+function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+function isCount(value: unknown): value is number {
+  return isFiniteNumber(value) && Number.isInteger(value) && value >= 0;
+}
+
+function isDate(value: unknown): value is string {
+  return isString(value) && isDateKey(value);
 }
 
 function parseActiveEvent(value: unknown): ActiveEvent | null | undefined {
   if (value === null) return null;
   if (!isRecord(value)) return undefined;
   const { id, startOn, endOn } = value;
-  if (!isString(id) || !isString(startOn) || !isString(endOn)) return undefined;
+  if (!isString(id) || id === "" || !isDate(startOn) || !isDate(endOn) || startOn > endOn) return undefined;
   return { id, startOn, endOn };
 }
 
@@ -57,7 +65,7 @@ function parseDays(value: unknown): DaySummary[] | undefined {
   for (const item of value) {
     if (!isRecord(item)) return undefined;
     const { date, afterHoursTurns, maxStress } = item;
-    if (!isString(date) || !isCount(afterHoursTurns) || !isCount(maxStress)) return undefined;
+    if (!isDate(date) || !isCount(afterHoursTurns) || !isFiniteNumber(maxStress)) return undefined;
     days.push({ date, afterHoursTurns, maxStress });
   }
   return days;
@@ -67,8 +75,8 @@ function parseDays(value: unknown): DaySummary[] | undefined {
 export function parseConditionState(value: unknown): ConditionState | undefined {
   if (!isRecord(value) || value.version !== 1) return undefined;
   const { rolledOn, lastEventEndOn } = value;
-  if (rolledOn !== null && !isString(rolledOn)) return undefined;
-  if (lastEventEndOn !== null && !isString(lastEventEndOn)) return undefined;
+  if (rolledOn !== null && !isDate(rolledOn)) return undefined;
+  if (lastEventEndOn !== null && !isDate(lastEventEndOn)) return undefined;
   const activeEvent = parseActiveEvent(value.activeEvent);
   const days = parseDays(value.days);
   if (activeEvent === undefined || days === undefined) return undefined;
@@ -137,9 +145,12 @@ export function rollDay(
   return { ...base, activeEvent: rollEvent(sheet, base, today, random) };
 }
 
-/** 8일(창 + 1일)보다 오래된 요약을 버린다. */
+/** 오늘 기준 0~8일(창 + 1일) 밖의 요약을 버린다. 오늘보다 뒤 날짜는 시계가 거꾸로 간 흔적이라 버린다. */
 function prune(days: DaySummary[], today: string): DaySummary[] {
-  return days.filter((day) => daysBetween(day.date, today) <= OVERWORK_WINDOW_DAYS + 1);
+  return days.filter((day) => {
+    const age = daysBetween(day.date, today);
+    return age >= 0 && age <= OVERWORK_WINDOW_DAYS + 1;
+  });
 }
 
 function updateToday(

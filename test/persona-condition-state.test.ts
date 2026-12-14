@@ -110,6 +110,17 @@ describe("rollDay", () => {
     expect(next.activeEvent).toBeNull();
   });
 
+  it("시트에 없는 id의 활성 사건을 지울 때는 lastEventEndOn을 갱신하지 않는다", () => {
+    const state = stateWith({
+      rolledOn: "2026-12-13",
+      activeEvent: { id: "gone", startOn: "2026-12-13", endOn: "2026-12-20" },
+    });
+    // random 1은 어떤 확률에도 걸리지 않아, 새로 굴린 사건과 섞이지 않는다.
+    const next = rollDay(cold, state, TODAY, () => 1);
+    expect(next.activeEvent).toBeNull();
+    expect(next.lastEventEndOn).toBeNull();
+  });
+
   it("진행 중인 사건이 있으면 굴리지 않고 날짜만 갱신한다", () => {
     const active = { id: "cold", startOn: "2026-12-13", endOn: "2026-12-16" };
     const random = () => {
@@ -179,6 +190,17 @@ describe("recordUserTurn / recordStress", () => {
     expect(next.days.map((day) => day.date)).toEqual(["2026-12-06", TODAY]);
   });
 
+  it("오늘보다 뒤 날짜 요약(시계 역행)은 버린다", () => {
+    const state = stateWith({
+      days: [
+        { date: "2026-12-15", afterHoursTurns: 1, maxStress: 0 },
+        { date: "2026-12-13", afterHoursTurns: 1, maxStress: 0 },
+      ],
+    });
+    const next = recordUserTurn(state, TODAY, false);
+    expect(next.days.map((day) => day.date)).toEqual(["2026-12-13", TODAY]);
+  });
+
   it("stress는 더 큰 값만 반영한다", () => {
     const first = recordStress(initialConditionState(), TODAY, 40);
     expect(first.days[0].maxStress).toBe(40);
@@ -196,6 +218,31 @@ describe("parseConditionState", () => {
       days: [{ date: TODAY, afterHoursTurns: 2, maxStress: 30 }],
     });
     expect(parseConditionState(JSON.parse(JSON.stringify(value)))).toEqual(value);
+  });
+
+  it.each<[string, Partial<Record<string, unknown>>]>([
+    ["rolledOn 날짜 형식 아님", { rolledOn: "어제" }],
+    ["rolledOn 없는 날짜", { rolledOn: "2026-02-30" }],
+    ["lastEventEndOn 날짜 형식 아님", { lastEventEndOn: "2026-1-5" }],
+    ["activeEvent.startOn 날짜 형식 아님", { activeEvent: { id: "cold", startOn: "x", endOn: TODAY } }],
+    ["activeEvent.endOn 없는 날짜", { activeEvent: { id: "cold", startOn: TODAY, endOn: "2026-13-01" } }],
+    ["activeEvent 시작이 끝보다 뒤", { activeEvent: { id: "cold", startOn: "2026-12-16", endOn: "2026-12-14" } }],
+    ["activeEvent id 빈 문자열", { activeEvent: { id: "", startOn: TODAY, endOn: TODAY } }],
+    ["days[].date 날짜 형식 아님", { days: [{ date: "오늘", afterHoursTurns: 0, maxStress: 0 }] }],
+    ["afterHoursTurns 음수", { days: [{ date: TODAY, afterHoursTurns: -1, maxStress: 0 }] }],
+    ["afterHoursTurns 소수", { days: [{ date: TODAY, afterHoursTurns: 1.5, maxStress: 0 }] }],
+  ])("거부: %s", (_name, override) => {
+    expect(parseConditionState({ ...initialConditionState(), ...override })).toBeUndefined();
+  });
+
+  it("maxStress는 유한수면 음수·소수도 받고 NaN·Infinity는 거부한다", () => {
+    const withStress = (maxStress: unknown) => ({
+      ...initialConditionState(),
+      days: [{ date: TODAY, afterHoursTurns: 0, maxStress }],
+    });
+    expect(parseConditionState(withStress(-3.5))?.days[0].maxStress).toBe(-3.5);
+    expect(parseConditionState(withStress(Number.POSITIVE_INFINITY))).toBeUndefined();
+    expect(parseConditionState(JSON.parse(JSON.stringify(withStress(Number.NaN))))).toBeUndefined();
   });
 
   it("필드 누락이나 타입 오류는 undefined다", () => {

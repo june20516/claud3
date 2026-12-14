@@ -7,12 +7,15 @@ export interface Holiday {
 
 export type HolidayPhase = { phase: "eve" | "day" | "after"; name: string };
 
-/** 묶음 하나가 가질 수 있는 최대 길이(일). */
-const MAX_BUNDLE_DAYS = 14;
+/**
+ * 묶음 하나가 가질 수 있는 최대 길이(일). 무한 반복을 막는 안전장치일 뿐이라 현실의 묶음은 걸리지 않는다.
+ * 상한이 작으면 긴 묶음의 start·end·이름이 기준일마다 달라져 문구가 흔들리므로 1년으로 넉넉히 둔다.
+ */
+const MAX_BUNDLE_DAYS = 366;
 const PERSONAL_LEAVE_NAME = "휴가";
 const PRIORITY_NAMES = ["설날", "추석"];
 
-/** 연도 하나의 `[월-일, 이름]` 목록을 Holiday로 펼친다. 범위(`a~b`)는 `range`로 쓴다. */
+/** 연도 하나의 `[시작 월-일, 이름, 끝 월-일?]` 목록을 Holiday로 펼친다. 세 번째 요소(끝 날짜)가 있으면 시작~끝을 양끝 포함해 같은 이름으로 펼친다. */
 function year(
   y: number,
   entries: ReadonlyArray<readonly [string, string] | readonly [string, string, string]>,

@@ -51,8 +51,10 @@ export const SLOW_TURN_MS = 60_000;
 export const BREAK_MS = 8 * HOUR_MS;
 /** 메모리 여유율(%)이 이보다 낮으면 memoryPressure. */
 export const MEMORY_AVAILABLE_LOW = 15;
-/** 1분 loadavg ÷ 코어 수가 이보다 크면 cpuBusy. */
+/** CPU 사용률이 이보다 크면 cpuBusy. darwin은 실제 사용률(os.cpus() 두 번 읽기), 다른 OS는 1분 loadavg ÷ 코어 수. */
 export const CPU_BUSY_RATIO = 0.8;
+/** darwin에서 CPU 사용률을 재는 두 번 읽기 사이 간격(ms). */
+export const CPU_SAMPLE_MS = 200;
 /** 반응 하나의 stress·dopamine 절댓값 상한. */
 export const REACTION_LIMIT = 40;
 export const JUDGE_TIMEOUT_MS = 10_000;

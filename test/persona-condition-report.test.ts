@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeCondition } from "../src/persona/condition/compute.js";
 import type { Condition } from "../src/persona/condition/compute.js";
-import { formatConditionReport, NO_PERSONA_MESSAGE, NO_SHEET_MESSAGE } from "../src/persona/condition/report.js";
+import { formatConditionReport, NO_SHEET_MESSAGE } from "../src/persona/condition/report.js";
 import type { ConditionSheet } from "../src/persona/condition/sheet.js";
 import { initialConditionState } from "../src/persona/condition/state.js";
 import type { ConditionState } from "../src/persona/condition/state.js";
@@ -57,7 +57,6 @@ describe("formatConditionReport", () => {
   it("시트가 없으면 안내 문구", () => {
     const text = formatConditionReport({ sheet: null, state: stateWith(), condition: condition(), today: TODAY });
     expect(text).toBe(NO_SHEET_MESSAGE);
-    expect(NO_PERSONA_MESSAGE).toBe("인격을 켜고(--persona) 실행했을 때만 쓸 수 있어요.");
   });
 
   it("활성 사건이 있으면 사건 줄을 포함한 보고를 만든다", () => {
@@ -98,6 +97,16 @@ describe("formatConditionReport", () => {
     });
     expect(text.split("\n").slice(1, 3)).toEqual(["  감기 4일 중 2일째 (12-16까지)", "  추석 연휴"]);
     expect(text).not.toContain("감기 2일째");
+  });
+
+  it("notable의 순서와 상관없이 사건 문구만 연휴 줄에서 빠진다", () => {
+    const text = formatConditionReport({
+      sheet: SHEET,
+      state: stateWith(),
+      condition: condition({ notable: ["추석 연휴", "감기 2일째"] }),
+      today: TODAY,
+    });
+    expect(text.split("\n").slice(1, 3)).toEqual(["  감기 4일 중 2일째 (12-16까지)", "  추석 연휴"]);
   });
 
   it("computeCondition과 함께 쓰면 notable 첫 항목이 사건 문구다", () => {

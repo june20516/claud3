@@ -517,6 +517,23 @@ describe("컨디션 연결", () => {
     expect(stresses[2]).toBeCloseTo(8 * 1.2);
   });
 
+  it("욕설과 같은 요청 반복은 30분 안에 반복돼도 그대로 오른다", async () => {
+    const { runtime, call } = setup({ toneJudge: towardPersona }, MONDAY);
+    for (let index = 0; index < 3; index++) {
+      await call(prompt("이 멍청한"));
+    }
+    const reasons = runtime.snapshot().state.recentReasons;
+    const stressesOf = (text: string) => reasons.filter((reason) => reason.text === text).map((reason) => reason.stress);
+    expect(stressesOf("욕설")).toHaveLength(3);
+    for (const stress of stressesOf("욕설")) {
+      expect(stress).toBeCloseTo(10 * 1.2);
+    }
+    expect(stressesOf("같은 요청 반복")).toHaveLength(2);
+    for (const stress of stressesOf("같은 요청 반복")) {
+      expect(stress).toBeCloseTo(5 * 1.2);
+    }
+  });
+
   it("시트 요일 기준점으로 감쇠한다", async () => {
     const sheet = sheetOf({ weekdays: { "1": { baseline: { stress: 20, dopamine: 0 } } } });
     const { runtime, call, advance } = withCondition({ sheet });
@@ -605,15 +622,150 @@ describe("컨디션 연결", () => {
     expect(warnings).toEqual(["인격 컨디션 상태 저장 오류: disk full"]);
   });
 
+  it("굴림이 아니라 컨디션 계산 자체가 던져도 한 번만 경고하고 시트 없이 계산한다", async () => {
+    const sheet = sheetOf({ weekdays: { "1": { stressGain: 2 } } });
+    Object.defineProperty(sheet, "daily", {
+      get() {
+        throw new Error("계산 고장");
+      },
+    });
+    const { runtime, call, warnings } = withCondition({ sheet }, MONDAY, { toneJudge: towardPersona });
+    expect(firstLine(await call(prompt("이 멍청한")))).toMatch(/^\[라피 상태\]/);
+    const reason = runtime.snapshot().state.recentReasons.find((item) => item.text === "욕설");
+    expect(reason?.stress).toBeCloseTo(12);
+    await call(prompt("다음"));
+    expect(warnings).toEqual(["인격 컨디션 계산 오류: 계산 고장"]);
+  });
+
+  it("컨디션 상태 저장이 실패하면 다음 commit에서 상태가 바뀌지 않았어도 다시 저장한다", async () => {
+    const savedStates: ConditionState[] = [];
+    let failing = true;
+    const { call } = withCondition({
+      saveState: async (state) => {
+        if (failing) {
+          throw new Error("disk full");
+        }
+        savedStates.push(state);
+      },
+    });
+    await call(prompt("안녕"));
+    expect(savedStates).toHaveLength(0);
+    failing = false;
+    // 기계 입력은 컨디션 상태를 바꾸지 않으므로, 저장은 앞에서 실패한 상태를 다시 쓰는 것이다.
+    await call(prompt("작업 알림", "system"));
+    expect(savedStates).toHaveLength(1);
+    expect(savedStates[0]?.rolledOn).toBe("2026-12-14");
+  });
+
   it("setConditionSheet 뒤 다음 입력부터 새 시트를 쓰고 상태를 비워 그날 다시 굴린다", async () => {
     const { runtime, call } = withCondition({ random: () => 0 });
     expect(firstLine(await call(prompt("안녕")))).not.toContain("감기");
-    runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
+    await runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
     expect(firstLine(await call(prompt("다음")))).toContain(" · 감기 1일째");
   });
 
-  it("conditionReport는 시트가 없으면 안내 문구, 있으면 오늘 컨디션을 낸다", () => {
-    expect(setup().runtime.conditionReport()).toBe(NO_SHEET_MESSAGE);
-    expect(withCondition().runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+  it("진행 중인 hook이 끝난 뒤에 시트를 바꾸고, 초기 상태를 저장한 뒤 새 시트로 굴린다", async () => {
+    let release = (): void => undefined;
+    let entered = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const judging = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const toneJudge: ToneJudge = async () => {
+      entered();
+      await gate;
+      return { insult: "persona" };
+    };
+    const { runtime, call, savedStates } = withCondition({ random: () => 0 }, MONDAY, { toneJudge });
+    const running = call(prompt("이 멍청한"));
+    // hook이 판단기를 기다리는 동안 시트를 바꾼다.
+    await judging;
+    const replacing = runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
+    release();
+    expect(firstLine(await running)).not.toContain("감기");
+    await replacing;
+    // 앞의 hook은 옛 시트로 굴린 상태를 저장하고, 교체는 그 뒤에 초기 상태를 저장한다.
+    expect(savedStates.map((state) => state.rolledOn)).toEqual(["2026-12-14", null]);
+    expect(firstLine(await call(prompt("다음")))).toContain(" · 감기 1일째");
+    expect(savedStates.at(-1)?.activeEvent).toEqual({ id: "cold", startOn: "2026-12-14", endOn: "2026-12-16" });
+  });
+
+  it("conditionReport는 진행 중인 hook이 끝난 뒤에 굴리고 저장한다", async () => {
+    let release = (): void => undefined;
+    let entered = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const judging = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const toneJudge: ToneJudge = async () => {
+      entered();
+      await gate;
+      return { insult: "persona" };
+    };
+    const { runtime, call, savedStates, setTime } = withCondition({}, MONDAY, { toneJudge });
+    const running = call(prompt("이 멍청한"));
+    await judging;
+    // 다음 날로 넘겨 보고가 굴림·저장을 하게 한다.
+    setTime(new Date(2026, 11, 15, 10, 0));
+    let reported = false;
+    const reporting = runtime.conditionReport().then((text) => {
+      reported = true;
+      return text;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reported).toBe(false);
+    release();
+    await running;
+    expect(await reporting).toMatch(/^오늘 컨디션\n/);
+    expect(savedStates.map((state) => state.rolledOn)).toEqual(["2026-12-14", "2026-12-15"]);
+  });
+
+  it("컨디션 파일을 읽지 못해 꺼졌으면 conditionReport는 시트 없음 대신 그 이유를 낸다", async () => {
+    const { runtime } = withCondition({ sheet: null, disabledReason: "권한 없음" });
+    expect(await runtime.conditionReport()).toBe("컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작했어요: 권한 없음");
+  });
+
+  it("저장이 꺼진 동안은 상태를 저장하지 않고, setConditionSheet 뒤부터 저장하고 평소 보고를 낸다", async () => {
+    const { runtime, call, savedStates } = withCondition({ disabledReason: "권한 없음" });
+    await call(prompt("안녕"));
+    expect(savedStates).toHaveLength(0);
+    await runtime.setConditionSheet(sheetOf());
+    await call(prompt("다음"));
+    expect(savedStates.at(-1)?.rolledOn).toBe("2026-12-14");
+    expect(await runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+  });
+
+  it("conditionReport는 시트가 없으면 안내 문구, 있으면 오늘 컨디션을 낸다", async () => {
+    expect(await setup().runtime.conditionReport()).toBe(NO_SHEET_MESSAGE);
+    expect(await withCondition().runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+  });
+
+  it("conditionReport는 첫 입력 전에도 하루를 굴려 새 사건을 보여 주고 상태를 저장한다", async () => {
+    const { runtime, savedStates } = withCondition({ sheet: sheetOf({ rareEvents: [COLD] }), random: () => 0 });
+    expect(await runtime.conditionReport()).toContain("감기 3일 중 1일째");
+    expect(savedStates.at(-1)?.activeEvent).toEqual({ id: "cold", startOn: "2026-12-14", endOn: "2026-12-16" });
+  });
+
+  it("setConditionSheet 직후 conditionReport에 새 시트의 사건이 보인다", async () => {
+    const { runtime, call } = withCondition({ random: () => 0 });
+    await call(prompt("안녕"));
+    await runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
+    expect(await runtime.conditionReport()).toContain("감기 3일 중 1일째");
+  });
+
+  it("conditionReport는 계산이 실패하면 경고하고 시트 없음과 다른 실패 문구를 낸다", async () => {
+    const sheet = sheetOf();
+    Object.defineProperty(sheet, "daily", {
+      get() {
+        throw new Error("계산 고장");
+      },
+    });
+    const { runtime, warnings } = withCondition({ sheet });
+    expect(await runtime.conditionReport()).toBe("컨디션을 계산하지 못했어요: 계산 고장");
+    expect(warnings).toEqual(["인격 컨디션 계산 오류: 계산 고장"]);
   });
 });

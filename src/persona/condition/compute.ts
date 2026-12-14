@@ -27,6 +27,11 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** 유한하지 않은 값(NaN·Infinity)은 효과에서 빼고, 유한한 값만 돌려준다. 없으면 `fallback`. */
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
 function minutesOf(time: string): number {
   const [hour, minute] = time.split(":").map(Number);
   return hour * 60 + minute;
@@ -43,7 +48,7 @@ function inWindow(minute: number, start: string, end: string): boolean {
 export function noCondition(now: Date): Condition {
   return {
     baseline: { stress: 0, dopamine: 0 },
-    stressGain: WEEKDAY_STRESS_MULTIPLIERS[now.getDay()] ?? 1,
+    stressGain: WEEKDAY_STRESS_MULTIPLIERS[weekdayOf(localDateKey(now))] ?? 1,
     dopamineGain: 1,
     notable: [],
     sources: [],
@@ -60,6 +65,11 @@ export function activeRareEvent(
   if (!active || active.startOn > today || today > active.endOn) return null;
   const spec = sheet.rareEvents.find((candidate) => candidate.id === active.id);
   return spec ? { spec, startOn: active.startOn, endOn: active.endOn } : null;
+}
+
+/** 진행 중인 드문 사건의 `notable` 문구("<label> <n>일째"). */
+export function rareEventNote(event: { spec: RareEventSpec; startOn: string }, today: string): string {
+  return `${event.spec.label} ${daysBetween(event.startOn, today) + 1}일째`;
 }
 
 export function computeCondition(input: ConditionInput): Condition {
@@ -101,15 +111,19 @@ export function computeCondition(input: ConditionInput): Condition {
   const elapsedDays = daysBetween(localDateKey(new Date(sheet.createdAt)), today);
   for (const cycle of sheet.cycles) {
     const angle = (2 * Math.PI * elapsedDays) / cycle.periodDays;
-    cycleStress += cycle.amplitude.stress * Math.sin(angle);
-    cycleDopamine += cycle.amplitude.dopamine * Math.sin(angle);
-    sources.push(`주기 ${Math.cos(angle) >= 0 ? "상승" : "하강"} 구간`);
+    const stressPart = cycle.amplitude.stress * Math.sin(angle);
+    const dopaminePart = cycle.amplitude.dopamine * Math.sin(angle);
+    // 두 축 모두 유한하지 않으면 기준점에 반영되지 않으므로 출처에도 넣지 않는다.
+    if (!Number.isFinite(stressPart) && !Number.isFinite(dopaminePart)) continue;
+    cycleStress += finiteOr(stressPart, 0);
+    cycleDopamine += finiteOr(dopaminePart, 0);
+    sources.push(`주기 ${cycle.periodDays}일 ${Math.cos(angle) >= 0 ? "상승" : "하강"} 구간`);
   }
 
   const rareEvent = activeRareEvent(sheet, state, today);
   if (rareEvent) {
     effects.push(rareEvent.spec.effect);
-    notable.push(`${rareEvent.spec.label} ${daysBetween(rareEvent.startOn, today) + 1}일째`);
+    notable.push(rareEventNote(rareEvent, today));
   }
 
   if (phase) {
@@ -122,10 +136,10 @@ export function computeCondition(input: ConditionInput): Condition {
   let stressGain = 1;
   let dopamineGain = 1;
   for (const effect of effects) {
-    stress += effect.baseline?.stress ?? 0;
-    dopamine += effect.baseline?.dopamine ?? 0;
-    stressGain *= effect.stressGain ?? 1;
-    dopamineGain *= effect.dopamineGain ?? 1;
+    stress += finiteOr(effect.baseline?.stress, 0);
+    dopamine += finiteOr(effect.baseline?.dopamine, 0);
+    stressGain *= finiteOr(effect.stressGain, 1);
+    dopamineGain *= finiteOr(effect.dopamineGain, 1);
   }
 
   const limit = CONDITION_BASELINE_LIMIT;
