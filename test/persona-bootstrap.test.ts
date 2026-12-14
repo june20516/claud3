@@ -35,6 +35,20 @@ function deps(dir: string) {
   };
 }
 
+/**
+ * 프롬프트 훅이 백그라운드로 시작한 함께한 날 저장이 끝날 때까지 기다린다.
+ * 기다리지 않으면 afterEach의 임시 디렉터리 삭제와 겹쳐 ENOTEMPTY가 날 수 있다.
+ * 디스크에 날짜가 들어간 뒤에도 잠금 디렉터리를 치우는 일이 남아 있어 잠금이 사라질 때까지 본다.
+ */
+async function waitForRelationshipIdle(dir: string, name: string, date: string): Promise<void> {
+  const filePath = relationshipPath(name, dir);
+  await vi.waitFor(async () => {
+    const saved = JSON.parse(await readFile(filePath, "utf8")) as RelationshipFile;
+    expect(saved.togetherDays).toContain(date);
+    await expect(readdir(`${filePath}.lock`)).rejects.toThrow();
+  });
+}
+
 describe("openPersona", () => {
   let dir: string;
 
@@ -162,6 +176,7 @@ describe("openPersona", () => {
       );
       const saved = JSON.parse(await readFile(conditionStatePath("rapi", dir), "utf8")) as { rolledOn: string };
       expect(saved.rolledOn).toBe("2026-12-14");
+      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
     });
 
     it("깨진 상태 파일은 .broken으로 옮기고 경고 후 연다", async () => {
@@ -208,6 +223,7 @@ describe("openPersona", () => {
       const saved = JSON.parse(await readFile(conditionStatePath("rapi", dir), "utf8")) as { rolledOn: string };
       expect(saved.rolledOn).toBe("2026-12-14");
       expect(await result.runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
     });
 
     it("시트는 정상이고 상태만 읽지 못하면 경고 한 번 후 컨디션 없이 열고 상태를 저장하지 않는다", async () => {
@@ -230,7 +246,7 @@ describe("openPersona", () => {
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
       expect(await readdir(conditionStatePath("rapi", dir))).toEqual([]);
-      expect((await readdir(dir)).filter((name) => name.includes("condition-state"))).toEqual(["rapi.condition-state.json"]);
+      expect((await readdir(dir)).filter((name) => name.includes("condition-state"))).toEqual(["rapi.condition-state.json"]);      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
     });
 
     it("기억 파일을 읽지 못해 기억 없이 여는 경로에서도 컨디션이 붙는다", async () => {
@@ -395,6 +411,7 @@ describe("openPersona", () => {
     it("1단계 확정 서술이 있으면 append에 그 서술을 넣는다", async () => {
       await saveFixture();
       const file = stageOneFile();
+      // 1단계가 확정돼 있어 needsProposal이 거짓이다(시작 때 백그라운드 제안·쓰기 없음).
       await writeRelationship({
         ...file,
         stages: {
@@ -459,6 +476,7 @@ describe("openPersona", () => {
     it("대기 제안이 있는 파일이면 hasPendingProposal이 참이다", async () => {
       await saveFixture();
       const file = stageOneFile();
+      // 대기 제안이 있어 needsProposal이 거짓이다(시작 때 백그라운드 제안·쓰기 없음).
       await writeRelationship({
         ...file,
         stages: {
@@ -520,9 +538,8 @@ describe("openPersona", () => {
       if (!result.ok) throw new Error("열려야 합니다");
       expect(result.relationship.report()).toContain("친밀도 10");
       await sendPrompt(result.runtime, "안녕");
-      await vi.waitFor(async () => {
-        expect((await readRelationship()).togetherDays).toEqual([localDateKey(now)]);
-      });
+      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
+      expect((await readRelationship()).togetherDays).toEqual([localDateKey(now)]);
     });
   });
 });
