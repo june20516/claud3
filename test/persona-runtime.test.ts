@@ -2,6 +2,10 @@ import { readFileSync } from "node:fs";
 import type { HookCallback, HookInput, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { ReactionJudge } from "../src/persona/actions.js";
+import { NO_SHEET_MESSAGE } from "../src/persona/condition/report.js";
+import type { ConditionSheet, RareEventSpec } from "../src/persona/condition/sheet.js";
+import { initialConditionState } from "../src/persona/condition/state.js";
+import type { ConditionState } from "../src/persona/condition/state.js";
 import { initialMood } from "../src/persona/mood.js";
 import type { MoodState } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
@@ -10,7 +14,7 @@ import type { Experience, StartupMemories } from "../src/persona/memory/experien
 import type { MemoryRecorder } from "../src/persona/memory/recorder.js";
 import { buildSystemAppend } from "../src/persona/prompt.js";
 import { createPersonaRuntime } from "../src/persona/runtime.js";
-import type { PersonaMemoryDeps, PersonaRuntimeDeps } from "../src/persona/runtime.js";
+import type { PersonaConditionDeps, PersonaMemoryDeps, PersonaRuntimeDeps } from "../src/persona/runtime.js";
 import type { SignalSources } from "../src/persona/signals.js";
 
 const PROFILE = JSON.parse(
@@ -23,13 +27,13 @@ function quietSources(now: Date): SignalSources {
   return { now, readMemoryAvailablePercent: async () => 50, loadAverage1m: 0, cpuCount: 8 };
 }
 
-function setup(overrides: Partial<PersonaRuntimeDeps> = {}) {
-  let now = START;
+function setup(overrides: Partial<PersonaRuntimeDeps> = {}, start: Date = START) {
+  let now = start;
   const saved: MoodState[] = [];
   const warnings: string[] = [];
   const deps: PersonaRuntimeDeps = {
     profile: PROFILE,
-    initialState: initialMood(START),
+    initialState: initialMood(start),
     saveMood: async (state) => {
       saved.push(state);
     },
@@ -56,6 +60,9 @@ function setup(overrides: Partial<PersonaRuntimeDeps> = {}) {
     call,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
+    },
+    setTime: (date: Date) => {
+      now = date;
     },
   };
 }
@@ -328,5 +335,184 @@ describe("기억 연결", () => {
     expect(markers.length).toBeLessThanOrEqual(20);
     expect(markers.some((marker) => marker.text.startsWith("극단 진입"))).toBe(true);
     expect(reasons).toBe(runtime.snapshot().state.recentReasons);
+  });
+});
+
+describe("컨디션 연결", () => {
+  const MONDAY = new Date(2026, 11, 14, 10, 0);
+  const COLD: RareEventSpec = {
+    id: "cold",
+    label: "감기",
+    dailyChance: 0.1,
+    overworkFactor: 0,
+    durationDays: [3, 3],
+    effect: { baseline: { stress: 10, dopamine: -10 } },
+  };
+  const WORKING_PROFILE: PersonaProfile = {
+    ...PROFILE,
+    workHours: { days: [1, 2, 3, 4, 5], start: "09:00", end: "18:00" },
+  };
+
+  function sheetOf(overrides: Partial<ConditionSheet> = {}): ConditionSheet {
+    return {
+      version: 1,
+      persona: "rapi",
+      createdAt: new Date(2026, 11, 1, 9, 0).toISOString(),
+      daily: [],
+      weekdays: {},
+      seasons: [],
+      holidays: {},
+      cycles: [],
+      rareEvents: [],
+      ...overrides,
+    };
+  }
+
+  function withCondition(
+    condition: Partial<PersonaConditionDeps> = {},
+    start: Date = MONDAY,
+    overrides: Partial<PersonaRuntimeDeps> = {},
+  ) {
+    const savedStates: ConditionState[] = [];
+    const deps: PersonaConditionDeps = {
+      sheet: sheetOf(),
+      initialState: initialConditionState(),
+      saveState: async (state) => {
+        savedStates.push(state);
+      },
+      extraHolidays: [],
+      random: () => 0.99,
+      ...condition,
+    };
+    return { ...setup({ condition: deps, ...overrides }, start), savedStates };
+  }
+
+  function testPassed(): HookInput {
+    return {
+      ...BASE,
+      hook_event_name: "PostToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+      tool_response: {},
+      tool_use_id: "u",
+    };
+  }
+
+  function firstLine(output: HookJSONOutput): string | undefined {
+    return contextOf(output)?.split("\n")[0];
+  }
+
+  it("시트와 condition이 없으면 월요일 욕설 stress 증가에 1.2가 붙는다", async () => {
+    const { runtime, call } = setup({}, MONDAY);
+    await call(prompt("이 멍청한"));
+    const reason = runtime.snapshot().state.recentReasons.find((item) => item.text === "욕설");
+    expect(reason?.stress).toBeCloseTo(12);
+  });
+
+  it("같은 종류 이벤트는 30분 안에 반복될수록 덜 오르고, 31분 뒤에는 다시 그대로다", async () => {
+    const { runtime, call, advance } = setup({}, MONDAY);
+    const lastDopamine = () => runtime.snapshot().state.recentReasons.at(-1)?.dopamine ?? 0;
+    const gains: number[] = [];
+    for (let index = 0; index < 3; index++) {
+      await call(testPassed());
+      gains.push(lastDopamine());
+    }
+    expect(gains[0]).toBeGreaterThan(0);
+    expect(gains[2]).toBeCloseTo(gains[0] * 0.5);
+    advance(31 * 60_000);
+    await call(testPassed());
+    expect(lastDopamine()).toBeCloseTo(gains[0]);
+  });
+
+  it("도구 실패는 반복 체감 없이 연속 가산만 붙는다", async () => {
+    const { runtime, call } = setup({}, MONDAY);
+    for (let index = 0; index < 3; index++) {
+      await call(toolFailure());
+    }
+    const stresses = runtime.snapshot().state.recentReasons.map((reason) => reason.stress);
+    expect(stresses[0]).toBeCloseTo(4 * 1.2);
+    expect(stresses[1]).toBeCloseTo(6 * 1.2);
+    expect(stresses[2]).toBeCloseTo(8 * 1.2);
+  });
+
+  it("시트 요일 기준점으로 감쇠한다", async () => {
+    const sheet = sheetOf({ weekdays: { "1": { baseline: { stress: 20, dopamine: 0 } } } });
+    const { runtime, call, advance } = withCondition({ sheet });
+    advance(30 * 60_000);
+    await call(prompt("작업 알림", "system"));
+    expect(runtime.snapshot().state.stress).toBeCloseTo(10);
+  });
+
+  it("하루 굴림에서 걸린 드문 사건을 상태 블록 첫 줄에 붙이고 저장한다", async () => {
+    const { call, savedStates } = withCondition({ sheet: sheetOf({ rareEvents: [COLD] }), random: () => 0 });
+    expect(firstLine(await call(prompt("안녕")))).toContain(" · 감기 1일째");
+    expect(savedStates.at(-1)?.activeEvent).toEqual({ id: "cold", startOn: "2026-12-14", endOn: "2026-12-16" });
+  });
+
+  it("자정을 넘긴 도구 이벤트에서도 하루를 굴리고 다음 상태 블록은 새 날짜 기준이다", async () => {
+    const { call, savedStates, setTime } = withCondition(
+      { sheet: sheetOf({ rareEvents: [COLD] }), random: () => 0 },
+      new Date(2026, 11, 14, 23, 50),
+    );
+    expect(firstLine(await call(prompt("야근 시작")))).toContain("감기 1일째");
+    setTime(new Date(2026, 11, 15, 0, 10));
+    await call(toolSuccess());
+    expect(savedStates.at(-1)?.rolledOn).toBe("2026-12-15");
+    setTime(new Date(2026, 11, 15, 0, 20));
+    expect(firstLine(await call(prompt("계속")))).toContain("감기 2일째");
+  });
+
+  it("업무 시간 밖 사용자 입력만 세고, 기분이 바뀐 뒤 최대 stress를 남긴다", async () => {
+    const { runtime, call, savedStates } = withCondition({}, new Date(2026, 11, 14, 20, 0), {
+      profile: WORKING_PROFILE,
+    });
+    await call(prompt("이 멍청한"));
+    const stress = runtime.snapshot().state.stress;
+    await call(prompt("작업 알림", "system"));
+    const today = savedStates.at(-1)?.days.find((day) => day.date === "2026-12-14");
+    expect(today?.afterHoursTurns).toBe(1);
+    expect(stress).toBeGreaterThan(0);
+    expect(today?.maxStress).toBeCloseTo(stress);
+  });
+
+  it("업무 시간이 없는 인격은 업무 시간 밖 입력을 세지 않는다", async () => {
+    const { call, savedStates } = withCondition({}, new Date(2026, 11, 14, 20, 0));
+    await call(prompt("안녕"));
+    expect(savedStates.at(-1)?.days.find((day) => day.date === "2026-12-14")?.afterHoursTurns).toBe(0);
+  });
+
+  it("시트가 없으면 상태를 저장하지 않는다", async () => {
+    const saveState = vi.fn(async () => undefined);
+    const { call } = withCondition({ sheet: null, saveState });
+    await call(prompt("이 멍청한"));
+    await call(toolFailure());
+    expect(saveState).not.toHaveBeenCalled();
+  });
+
+  it("컨디션 계산이 실패하면 한 번만 경고하고 그 턴은 시트 없이 계산한다", async () => {
+    const sheet = sheetOf({ rareEvents: [COLD], weekdays: { "1": { stressGain: 2 } } });
+    const { runtime, call, warnings } = withCondition({
+      sheet,
+      random: () => {
+        throw new Error("난수 고장");
+      },
+    });
+    expect(firstLine(await call(prompt("이 멍청한")))).toMatch(/^\[라피 상태\]/);
+    const reason = runtime.snapshot().state.recentReasons.find((item) => item.text === "욕설");
+    expect(reason?.stress).toBeCloseTo(12);
+    await call(prompt("다음"));
+    expect(warnings).toEqual(["인격 컨디션 계산 오류: 난수 고장"]);
+  });
+
+  it("setConditionSheet 뒤 다음 입력부터 새 시트를 쓰고 상태를 비워 그날 다시 굴린다", async () => {
+    const { runtime, call } = withCondition({ random: () => 0 });
+    expect(firstLine(await call(prompt("안녕")))).not.toContain("감기");
+    runtime.setConditionSheet(sheetOf({ rareEvents: [COLD] }));
+    expect(firstLine(await call(prompt("다음")))).toContain(" · 감기 1일째");
+  });
+
+  it("conditionReport는 시트가 없으면 안내 문구, 있으면 오늘 컨디션을 낸다", () => {
+    expect(setup().runtime.conditionReport()).toBe(NO_SHEET_MESSAGE);
+    expect(withCondition().runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
   });
 });

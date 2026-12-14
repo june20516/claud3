@@ -1,16 +1,24 @@
 import type { HookCallback, HookCallbackMatcher, HookEvent, HookInput, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
-import { noCondition } from "./condition/compute.js";
+import { computeCondition, noCondition } from "./condition/compute.js";
+import type { Condition } from "./condition/compute.js";
+import { localDateKey } from "./condition/dates.js";
+import { formatConditionReport } from "./condition/report.js";
+import type { ConditionSheet } from "./condition/sheet.js";
+import { initialConditionState, recordStress, recordUserTurn, rollDay } from "./condition/state.js";
+import type { ConditionState } from "./condition/state.js";
 import { extractActionLines, resolveReactions } from "./actions.js";
 import type { ReactionJudge } from "./actions.js";
 import {
   advanceExtremeTurns,
   applyEvent,
+  DAMPED_EVENT_KINDS,
   decay,
+  isWorkTime,
   readMood,
   rememberPrompt,
   signFlips,
 } from "./mood.js";
-import type { MoodEvent, MoodReading, MoodReason, MoodState } from "./mood.js";
+import type { MoodEvent, MoodEventKind, MoodReading, MoodReason, MoodState } from "./mood.js";
 import { recallEvent, recallMemories } from "./memory/experience.js";
 import type { Experience, MoodMarker, StartupMemories } from "./memory/experience.js";
 import type { MemoryRecorder } from "./memory/recorder.js";
@@ -19,7 +27,7 @@ import { buildSystemAppend, buildTurnContext, DIRECTION_LABELS } from "./prompt.
 import type { TurnReport } from "./prompt.js";
 import { signalEvents } from "./signals.js";
 import type { SignalSources } from "./signals.js";
-import { MOOD_MARKERS, PRECOMPACT_WAIT_MS, RECORD_EVERY_TURNS } from "./tuning.js";
+import { MOOD_MARKERS, PRECOMPACT_WAIT_MS, RECORD_EVERY_TURNS, REPEAT_WINDOW_MS } from "./tuning.js";
 import { normalizePrompt, promptEvents, toolEvents, turnDurationEvents } from "./turnEvents.js";
 
 /** 반응 판단(최대 10초)과 sysctl을 기다릴 수 있도록 넉넉히 둔다. */
@@ -42,6 +50,24 @@ export interface PersonaMemoryDeps {
   experiences: () => readonly Experience[];
 }
 
+export interface PersonaConditionDeps {
+  sheet: ConditionSheet | null;
+  initialState: ConditionState;
+  saveState: (state: ConditionState) => Promise<void>;
+  /** config.json의 개인 휴가 날짜. */
+  extraHolidays: readonly string[];
+  random: () => number;
+}
+
+/** 컨디션 없이 여는 기본값. 시트가 없으면 상태를 저장하지 않는다. */
+const NO_CONDITION_DEPS: PersonaConditionDeps = {
+  sheet: null,
+  initialState: initialConditionState(),
+  saveState: async () => undefined,
+  extraHolidays: [],
+  random: Math.random,
+};
+
 export interface PersonaRuntimeDeps {
   profile: PersonaProfile;
   initialState: MoodState;
@@ -52,6 +78,8 @@ export interface PersonaRuntimeDeps {
   onWarning: (message: string) => void;
   /** 없으면 기억 기능을 쓰지 않는다(훅·append가 지금과 같다). */
   memory?: PersonaMemoryDeps;
+  /** 없으면 시트 없는 컨디션(요일 stress 배율만)으로 동작한다. */
+  condition?: PersonaConditionDeps;
 }
 
 export interface PersonaRuntime {
@@ -61,6 +89,10 @@ export interface PersonaRuntime {
   subscribe(listener: (snapshot: PersonaSnapshot) => void): () => void;
   /** 기록기가 구간 시간대의 기분을 요약할 때 쓴다. */
   moodContext(): { reasons: readonly MoodReason[]; markers: readonly MoodMarker[] };
+  /** 시트를 바꾸고 컨디션 상태를 비운다. 상태 파일은 시트를 만든 쪽이 지운다. */
+  setConditionSheet(sheet: ConditionSheet): void;
+  /** `/condition` 출력. 지금 시각 기준. */
+  conditionReport(): string;
 }
 
 function errorText(error: unknown): string {
@@ -89,6 +121,14 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   const lastRecalledTurn = new Map<string, number>();
   let userTurn = 0;
   let strongRecallUsed = false;
+  const conditionDeps = deps.condition ?? NO_CONDITION_DEPS;
+  let sheet = conditionDeps.sheet;
+  let conditionState = conditionDeps.initialState;
+  /** 마지막으로 저장한 컨디션 상태. 참조가 다르면 바뀐 것이다. */
+  let savedConditionState = conditionState;
+  let conditionWarned = false;
+  /** 반복 체감용 종류별 최근 적용 시각(ms). 메모리에만 두고 재시작하면 비운다. */
+  const appliedTimes = new Map<MoodEventKind, number[]>();
 
   const snapshot = (): PersonaSnapshot => ({ profile, state, reading: readMood(state.stress, state.dopamine) });
 
@@ -116,13 +156,62 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     }
   }
 
-  function apply(events: MoodEvent[], now: Date): void {
+  function warnCondition(error: unknown): void {
+    if (!conditionWarned) {
+      conditionWarned = true;
+      deps.onWarning(`인격 컨디션 계산 오류: ${errorText(error)}`);
+    }
+  }
+
+  /** 지금 상태로 컨디션을 계산한다. 예외는 경고(런타임당 한 번)하고 시트 없는 값을 쓴다. */
+  function currentCondition(now: Date): Condition {
+    try {
+      return computeCondition({ sheet, state: conditionState, now, extraHolidays: conditionDeps.extraHolidays });
+    } catch (error) {
+      warnCondition(error);
+      return noCondition(now);
+    }
+  }
+
+  /** 시트가 있으면 하루 굴림 후 컨디션을 계산한다. 굴림 예외도 시트 없는 값으로 넘어간다. */
+  function refreshCondition(now: Date): Condition {
+    if (sheet !== null) {
+      try {
+        conditionState = rollDay(sheet, conditionState, localDateKey(now), conditionDeps.random);
+      } catch (error) {
+        warnCondition(error);
+        return noCondition(now);
+      }
+    }
+    return currentCondition(now);
+  }
+
+  /** 기분이 바뀐 뒤 오늘 최대 stress를 남긴다. */
+  function noteStress(now: Date): void {
+    conditionState = recordStress(conditionState, localDateKey(now), state.stress);
+  }
+
+  /** 같은 종류 이벤트가 최근 REPEAT_WINDOW_MS 안에 적용된 횟수. 체감 대상이 아니면 0. */
+  function repeatCountOf(kind: MoodEventKind, now: Date): number {
+    if (!DAMPED_EVENT_KINDS.has(kind)) {
+      return 0;
+    }
+    const recent = (appliedTimes.get(kind) ?? []).filter((at) => now.getTime() - at < REPEAT_WINDOW_MS);
+    appliedTimes.set(kind, recent);
+    return recent.length;
+  }
+
+  function apply(events: MoodEvent[], now: Date, condition: Condition): void {
     for (const event of events) {
+      const repeatCount = repeatCountOf(event.kind, now);
       const next = applyEvent(state, event, profile, now, {
-        stressGain: noCondition(now).stressGain,
-        dopamineGain: 1,
-        repeatCount: 0,
+        stressGain: condition.stressGain,
+        dopamineGain: condition.dopamineGain,
+        repeatCount,
       });
+      if (DAMPED_EVENT_KINDS.has(event.kind)) {
+        appliedTimes.set(event.kind, [...(appliedTimes.get(event.kind) ?? []), now.getTime()]);
+      }
       mark(state, next, now);
       // 도구 성공은 너무 잦아 실제 원인을 밀어내므로 상태 블록의 원인에는 넣지 않는다.
       if (next.recentReasons !== state.recentReasons && event.kind !== "toolSuccess") {
@@ -132,11 +221,23 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
         }
       }
       state = next;
+      noteStress(now);
     }
+  }
+
+  /** 감쇠는 그 시점 컨디션의 기준점을 향한다. */
+  function decayTo(now: Date, condition: Condition): void {
+    state = decay(state, now, condition.baseline);
+    noteStress(now);
   }
 
   async function commit(): Promise<void> {
     await deps.saveMood(state);
+    if (sheet !== null && conditionState !== savedConditionState) {
+      const saving = conditionState;
+      await conditionDeps.saveState(saving);
+      savedConditionState = saving;
+    }
     const current = snapshot();
     for (const listener of listeners) {
       listener(current);
@@ -150,7 +251,8 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     turnStartedAt = now.getTime();
 
     const signals = isUserPrompt ? await signalEvents(state, profile, deps.signalSources(now), isFirstPrompt) : [];
-    state = decay(state, now);
+    const condition = refreshCondition(now);
+    decayTo(now, condition);
     if (isFirstPrompt) {
       state = { ...state, lastSessionStartAt: now.toISOString() };
     }
@@ -158,14 +260,17 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     let actions: { action: string; stress: number; dopamine: number }[] = [];
     let recalled: TurnReport["recalled"] = [];
     if (isUserPrompt) {
-      apply(signals, now);
-      apply(promptEvents(prompt, state.recentPrompts), now);
+      // workHours가 없으면 isWorkTime이 false라, 업무 시간 밖으로 세지 않도록 따로 막는다.
+      const afterHours = profile.workHours !== null && !isWorkTime(profile.workHours, now);
+      conditionState = recordUserTurn(conditionState, localDateKey(now), afterHours);
+      apply(signals, now, condition);
+      apply(promptEvents(prompt, state.recentPrompts), now, condition);
       state = rememberPrompt(state, normalizePrompt(prompt));
       const resolved = await resolveReactions(extractActionLines(prompt), profile, state, deps.judge);
-      apply(resolved.events, now);
+      apply(resolved.events, now, condition);
       state = { ...state, learnedReactions: [...state.learnedReactions, ...resolved.learned] };
       actions = resolved.events.flatMap((event) => (event.kind === "userAction" ? [event] : []));
-      recalled = recall(prompt, now);
+      recalled = recall(prompt, now, condition);
       state = advanceExtremeTurns(state);
     }
     await commit();
@@ -177,7 +282,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       flips: signFlips(before, state),
       actions,
       recalled,
-      notable: [],
+      notable: condition.notable,
       now,
     });
     pendingReasons = [];
@@ -185,7 +290,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   }
 
   /** 사용자 입력으로 떠오른 기억을 고르고 회상 이벤트를 적용한다. 강하게 떠오름은 런타임당 한 번. */
-  function recall(prompt: string, now: Date): TurnReport["recalled"] {
+  function recall(prompt: string, now: Date, condition: Condition): TurnReport["recalled"] {
     if (memory === undefined) {
       return [];
     }
@@ -201,7 +306,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       lastRecalledTurn.set(experience.id, userTurn);
       const event = recallEvent(experience);
       if (event !== undefined) {
-        apply([event], now);
+        apply([event], now, condition);
       }
       const strong = experience.importance === 3 && !strongRecallUsed;
       strongRecallUsed ||= strong;
@@ -211,9 +316,11 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
 
   async function onEvents(events: MoodEvent[]): Promise<HookJSONOutput> {
     const now = deps.clock();
+    // 사용자 입력 없이 자정을 넘기는 긴 작업도 여기서 하루를 굴린다.
+    const condition = refreshCondition(now);
     // 긴 턴 동안 흐른 시간도 감쇠에 넣는다.
-    state = decay(state, now);
-    apply(events, now);
+    decayTo(now, condition);
+    apply(events, now, condition);
     await commit();
     return {};
   }
@@ -314,5 +421,14 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       return () => listeners.delete(listener);
     },
     moodContext: () => ({ reasons: state.recentReasons, markers }),
+    setConditionSheet(next) {
+      sheet = next;
+      conditionState = initialConditionState();
+    },
+    conditionReport() {
+      const now = deps.clock();
+      const condition = currentCondition(now);
+      return formatConditionReport({ sheet, state: conditionState, condition, today: localDateKey(now) });
+    },
   };
 }
