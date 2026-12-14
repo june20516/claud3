@@ -56,7 +56,7 @@ export const CPU_BUSY_RATIO = 0.8;
 /** 반응 하나의 stress·dopamine 절댓값 상한. */
 export const REACTION_LIMIT = 40;
 export const JUDGE_TIMEOUT_MS = 10_000;
-/** 대상 판단기에 넘기는 사용자 입력·최근 입력 하나의 최대 글자 수. */
+/** 대상 판단기에 넘기는 사용자 입력·최근 입력 하나의 최대 글자 수. 키워드가 잘린 뒤쪽에 있으면 판단기가 볼 수 없어 반영되지 않는다(실패 시 미반영과 같은 방향). */
 export const TONE_PROMPT_MAX = 1_000;
 
 // 기억(경험 기록) — docs/suberpowers/specs/2026-11-19-persona-memory-design.md 3.2

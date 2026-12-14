@@ -51,10 +51,6 @@ export function isInjectedPrompt(prompt: string): boolean {
   return INJECTED_PROMPT_PATTERN.test(prompt);
 }
 
-function containsAny(text: string, keywords: readonly string[]): boolean {
-  return keywords.some((keyword) => text.includes(keyword));
-}
-
 /** 사용자 입력의 반복 신호를 뽑는다. recentPrompts는 정규화된 최근 입력이다. 칭찬·욕은 toneCandidates로 후보만 잡는다. */
 export function promptEvents(prompt: string, recentPrompts: string[]): MoodEvent[] {
   const normalized = normalizePrompt(prompt);
@@ -64,16 +60,20 @@ export function promptEvents(prompt: string, recentPrompts: string[]): MoodEvent
   return [];
 }
 
-/** 칭찬·욕 키워드가 나온 후보. 인격을 향한 말인지는 대상 판단기가 정한다. */
+/** 종류별로 걸린 칭찬·욕 키워드. 비어 있으면 후보가 아니다. 인격을 향한 말인지는 대상 판단기가 정한다. */
 export interface ToneCandidates {
-  praise: boolean;
-  insult: boolean;
+  praise: readonly string[];
+  insult: readonly string[];
+}
+
+function matchedKeywords(text: string, keywords: readonly string[]): string[] {
+  return keywords.filter((keyword) => text.includes(keyword));
 }
 
 /** 정규화한 입력(행동 줄 제외)에서 칭찬·욕 키워드 후보를 잡는다. */
 export function toneCandidates(prompt: string): ToneCandidates {
   const normalized = normalizePrompt(prompt);
-  return { praise: containsAny(normalized, PRAISE_KEYWORDS), insult: containsAny(normalized, INSULT_KEYWORDS) };
+  return { praise: matchedKeywords(normalized, PRAISE_KEYWORDS), insult: matchedKeywords(normalized, INSULT_KEYWORDS) };
 }
 
 function bashCommand(toolInput: unknown): string | undefined {

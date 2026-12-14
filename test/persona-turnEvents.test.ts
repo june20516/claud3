@@ -60,15 +60,15 @@ describe("promptEvents", () => {
 });
 
 describe("toneCandidates", () => {
-  it("칭찬과 욕 키워드를 후보로 잡는다", () => {
-    expect(toneCandidates("잘했어 고마워")).toEqual({ praise: true, insult: false });
-    expect(toneCandidates("이 멍청한 코드")).toEqual({ praise: false, insult: true });
-    expect(toneCandidates("잘했는데 바보 같은 실수")).toEqual({ praise: true, insult: true });
-    expect(toneCandidates("점심 뭐 먹지")).toEqual({ praise: false, insult: false });
+  it("칭찬과 욕 키워드를 종류별로 걸린 키워드 목록으로 잡는다", () => {
+    expect(toneCandidates("잘했어 고마워")).toEqual({ praise: ["잘했", "고마워"], insult: [] });
+    expect(toneCandidates("이 멍청한 코드")).toEqual({ praise: [], insult: ["멍청"] });
+    expect(toneCandidates("잘했는데 바보 같은 실수")).toEqual({ praise: ["잘했"], insult: ["바보"] });
+    expect(toneCandidates("점심 뭐 먹지")).toEqual({ praise: [], insult: [] });
   });
 
   it("행동 줄 안의 키워드는 무시한다", () => {
-    expect(toneCandidates("확인해 줘\n(멍청한 표정을 짓는다)")).toEqual({ praise: false, insult: false });
+    expect(toneCandidates("확인해 줘\n(멍청한 표정을 짓는다)")).toEqual({ praise: [], insult: [] });
   });
 });
 

@@ -269,18 +269,18 @@ export async function resolveTone(
   judge: ToneJudge,
 ): Promise<MoodEvent[]> {
   const candidates = toneCandidates(prompt);
-  if (!candidates.praise && !candidates.insult) {
+  if (candidateKinds(candidates).length === 0) {
     return [];
   }
   const verdict = await judgeWithTimeout(judge, { profile, prompt, recentPrompts, candidates });
   if (verdict === undefined) {
     return [];
   }
-  return TONE_KINDS.flatMap((kind) => (candidates[kind] && verdict[kind] === "persona" ? [{ kind }] : []));
+  return candidateKinds(candidates).flatMap((kind) => (verdict[kind] === "persona" ? [{ kind }] : []));
 }
 
 function candidateKinds(candidates: ToneCandidates): (keyof ToneCandidates)[] {
-  return TONE_KINDS.filter((kind) => candidates[kind]);
+  return TONE_KINDS.filter((kind) => candidates[kind].length > 0);
 }
 
 /** 후보인 항목만 묻는 schema. */
@@ -301,18 +301,23 @@ function buildTonePrompt(
   candidates: ToneCandidates,
 ): string {
   const kinds = candidateKinds(candidates);
-  const recent = recentPrompts.map((item) => `- "${sliceChars(item, TONE_PROMPT_MAX)}"`);
+  // 따옴표가 든 입력도 경계가 흐려지지 않게 JSON 문자열로 넣는다. 행동 줄만 있던 입력은 빈 문자열이라 뺀다.
+  const quote = (text: string): string => JSON.stringify(sliceChars(text, TONE_PROMPT_MAX));
+  const recent = recentPrompts.filter((item) => item !== "").map((item) => `- ${quote(item)}`);
+  const found = kinds.map((kind) => `- ${TONE_LABELS[kind]}: ${candidates[kind].map((keyword) => JSON.stringify(keyword)).join(", ")}`);
   return [
     `당신은 대화 속 말이 누구를 향했는지 판단합니다. 캐릭터는 사용자와 함께 일하는 AI 코딩 도우미 "${profile.displayName}"(${profile.name})입니다.`,
-    "사용자의 최근 입력(오래된 것부터):",
+    "사용자의 최근 입력(오래된 것부터, JSON 문자열):",
     ...(recent.length > 0 ? recent : ["- 없음"]),
     "",
-    `이번 입력: "${sliceChars(prompt, TONE_PROMPT_MAX)}"`,
+    `이번 입력(JSON 문자열): ${quote(prompt)}`,
     "",
-    `이번 입력에 ${kinds.map((kind) => TONE_LABELS[kind]).join("·")}로 보이는 말이 있습니다. 각각 다음 중 하나로 답하세요.`,
+    `이번 입력에 ${kinds.map((kind) => TONE_LABELS[kind]).join("·")}으로 보이는 말이 있습니다. 걸린 키워드:`,
+    ...found,
+    "각각 다음 중 하나로 답하세요.",
     `- persona: ${profile.displayName}(지금 대화 중인 AI)에게 한 말. 이름 없이 "너", "잘했어"처럼 대화 상대에게 한 말도 포함`,
-    "- other: 다른 대상에게 한 말(다른 AI, 코드, 사용자 자신, 제3자 등)",
-    "- not_said: 실제로 그 말을 한 것이 아님(인용, 단어 자체에 대한 이야기, \"멍청하지 않아\" 같은 부정문 등)",
+    '- other: 다른 대상에게 한 말(다른 AI, 코드, 사용자 자신, 제3자 등). 예: "제미나이 멍청해", "이 코드 진짜 최고다"',
+    '- not_said: 실제로 그 말을 한 것이 아님(인용, 단어 자체에 대한 이야기, "멍청하지 않아" 같은 부정문, 칭찬·욕이 아닌 뜻으로 쓰인 경우. 예: "최고값", "대단히 큰 파일")',
     `답은 ${JSON.stringify(Object.fromEntries(kinds.map((kind) => [kind, "persona|other|not_said"])))} 형식의 JSON 하나로만 합니다.`,
   ].join("\n");
 }

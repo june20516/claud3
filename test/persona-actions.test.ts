@@ -234,7 +234,7 @@ describe("resolveTone", () => {
         profile: PROFILE,
         prompt: "잘했는데 바보 같은 실수",
         recentPrompts: RECENT,
-        candidates: { praise: true, insult: true },
+        candidates: { praise: ["잘했"], insult: ["바보"] },
       }),
     );
   });
@@ -283,7 +283,7 @@ describe("createToneJudge", () => {
     profile: PROFILE,
     prompt: "우리 제미나이 멍청하다고 흉보자",
     recentPrompts: ["제미나이가 또 틀렸어"],
-    candidates: { praise: false, insult: true },
+    candidates: { praise: [], insult: ["멍청"] },
     signal: new AbortController().signal,
   };
 
@@ -308,6 +308,35 @@ describe("createToneJudge", () => {
     expect(prompt).toContain(PROFILE.name);
     expect(prompt).toContain("우리 제미나이 멍청하다고 흉보자");
     expect(prompt).toContain("제미나이가 또 틀렸어");
+  });
+
+  it("프롬프트에 걸린 키워드와 세 분류 설명을 넣고, 조사는 '으로'를 쓴다", async () => {
+    const { queryFn, calls } = fakeQuery([successResult({ praise: "persona", insult: "other" })]);
+    await createToneJudge(queryFn, {}, () => {})({
+      ...params,
+      candidates: { praise: ["최고"], insult: ["멍청"] },
+    });
+    const prompt = calls[0]!.prompt;
+    expect(prompt).toContain('"최고"');
+    expect(prompt).toContain('"멍청"');
+    expect(prompt).toContain("칭찬·욕으로 보이는 말");
+    expect(prompt).not.toMatch(/칭찬로|욕로/);
+    expect(prompt).toMatch(/- persona: /);
+    expect(prompt).toMatch(/- other: .*제미나이 멍청해/);
+    expect(prompt).toMatch(/- not_said: .*최고값/);
+  });
+
+  it("빈 최근 입력은 빼고, 입력은 JSON 문자열로 넣는다", async () => {
+    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
+    await createToneJudge(queryFn, {}, () => {})({
+      ...params,
+      prompt: '보고서에 "멍청한"이 왜 들어갔어',
+      recentPrompts: ["", '그 "단어" 말이야'],
+    });
+    const prompt = calls[0]!.prompt;
+    expect(prompt).toContain(JSON.stringify('보고서에 "멍청한"이 왜 들어갔어'));
+    expect(prompt).toContain(`- ${JSON.stringify('그 "단어" 말이야')}`);
+    expect(prompt).not.toContain('- ""');
   });
 
   it("schema에는 후보인 항목만 묻는다", async () => {
