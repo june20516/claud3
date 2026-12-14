@@ -92,3 +92,23 @@ export const TEST_COMMAND_PATTERN = /\b(npm (run )?test|vitest|jest|pytest|go te
 
 /** 줄 전체가 괄호인 행동 묘사 줄. 안쪽 문장이 1번 그룹이다. */
 export const ACTION_LINE_PATTERN = /^\s*\((.+)\)\s*$/;
+
+// 컨디션(시트 기반 기준점·배율). 합친 기준점의 축별 절댓값 상한은 극단(85) 근처에 머물지 않게 한다.
+export const CONDITION_BASELINE_LIMIT = 40;
+/** 합친 stress·dopamine 증가분 배율 범위. */
+export const CONDITION_GAIN_RANGE = [0.5, 2] as const;
+/** 무리 점수를 보는 날 수(오늘 제외). */
+export const OVERWORK_WINDOW_DAYS = 7;
+/** 하루에 업무 시간 밖 사용자 턴이 이 이상이면 무리한 날. */
+export const OVERWORK_AFTER_HOURS_TURNS = 10;
+/** 하루 stress 최댓값이 이 이상이면 무리한 날. */
+export const OVERWORK_STRESS = 60;
+/** 드문 사건이 끝난 뒤 새로 굴리지 않는 날 수. */
+export const RARE_EVENT_COOLDOWN_DAYS = 7;
+/** 반복으로 세는 시간 창. */
+export const REPEAT_WINDOW_MS = 30 * MINUTE_MS;
+/** 반복 체감 계수. */
+export const REPEAT_DAMPING = 0.5;
+/** 시트 초안 one-shot 예산(USD)과 시간 제한. */
+export const SHEET_BUDGET_USD = 0.1;
+export const SHEET_TIMEOUT_MS = 60_000;
