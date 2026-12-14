@@ -118,12 +118,19 @@ export function parseArgs(argv: string[]): CliArgs {
   };
 }
 
-/** 시작 때 자동으로 실행할 명령. 세션 고르기가 우선이고, 대기 중인 관계 제안은 파일에 남아 다음 세션에 뜬다. */
-export function chooseStartupCommand(input: { pickResume: boolean; pendingProposal: boolean }): string | undefined {
+/**
+ * 시작 때 자동으로 실행할 명령. 세션 고르기가 우선이고, 대기 중인 관계 제안은 파일에 남아 다음 세션에 뜬다.
+ * stdin이 TTY가 아니면(interactive가 거짓) 답할 사람이 없으니 관계 검토를 띄우지 않는다.
+ */
+export function chooseStartupCommand(input: {
+  pickResume: boolean;
+  pendingProposal: boolean;
+  interactive: boolean;
+}): string | undefined {
   if (input.pickResume) {
     return "/resume";
   }
-  return input.pendingProposal ? "/relationship review" : undefined;
+  return input.pendingProposal && input.interactive ? "/relationship review" : undefined;
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
@@ -217,6 +224,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const startupCommand = chooseStartupCommand({
     pickResume: args.pickResume === true,
     pendingProposal: relationship?.hasPendingProposal() ?? false,
+    interactive: process.stdin.isTTY === true,
   });
   await ui.run(session, {
     commandContext: {

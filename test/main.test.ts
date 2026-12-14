@@ -110,15 +110,21 @@ describe("claud3 --permission-mode", () => {
 
 describe("chooseStartupCommand", () => {
   it("고르기와 대기 제안 조합별 시작 명령", () => {
-    expect(chooseStartupCommand({ pickResume: false, pendingProposal: false })).toBeUndefined();
-    expect(chooseStartupCommand({ pickResume: false, pendingProposal: true })).toBe("/relationship review");
-    expect(chooseStartupCommand({ pickResume: true, pendingProposal: true })).toBe("/resume");
-    expect(chooseStartupCommand({ pickResume: true, pendingProposal: false })).toBe("/resume");
+    expect(chooseStartupCommand({ pickResume: false, pendingProposal: false, interactive: true })).toBeUndefined();
+    expect(chooseStartupCommand({ pickResume: false, pendingProposal: true, interactive: true })).toBe("/relationship review");
+    expect(chooseStartupCommand({ pickResume: true, pendingProposal: true, interactive: true })).toBe("/resume");
+    expect(chooseStartupCommand({ pickResume: true, pendingProposal: false, interactive: true })).toBe("/resume");
+  });
+
+  it("stdin이 TTY가 아니면 대기 제안이 있어도 관계 검토를 띄우지 않는다", () => {
+    expect(chooseStartupCommand({ pickResume: false, pendingProposal: true, interactive: false })).toBeUndefined();
   });
 
   it("--resume <id>는 고르기가 아니라서 대기 제안이 있으면 관계 검토가 뜬다", () => {
     const args = parseArgs(["--resume", "0f8fad5b-d9cb-469f-a165-70867728950e"]);
     expect(args.pickResume).toBeUndefined();
-    expect(chooseStartupCommand({ pickResume: args.pickResume === true, pendingProposal: true })).toBe("/relationship review");
+    expect(chooseStartupCommand({ pickResume: args.pickResume === true, pendingProposal: true, interactive: true })).toBe(
+      "/relationship review",
+    );
   });
 });
