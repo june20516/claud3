@@ -67,7 +67,7 @@ function setup(overrides: Partial<PersonaRuntimeDeps> = {}, start: Date = START)
   };
 }
 
-function prompt(text: string, source?: "user" | "system"): HookInput {
+function prompt(text: string, source?: "user" | "sdk" | "system"): HookInput {
   return { ...BASE, hook_event_name: "UserPromptSubmit", prompt: text, ...(source === undefined ? {} : { source }) };
 }
 
@@ -146,6 +146,17 @@ describe("createPersonaRuntime", () => {
     const { runtime, call } = setup();
     await call(prompt("이 멍청한", "system"));
     expect(runtime.snapshot().state.stress).toBe(0);
+  });
+
+  it("source가 sdk이거나 없어도 subagent 보고·작업 알림은 사용자 입력으로 치지 않는다", async () => {
+    const { runtime, call } = setup();
+    const handBack = '<agent-message from="a1">\n[Subagent hand-back] 보고\n  이 멍청한 코드\n(참고: diff만 읽었습니다)\n</agent-message>';
+    const sdkOutput = await call(prompt(handBack, "sdk"));
+    await call(prompt(handBack));
+    await call(prompt("<task-notification>\n이 멍청한 작업\n</task-notification>", "sdk"));
+    expect(runtime.snapshot().state.stress).toBe(0);
+    expect(runtime.snapshot().state.recentPrompts).toEqual([]);
+    expect(contextOf(sdkOutput)).not.toContain("사용자 행동");
   });
 
   it("저장이 실패하면 경고하고 대화는 계속한다", async () => {

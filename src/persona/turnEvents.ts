@@ -2,6 +2,7 @@ import type { PostToolUseFailureHookInput, PostToolUseHookInput } from "@anthrop
 import type { MoodEvent } from "./mood.js";
 import {
   ACTION_LINE_PATTERN,
+  INJECTED_PROMPT_PATTERN,
   INSULT_KEYWORDS,
   PRAISE_KEYWORDS,
   REPEAT_SIMILARITY,
@@ -43,6 +44,11 @@ export function bigramSimilarity(a: string, b: string): number {
     }
   }
   return shared / (left.size + right.size - shared);
+}
+
+/** subagent 보고·작업 알림처럼 하네스가 넣은 입력인지. 사용자 글 중간에 태그 이름이 나오는 것은 해당하지 않는다. */
+export function isInjectedPrompt(prompt: string): boolean {
+  return INJECTED_PROMPT_PATTERN.test(prompt);
 }
 
 function containsAny(text: string, keywords: readonly string[]): boolean {

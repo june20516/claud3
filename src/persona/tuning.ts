@@ -90,6 +90,9 @@ export const INSULT_KEYWORDS = ["멍청", "바보", "한심", "쓰레기", "꺼�
 
 export const TEST_COMMAND_PATTERN = /\b(npm (run )?test|vitest|jest|pytest|go test|cargo test)\b/;
 
+/** 하네스가 대화에 넣는 기계 입력(subagent 보고, 작업 완료 알림)의 시작. SDK 실행에서는 source가 system으로 오지 않아 본문으로도 가린다. */
+export const INJECTED_PROMPT_PATTERN = /^\s*<(?:agent-message\s|task-notification>)/;
+
 /** 줄 전체가 괄호인 행동 묘사 줄. 안쪽 문장이 1번 그룹이다. */
 export const ACTION_LINE_PATTERN = /^\s*\((.+)\)\s*$/;
 

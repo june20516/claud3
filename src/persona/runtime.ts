@@ -28,13 +28,13 @@ import type { TurnReport } from "./prompt.js";
 import { signalEvents } from "./signals.js";
 import type { SignalSources } from "./signals.js";
 import { MOOD_MARKERS, PRECOMPACT_WAIT_MS, RECORD_EVERY_TURNS, REPEAT_WINDOW_MS } from "./tuning.js";
-import { normalizePrompt, promptEvents, toolEvents, turnDurationEvents } from "./turnEvents.js";
+import { isInjectedPrompt, normalizePrompt, promptEvents, toolEvents, turnDurationEvents } from "./turnEvents.js";
 
 /** 반응 판단(최대 10초)과 sysctl을 기다릴 수 있도록 넉넉히 둔다. */
 const HOOK_TIMEOUT_SECONDS = 30;
 /** PreCompact 대기 시간 위에 더하는 훅 시간 제한 여유. */
 const HOOK_MARGIN_SECONDS = 5;
-/** 사용자가 직접 보낸 입력의 source. 작업 알림 같은 기계 입력은 수치를 바꾸지 않는다. */
+/** 사용자가 직접 보낸 입력의 source. 작업 알림 같은 기계 입력은 수치를 바꾸지 않는다(본문 검사는 isInjectedPrompt). */
 const USER_SOURCES = new Set([undefined, "user", "sdk"]);
 
 export interface PersonaSnapshot {
@@ -391,7 +391,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   function handle(input: HookInput): Promise<HookJSONOutput> {
     switch (input.hook_event_name) {
       case "UserPromptSubmit":
-        return onPrompt(input.prompt, USER_SOURCES.has(input.source));
+        return onPrompt(input.prompt, USER_SOURCES.has(input.source) && !isInjectedPrompt(input.prompt));
       case "PostToolUse":
       case "PostToolUseFailure":
         return onEvents(toolEvents(input));
