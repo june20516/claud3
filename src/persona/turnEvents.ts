@@ -3,6 +3,7 @@ import type { MoodEvent } from "./mood.js";
 import {
   ACTION_LINE_PATTERN,
   INJECTED_PROMPT_PATTERN,
+  QUOTED_SPAN_PATTERN,
   INSULT_KEYWORDS,
   PRAISE_KEYWORDS,
   REPEAT_SIMILARITY,
@@ -55,17 +56,18 @@ function containsAny(text: string, keywords: readonly string[]): boolean {
   return keywords.some((keyword) => text.includes(keyword));
 }
 
-/** 사용자 입력에서 반복·칭찬·욕 신호를 뽑는다. recentPrompts는 정규화된 최근 입력이다. */
+/** 사용자 입력에서 반복·칭찬·욕 신호를 뽑는다. 칭찬·욕은 인용 구간을 빼고 본다. recentPrompts는 정규화된 최근 입력이다. */
 export function promptEvents(prompt: string, recentPrompts: string[]): MoodEvent[] {
   const normalized = normalizePrompt(prompt);
   const events: MoodEvent[] = [];
   if (normalized !== "" && recentPrompts.some((recent) => bigramSimilarity(normalized, recent) >= REPEAT_SIMILARITY)) {
     events.push({ kind: "repeatedPrompt" });
   }
-  if (containsAny(normalized, PRAISE_KEYWORDS)) {
+  const spoken = normalized.replace(QUOTED_SPAN_PATTERN, " ");
+  if (containsAny(spoken, PRAISE_KEYWORDS)) {
     events.push({ kind: "praise" });
   }
-  if (containsAny(normalized, INSULT_KEYWORDS)) {
+  if (containsAny(spoken, INSULT_KEYWORDS)) {
     events.push({ kind: "insult" });
   }
   return events;

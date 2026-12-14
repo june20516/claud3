@@ -90,6 +90,9 @@ export const INSULT_KEYWORDS = ["멍청", "바보", "한심", "쓰레기", "꺼�
 
 export const TEST_COMMAND_PATTERN = /\b(npm (run )?test|vitest|jest|pytest|go test|cargo test)\b/;
 
+/** 칭찬·욕 검사에서 빼는 인용 구간(따옴표·백틱). 인용한 말은 사용자가 그 말을 한 것이 아니다. */
+export const QUOTED_SPAN_PATTERN = /"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|`[^`]*`/g;
+
 /** 하네스가 대화에 넣는 기계 입력(subagent 보고, 작업 완료 알림)의 시작. SDK 실행에서는 source가 system으로 오지 않아 본문으로도 가린다. */
 export const INJECTED_PROMPT_PATTERN = /^\s*<(?:agent-message\s|task-notification>)/;
 
