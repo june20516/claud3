@@ -1,6 +1,7 @@
 import type { ModelInfo, PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { HELP_TEXT, parseInput, runCommand } from "../src/commands.js";
+import { NO_PERSONA_MESSAGE } from "../src/persona/condition/report.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { CommandContext, ParsedInput } from "../src/commands.js";
 import type { SessionListItem } from "../src/sessionList.js";
@@ -417,5 +418,69 @@ describe("/compact", () => {
 
   it("도움말에 /compact가 있다", () => {
     expect(HELP_TEXT).toContain("/compact");
+  });
+});
+
+describe("/condition", () => {
+  it("명령으로 판정하고 도움말에 두 명령이 있다", () => {
+    expect(parseInput("/condition")).toEqual({ kind: "command", name: "condition", argument: "" });
+    expect(parseInput("/condition-create yuri")).toEqual({ kind: "command", name: "condition-create", argument: "yuri" });
+    expect(HELP_TEXT).toContain("  /condition       오늘 인격 컨디션 (인격을 켰을 때)");
+    expect(HELP_TEXT).toContain("  /condition-create [이름]  인격 컨디션 시트 만들기");
+  });
+
+  it("showCondition이 있으면 그 문자열을 출력한다", async () => {
+    const { context, printed } = createContext();
+    await runCommand(command("condition"), { ...context, showCondition: () => "오늘 컨디션\n  보통" });
+    expect(printed).toEqual(["오늘 컨디션\n  보통"]);
+  });
+
+  it("showCondition이 없으면 인격 없음 안내를 출력한다", async () => {
+    const { context, printed } = createContext();
+    await runCommand(command("condition"), context);
+    expect(printed).toEqual([NO_PERSONA_MESSAGE]);
+  });
+});
+
+describe("/condition-create", () => {
+  function conditionContext(overrides: Partial<CommandContext> = {}, busy = false) {
+    const created = createContext({ isBusy: busy });
+    const createConditionSheet = vi.fn(async (_name: string, _io: PersonaCreateIo) => {});
+    const askQuestions = vi.fn(async () => undefined);
+    const context: CommandContext = { ...created.context, createConditionSheet, askQuestions, ...overrides };
+    return { ...created, context, createConditionSheet, askQuestions };
+  }
+
+  it("인자가 없으면 지금 켜진 인격으로 만든다", async () => {
+    const controller = new AbortController();
+    const { context, createConditionSheet, askQuestions } = conditionContext({
+      currentPersonaName: "yuri",
+      commandSignal: controller.signal,
+    });
+    await runCommand(command("condition-create"), context);
+    const [name, io] = createConditionSheet.mock.calls[0]!;
+    expect(name).toBe("yuri");
+    expect(io.ask).toBe(askQuestions);
+    expect(io.signal).toBe(controller.signal);
+  });
+
+  it("인자가 있으면 그 이름을 쓴다", async () => {
+    const { context, createConditionSheet } = conditionContext({ currentPersonaName: "yuri" });
+    await runCommand({ kind: "command", name: "condition-create", argument: "rapi" }, context);
+    expect(createConditionSheet.mock.calls[0]![0]).toBe("rapi");
+  });
+
+  it("이름도 켜진 인격도 없으면 사용법", async () => {
+    const { context, printed, createConditionSheet } = conditionContext();
+    await runCommand(command("condition-create"), context);
+    expect(printed).toEqual(["사용법: /condition-create [이름] (인격을 켜고 실행했다면 생략 가능)"]);
+    expect(createConditionSheet).not.toHaveBeenCalled();
+  });
+
+  it("턴이 실행 중이면 시작하지 않는다", async () => {
+    const { context, printed, createConditionSheet } = conditionContext({ currentPersonaName: "yuri" }, true);
+    await runCommand(command("condition-create"), context);
+    expect(printed).toEqual(["턴이 끝난 뒤 다시 입력해 주세요"]);
+    expect(createConditionSheet).not.toHaveBeenCalled();
   });
 });

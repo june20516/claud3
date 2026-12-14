@@ -189,7 +189,7 @@ function generationPrompt(draft: PersonaDraft): string {
 }
 
 /** 바깥 신호를 따르는 새 AbortController. */
-function linkedAbortController(signal: AbortSignal): AbortController {
+export function linkedAbortController(signal: AbortSignal): AbortController {
   const controller = new AbortController();
   if (signal.aborted) {
     controller.abort();
@@ -458,13 +458,13 @@ export function answersToDraft(answers: UserQuestionAnswers, questions: UserQues
 // ── 흐름 ─────────────────────────────────────────────────
 
 /** 질문 하나를 묻고 고른 답을 돌려준다. 취소하면 undefined. */
-async function askOne(io: PersonaCreateIo, header: string, text: string, labels: string[]): Promise<string | undefined> {
+export async function askOne(io: PersonaCreateIo, header: string, text: string, labels: string[]): Promise<string | undefined> {
   const asked = question(header, text, labels.map((label) => option(label)));
   const answers = await io.ask({ questions: [asked] });
   return answers?.[asked.question];
 }
 
-function errorReason(error: unknown): string {
+export function errorReason(error: unknown): string {
   if (error instanceof OneShotQueryError) {
     return error.subtype;
   }
