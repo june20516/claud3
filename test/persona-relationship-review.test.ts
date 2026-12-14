@@ -21,6 +21,7 @@ const RULES: RelationshipRules = { ...structuredClone(DEFAULT_RELATIONSHIP_RULES
 const NOW = new Date("2026-12-14T10:00:00.000Z");
 const REWRITTEN = { text: "새 서술", evidence: ["새 근거"] };
 const LATER_MESSAGE = "제안은 그대로 두었어요. /relationship review로 다시 볼 수 있어요.";
+const REWRITTEN_LATER_MESSAGE = "새로 쓴 제안을 대기로 두었어요. /relationship review로 다시 볼 수 있어요.";
 
 function pending(text = "대기 서술", evidence: string[] = ["근거 하나", "근거 둘"]): StageProposal {
   return { stage: 1, text, evidence, createdAt: "2026-12-10T09:00:00.000Z", request: null };
@@ -199,8 +200,19 @@ describe("review", () => {
     const { io, printed, asked } = fakeIo(["다시 쓰기", "승인"], controller);
     await commands.review(io);
     expect(asked).toHaveLength(1);
-    expect(printed.at(-1)).toBe(LATER_MESSAGE);
+    expect(printed.at(-1)).toBe(REWRITTEN_LATER_MESSAGE);
     expect(disk.file.stages.approved).toEqual([]);
+    expect(disk.file.stages.pending?.text).toBe("새 서술");
+  });
+
+  it("묻다가 예상 못한 예외가 나면 이유를 알린다", async () => {
+    const { commands } = setup(fileWith(pending()));
+    const { io, printed } = fakeIo([]);
+    io.ask = async () => {
+      throw new Error("화면 오류");
+    };
+    await commands.review(io);
+    expect(printed.at(-1)).toBe("제안을 처리하지 못했어요: 화면 오류");
   });
 });
 
@@ -234,6 +246,16 @@ describe("recompute", () => {
     const { io, printed } = fakeIo(["다시 계산"]);
     await commands.recompute(io);
     expect(printed.at(-1)).toBe("다시 계산을 저장하지 못했어요: EACCES");
+  });
+
+  it("묻다가 예상 못한 예외가 나면 이유를 알린다", async () => {
+    const { commands } = setup(fileWithLedger());
+    const { io, printed } = fakeIo([]);
+    io.ask = async () => {
+      throw new Error("화면 오류");
+    };
+    await commands.recompute(io);
+    expect(printed.at(-1)).toBe("다시 계산하지 못했어요: 화면 오류");
   });
 
   it.each([["취소"], [undefined]])("%s이면 디스크를 바꾸지 않고 안내한다", async (answer) => {
