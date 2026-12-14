@@ -27,9 +27,9 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** 계산이 유한하지 않은 값(NaN·Infinity)이면 기본값을 쓴다. */
-function finiteOr(value: number, fallback: number): number {
-  return Number.isFinite(value) ? value : fallback;
+/** 유한하지 않은 값(NaN·Infinity)은 효과에서 빼고, 유한한 값만 돌려준다. 없으면 `fallback`. */
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
 function minutesOf(time: string): number {
@@ -111,8 +111,8 @@ export function computeCondition(input: ConditionInput): Condition {
   const elapsedDays = daysBetween(localDateKey(new Date(sheet.createdAt)), today);
   for (const cycle of sheet.cycles) {
     const angle = (2 * Math.PI * elapsedDays) / cycle.periodDays;
-    cycleStress += cycle.amplitude.stress * Math.sin(angle);
-    cycleDopamine += cycle.amplitude.dopamine * Math.sin(angle);
+    cycleStress += finiteOr(cycle.amplitude.stress * Math.sin(angle), 0);
+    cycleDopamine += finiteOr(cycle.amplitude.dopamine * Math.sin(angle), 0);
     sources.push(`주기 ${cycle.periodDays}일 ${Math.cos(angle) >= 0 ? "상승" : "하강"} 구간`);
   }
 
@@ -132,21 +132,18 @@ export function computeCondition(input: ConditionInput): Condition {
   let stressGain = 1;
   let dopamineGain = 1;
   for (const effect of effects) {
-    stress += effect.baseline?.stress ?? 0;
-    dopamine += effect.baseline?.dopamine ?? 0;
-    stressGain *= effect.stressGain ?? 1;
-    dopamineGain *= effect.dopamineGain ?? 1;
+    stress += finiteOr(effect.baseline?.stress, 0);
+    dopamine += finiteOr(effect.baseline?.dopamine, 0);
+    stressGain *= finiteOr(effect.stressGain, 1);
+    dopamineGain *= finiteOr(effect.dopamineGain, 1);
   }
 
   const limit = CONDITION_BASELINE_LIMIT;
   const [minGain, maxGain] = CONDITION_GAIN_RANGE;
   return {
-    baseline: {
-      stress: clamp(finiteOr(stress, 0), -limit, limit),
-      dopamine: clamp(finiteOr(dopamine, 0), -limit, limit),
-    },
-    stressGain: clamp(finiteOr(stressGain, 1), minGain, maxGain),
-    dopamineGain: clamp(finiteOr(dopamineGain, 1), minGain, maxGain),
+    baseline: { stress: clamp(stress, -limit, limit), dopamine: clamp(dopamine, -limit, limit) },
+    stressGain: clamp(stressGain, minGain, maxGain),
+    dopamineGain: clamp(dopamineGain, minGain, maxGain),
     notable,
     sources,
   };

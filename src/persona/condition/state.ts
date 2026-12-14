@@ -55,7 +55,7 @@ function parseActiveEvent(value: unknown): ActiveEvent | null | undefined {
   if (value === null) return null;
   if (!isRecord(value)) return undefined;
   const { id, startOn, endOn } = value;
-  if (!isString(id) || !isDate(startOn) || !isDate(endOn)) return undefined;
+  if (!isString(id) || id === "" || !isDate(startOn) || !isDate(endOn) || startOn > endOn) return undefined;
   return { id, startOn, endOn };
 }
 

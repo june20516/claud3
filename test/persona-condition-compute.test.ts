@@ -177,17 +177,30 @@ describe("computeCondition 시트 있음", () => {
     expect(compute(sheet, new Date(2026, 11, 22, 8, 0)).sources).toEqual(["주기 28일 하강 구간", "주기 7일 상승 구간"]);
   });
 
-  it("계산이 NaN이 되면 그 축은 기본값(기준점 0, 배율 1)을 쓴다", () => {
+  it("유한하지 않은 효과 하나만 건너뛰고 나머지는 그대로 쓴다", () => {
     // 검증을 통과한 시트에서는 생기지 않는 값을 일부러 넣어 방어를 확인한다.
     const broken = sheetOf({
       weekdays: { "1": { baseline: { stress: Number.NaN, dopamine: 7 }, stressGain: Number.NaN, dopamineGain: 1.5 } },
+      seasons: [{ months: [12], effect: { baseline: { stress: 6, dopamine: 0 }, stressGain: 1.25 } }],
     });
     const result = compute(broken, MONDAY_8);
-    expect(result.baseline).toEqual({ stress: 0, dopamine: 7 });
-    expect(result.stressGain).toBe(1);
+    expect(result.baseline).toEqual({ stress: 6, dopamine: 7 });
+    expect(result.stressGain).toBe(1.25);
     expect(result.dopamineGain).toBe(1.5);
+  });
 
-    const zeroPeriod = sheetOf({ cycles: [{ periodDays: 0, amplitude: { stress: 5, dopamine: 5 } }] });
-    expect(compute(zeroPeriod, MONDAY_8).baseline).toEqual({ stress: 0, dopamine: 0 });
+  it("주기 하나가 NaN이어도 요일 기준점과 다른 주기는 유지한다", () => {
+    const sheet = sheetOf({
+      createdAt: new Date(2026, 11, 8, 9, 0).toISOString(),
+      weekdays: { "1": { baseline: { stress: 3, dopamine: 2 } } },
+      cycles: [
+        { periodDays: 0, amplitude: { stress: 5, dopamine: 5 } },
+        { periodDays: 28, amplitude: { stress: 10, dopamine: 0 } },
+      ],
+    });
+    // 12-08 기준 d=6 → 28일 주기 sin(2π·6/28)
+    const result = compute(sheet, MONDAY_8);
+    expect(result.baseline.stress).toBeCloseTo(3 + 10 * Math.sin((2 * Math.PI * 6) / 28));
+    expect(result.baseline.dopamine).toBeCloseTo(2);
   });
 });

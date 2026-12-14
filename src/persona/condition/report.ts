@@ -45,6 +45,7 @@ export function formatConditionReport(input: ConditionReportInput): string {
       ` · 증가 배율 stress ${formatGain(condition.stressGain)}, dopamine ${formatGain(condition.dopamineGain)}`,
   );
   lines.push(`  반영: ${condition.sources.length > 0 ? condition.sources.join(", ") : "없음"}`);
-  lines.push(`  최근 ${OVERWORK_WINDOW_DAYS}일 무리한 날 ${Math.round(overworkScore(state, today) * OVERWORK_WINDOW_DAYS)}일`);
+  const overworkedDays = Math.round(overworkScore(state, today) * OVERWORK_WINDOW_DAYS);
+  lines.push(`  최근 ${OVERWORK_WINDOW_DAYS}일 무리한 날 ${overworkedDays}일`);
   return lines.join("\n");
 }

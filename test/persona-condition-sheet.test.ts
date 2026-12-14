@@ -172,6 +172,6 @@ describe("CONDITION_SHEET_DRAFT_SCHEMA", () => {
   it("weekdays는 0~6 속성을 가진다", () => {
     const properties = CONDITION_SHEET_DRAFT_SCHEMA.properties as Record<string, { properties: Record<string, unknown> }>;
     expect(Object.keys(properties.weekdays.properties)).toEqual(["0", "1", "2", "3", "4", "5", "6"]);
-    expect(Object.keys(properties)).not.toContain("version: 1이어야 합니다");
+    expect(Object.keys(properties)).not.toContain("version");
   });
 });

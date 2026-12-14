@@ -91,7 +91,7 @@ describe("holidayPhase", () => {
     expect(holidayPhase("2026-10-06", [])).toEqual({ phase: "after", name: "개천절" });
   });
 
-  it("개인 휴가가 묶음 상한(14일)보다 길어도 앞뒤 경계와 안쪽 판정이 일관된다", () => {
+  it("개인 휴가가 14일보다 길어도 앞뒤 경계와 안쪽 판정이 일관된다", () => {
     for (const length of [14, 15, 20, 30]) {
       const leave = Array.from({ length }, (_, i) => addDays("2031-03-04", i));
       const last = leave[length - 1];
@@ -102,5 +102,15 @@ describe("holidayPhase", () => {
       expect(holidayPhase(addDays(last, 1), leave)).toEqual({ phase: "after", name: "휴가" });
       expect(holidayPhase(addDays(last, 2), leave)).toBeNull();
     }
+  });
+
+  it("긴 휴가가 설날과 붙어도 묶음 이름은 기준일과 상관없이 같다", () => {
+    // 2027-01-11부터 40일 휴가는 2027 설 연휴(02-06~09)와 이어져 한 묶음(01-09~02-21)이 된다.
+    const leave = Array.from({ length: 40 }, (_, i) => addDays("2027-01-11", i));
+    expect(holidayPhase("2027-01-08", leave)).toEqual({ phase: "eve", name: "설날" });
+    for (let date = "2027-01-09"; date <= "2027-02-21"; date = addDays(date, 1)) {
+      expect(holidayPhase(date, leave)).toEqual({ phase: "day", name: "설날" });
+    }
+    expect(holidayPhase("2027-02-22", leave)).toEqual({ phase: "after", name: "설날" });
   });
 });

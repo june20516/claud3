@@ -1,7 +1,6 @@
 import type { ModelInfo, PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { HELP_TEXT, parseInput, runCommand } from "../src/commands.js";
-import { NO_PERSONA_MESSAGE } from "../src/persona/condition/report.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { CommandContext, ParsedInput } from "../src/commands.js";
 import type { SessionListItem } from "../src/sessionList.js";
@@ -438,7 +437,7 @@ describe("/condition", () => {
   it("showCondition이 없으면 인격 없음 안내를 출력한다", async () => {
     const { context, printed } = createContext();
     await runCommand(command("condition"), context);
-    expect(printed).toEqual([NO_PERSONA_MESSAGE]);
+    expect(printed).toEqual(["인격을 켜고(--persona) 실행했을 때만 쓸 수 있어요."]);
   });
 });
 

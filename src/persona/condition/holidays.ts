@@ -8,11 +8,10 @@ export interface Holiday {
 export type HolidayPhase = { phase: "eve" | "day" | "after"; name: string };
 
 /**
- * 묶음 하나가 가질 수 있는 최대 길이(일). 상한에 걸린 묶음은 기준일에 따라 start·end가 달라지지만,
- * eve·after는 쉬는 날이 아닌 오늘과 맞닿은 쪽 끝만 보고(그 끝은 항상 진짜 끝이다)
- * 쉬는 날 묶음에는 이름이 있는 날(휴가·공휴일)이 반드시 들어 있어 안쪽은 늘 day로 판정된다.
+ * 묶음 하나가 가질 수 있는 최대 길이(일). 무한 반복을 막는 안전장치일 뿐이라 현실의 묶음은 걸리지 않는다.
+ * 상한이 작으면 긴 묶음의 start·end·이름이 기준일마다 달라져 문구가 흔들리므로 1년으로 넉넉히 둔다.
  */
-const MAX_BUNDLE_DAYS = 14;
+const MAX_BUNDLE_DAYS = 366;
 const PERSONAL_LEAVE_NAME = "휴가";
 const PRIORITY_NAMES = ["설날", "추석"];
 

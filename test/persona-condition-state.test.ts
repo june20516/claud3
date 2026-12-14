@@ -226,6 +226,8 @@ describe("parseConditionState", () => {
     ["lastEventEndOn 날짜 형식 아님", { lastEventEndOn: "2026-1-5" }],
     ["activeEvent.startOn 날짜 형식 아님", { activeEvent: { id: "cold", startOn: "x", endOn: TODAY } }],
     ["activeEvent.endOn 없는 날짜", { activeEvent: { id: "cold", startOn: TODAY, endOn: "2026-13-01" } }],
+    ["activeEvent 시작이 끝보다 뒤", { activeEvent: { id: "cold", startOn: "2026-12-16", endOn: "2026-12-14" } }],
+    ["activeEvent id 빈 문자열", { activeEvent: { id: "", startOn: TODAY, endOn: TODAY } }],
     ["days[].date 날짜 형식 아님", { days: [{ date: "오늘", afterHoursTurns: 0, maxStress: 0 }] }],
     ["afterHoursTurns 음수", { days: [{ date: TODAY, afterHoursTurns: -1, maxStress: 0 }] }],
     ["afterHoursTurns 소수", { days: [{ date: TODAY, afterHoursTurns: 1.5, maxStress: 0 }] }],

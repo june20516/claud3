@@ -1,8 +1,8 @@
 import { isRecord } from "../guards.js";
 import type { UnknownRecord } from "../guards.js";
 import { charCount } from "../text.js";
-import { isDateKey } from "./dates.js";
 import { CONDITION_BASELINE_LIMIT, CONDITION_GAIN_RANGE } from "../tuning.js";
+import { isDateKey } from "./dates.js";
 
 export interface ConditionEffect {
   /** 감쇠 기준점에 더한다. 축마다 −40~40. */
