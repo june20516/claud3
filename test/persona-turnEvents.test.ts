@@ -5,6 +5,7 @@ import {
   isInjectedPrompt,
   normalizePrompt,
   promptEvents,
+  toneCandidates,
   toolEvents,
   turnDurationEvents,
 } from "../src/persona/turnEvents.js";
@@ -52,9 +53,22 @@ describe("promptEvents", () => {
     expect(promptEvents("점심 뭐 먹지", ["테스트 고쳐줘"])).toEqual([]);
   });
 
-  it("칭찬과 욕 키워드", () => {
-    expect(promptEvents("잘했어 고마워", [])).toEqual([{ kind: "praise" }]);
-    expect(promptEvents("이 멍청한 코드", [])).toEqual([{ kind: "insult" }]);
+  it("칭찬·욕 키워드는 더 이상 이벤트로 내지 않는다(대상 판단기로 넘긴다)", () => {
+    expect(promptEvents("잘했어 고마워", [])).toEqual([]);
+    expect(promptEvents("이 멍청한 코드", [])).toEqual([]);
+  });
+});
+
+describe("toneCandidates", () => {
+  it("칭찬과 욕 키워드를 후보로 잡는다", () => {
+    expect(toneCandidates("잘했어 고마워")).toEqual({ praise: true, insult: false });
+    expect(toneCandidates("이 멍청한 코드")).toEqual({ praise: false, insult: true });
+    expect(toneCandidates("잘했는데 바보 같은 실수")).toEqual({ praise: true, insult: true });
+    expect(toneCandidates("점심 뭐 먹지")).toEqual({ praise: false, insult: false });
+  });
+
+  it("행동 줄 안의 키워드는 무시한다", () => {
+    expect(toneCandidates("확인해 줘\n(멍청한 표정을 짓는다)")).toEqual({ praise: false, insult: false });
   });
 });
 

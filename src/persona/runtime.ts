@@ -6,8 +6,8 @@ import { formatConditionReport } from "./condition/report.js";
 import type { ConditionSheet } from "./condition/sheet.js";
 import { initialConditionState, recordStress, recordUserTurn, rollDay } from "./condition/state.js";
 import type { ConditionState } from "./condition/state.js";
-import { extractActionLines, resolveReactions } from "./actions.js";
-import type { ReactionJudge } from "./actions.js";
+import { extractActionLines, resolveReactions, resolveTone } from "./actions.js";
+import type { ReactionJudge, ToneJudge } from "./actions.js";
 import {
   advanceExtremeTurns,
   applyEvent,
@@ -30,7 +30,7 @@ import type { SignalSources } from "./signals.js";
 import { MOOD_MARKERS, PRECOMPACT_WAIT_MS, RECORD_EVERY_TURNS, REPEAT_WINDOW_MS } from "./tuning.js";
 import { isInjectedPrompt, normalizePrompt, promptEvents, toolEvents, turnDurationEvents } from "./turnEvents.js";
 
-/** 반응 판단(최대 10초)과 sysctl을 기다릴 수 있도록 넉넉히 둔다. */
+/** 반응 판단(최대 2번 × 10초, 대상 판단은 동시에 최대 10초)과 sysctl을 기다릴 수 있도록 넉넉히 둔다. */
 const HOOK_TIMEOUT_SECONDS = 30;
 /** PreCompact 대기 시간 위에 더하는 훅 시간 제한 여유. */
 const HOOK_MARGIN_SECONDS = 5;
@@ -74,6 +74,8 @@ export interface PersonaRuntimeDeps {
   saveMood: (state: MoodState) => Promise<void>;
   signalSources: (now: Date) => SignalSources;
   judge: ReactionJudge;
+  /** 칭찬·욕 키워드가 나온 입력에서 인격을 향한 말인지 판단한다. */
+  toneJudge: ToneJudge;
   clock: () => Date;
   onWarning: (message: string) => void;
   /** 없으면 기억 기능을 쓰지 않는다(훅·append가 지금과 같다). */
@@ -274,8 +276,14 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       conditionState = recordUserTurn(conditionState, localDateKey(now), afterHours);
       apply(signals, now, condition);
       apply(promptEvents(prompt, state.recentPrompts), now, condition);
+      const recentPrompts = state.recentPrompts;
       state = rememberPrompt(state, normalizePrompt(prompt));
-      const resolved = await resolveReactions(extractActionLines(prompt), profile, state, deps.judge);
+      // 두 판단은 각각 Haiku를 기다리므로 동시에 돌려 hook 시간 제한 안에 끝낸다.
+      const [toneEvents, resolved] = await Promise.all([
+        resolveTone(prompt, recentPrompts, profile, deps.toneJudge),
+        resolveReactions(extractActionLines(prompt), profile, state, deps.judge),
+      ]);
+      apply(toneEvents, now, condition);
       apply(resolved.events, now, condition);
       state = { ...state, learnedReactions: [...state.learnedReactions, ...resolved.learned] };
       actions = resolved.events.flatMap((event) => (event.kind === "userAction" ? [event] : []));

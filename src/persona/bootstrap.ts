@@ -1,6 +1,6 @@
 import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
-import { createReactionJudge } from "./actions.js";
+import { createReactionJudge, createToneJudge } from "./actions.js";
 import { selectStartupMemories } from "./memory/experience.js";
 import type { Experience } from "./memory/experience.js";
 import { loadMemories, readMemories, saveMemories } from "./memory/memoryStore.js";
@@ -97,6 +97,7 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
     saveMood: (next: MoodState) => saveMood(name, next, dir),
     signalSources: createSystemSignalSources,
     judge: createReactionJudge(deps.queryFn, deps.env, deps.onCost),
+    toneJudge: createToneJudge(deps.queryFn, deps.env, deps.onCost),
     clock,
     onWarning: deps.onWarning,
     condition: await openCondition(name, dir, deps),

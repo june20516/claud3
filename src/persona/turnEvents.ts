@@ -55,20 +55,25 @@ function containsAny(text: string, keywords: readonly string[]): boolean {
   return keywords.some((keyword) => text.includes(keyword));
 }
 
-/** 사용자 입력에서 반복·칭찬·욕 신호를 뽑는다. recentPrompts는 정규화된 최근 입력이다. */
+/** 사용자 입력의 반복 신호를 뽑는다. recentPrompts는 정규화된 최근 입력이다. 칭찬·욕은 toneCandidates로 후보만 잡는다. */
 export function promptEvents(prompt: string, recentPrompts: string[]): MoodEvent[] {
   const normalized = normalizePrompt(prompt);
-  const events: MoodEvent[] = [];
   if (normalized !== "" && recentPrompts.some((recent) => bigramSimilarity(normalized, recent) >= REPEAT_SIMILARITY)) {
-    events.push({ kind: "repeatedPrompt" });
+    return [{ kind: "repeatedPrompt" }];
   }
-  if (containsAny(normalized, PRAISE_KEYWORDS)) {
-    events.push({ kind: "praise" });
-  }
-  if (containsAny(normalized, INSULT_KEYWORDS)) {
-    events.push({ kind: "insult" });
-  }
-  return events;
+  return [];
+}
+
+/** 칭찬·욕 키워드가 나온 후보. 인격을 향한 말인지는 대상 판단기가 정한다. */
+export interface ToneCandidates {
+  praise: boolean;
+  insult: boolean;
+}
+
+/** 정규화한 입력(행동 줄 제외)에서 칭찬·욕 키워드 후보를 잡는다. */
+export function toneCandidates(prompt: string): ToneCandidates {
+  const normalized = normalizePrompt(prompt);
+  return { praise: containsAny(normalized, PRAISE_KEYWORDS), insult: containsAny(normalized, INSULT_KEYWORDS) };
 }
 
 function bashCommand(toolInput: unknown): string | undefined {

@@ -1,8 +1,15 @@
 import { readFileSync } from "node:fs";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createActionLineTracker, createReactionJudge, extractActionLines, resolveReactions } from "../src/persona/actions.js";
-import type { ReactionJudge } from "../src/persona/actions.js";
+import {
+  createActionLineTracker,
+  createReactionJudge,
+  createToneJudge,
+  extractActionLines,
+  resolveReactions,
+  resolveTone,
+} from "../src/persona/actions.js";
+import type { ReactionJudge, ToneJudge } from "../src/persona/actions.js";
 import { initialMood } from "../src/persona/mood.js";
 import { OneShotQueryError, runStructuredQuery } from "../src/persona/oneShot.js";
 import type { OneShotQueryFn } from "../src/persona/oneShot.js";
@@ -200,5 +207,135 @@ describe("createReactionJudge", () => {
     const { queryFn } = fakeQuery([successResult({ stress: "많이" })]);
     const judge = createReactionJudge(queryFn, {}, () => {});
     expect(await judge({ profile: PROFILE, state: STATE, action: "x", signal: new AbortController().signal })).toBeUndefined();
+  });
+});
+
+describe("resolveTone", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const RECENT = ["이전 입력"];
+
+  it("칭찬·욕 키워드가 없으면 판단기를 부르지 않고 이벤트도 없다", async () => {
+    const judge = vi.fn<ToneJudge>(async () => ({}));
+    expect(await resolveTone("점심 뭐 먹지", RECENT, PROFILE, judge)).toEqual([]);
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it("판단기에 인격·입력·최근 입력·후보를 넘기고, persona면 praise·insult 이벤트를 낸다", async () => {
+    const judge = vi.fn<ToneJudge>(async () => ({ praise: "persona", insult: "persona" }));
+    expect(await resolveTone("잘했는데 바보 같은 실수", RECENT, PROFILE, judge)).toEqual([
+      { kind: "praise" },
+      { kind: "insult" },
+    ]);
+    expect(judge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        profile: PROFILE,
+        prompt: "잘했는데 바보 같은 실수",
+        recentPrompts: RECENT,
+        candidates: { praise: true, insult: true },
+      }),
+    );
+  });
+
+  it("other·not_said는 반영하지 않는다", async () => {
+    expect(await resolveTone("우리 제미나이 멍청하다고 흉보자", [], PROFILE, async () => ({ insult: "other" }))).toEqual([]);
+    expect(await resolveTone("보고서에 '멍청한'이 왜 들어갔어", [], PROFILE, async () => ({ insult: "not_said" }))).toEqual([]);
+  });
+
+  it("후보별로 따로 반영한다(칭찬은 인격, 욕은 다른 대상)", async () => {
+    const judge: ToneJudge = async () => ({ praise: "persona", insult: "other" });
+    expect(await resolveTone("너는 잘했는데 제미나이는 멍청해", [], PROFILE, judge)).toEqual([{ kind: "praise" }]);
+  });
+
+  it("후보가 아닌 항목은 판단기가 persona라고 해도 반영하지 않는다", async () => {
+    const judge: ToneJudge = async () => ({ praise: "persona", insult: "persona" });
+    expect(await resolveTone("이 멍청한 코드", [], PROFILE, judge)).toEqual([{ kind: "insult" }]);
+  });
+
+  it("판단기가 실패하거나 undefined면 반영하지 않는다", async () => {
+    const failing: ToneJudge = async () => {
+      throw new Error("boom");
+    };
+    expect(await resolveTone("이 멍청한", [], PROFILE, failing)).toEqual([]);
+    expect(await resolveTone("이 멍청한", [], PROFILE, async () => undefined)).toEqual([]);
+  });
+
+  it("10초 안에 답하지 않으면 판단기를 abort하고 반영하지 않는다", async () => {
+    vi.useFakeTimers();
+    let aborted = false;
+    const hanging: ToneJudge = ({ signal }) =>
+      new Promise(() => {
+        signal.addEventListener("abort", () => {
+          aborted = true;
+        });
+      });
+    const pending = resolveTone("이 멍청한", [], PROFILE, hanging);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await pending).toEqual([]);
+    expect(aborted).toBe(true);
+  });
+});
+
+describe("createToneJudge", () => {
+  const params = {
+    profile: PROFILE,
+    prompt: "우리 제미나이 멍청하다고 흉보자",
+    recentPrompts: ["제미나이가 또 틀렸어"],
+    candidates: { praise: false, insult: true },
+    signal: new AbortController().signal,
+  };
+
+  it("Haiku·도구 없음·설정 격리·JSON schema로 묻고 후보별 대상을 읽는다", async () => {
+    const { queryFn, calls } = fakeQuery([successResult({ insult: "other" }, 0.002)]);
+    const costs: number[] = [];
+    const judge = createToneJudge(queryFn, { ANTHROPIC_API_KEY: "k" }, (usd) => costs.push(usd));
+
+    expect(await judge(params)).toEqual({ insult: "other" });
+    expect(costs).toEqual([0.002]);
+    expect(calls[0]!.options).toMatchObject({
+      model: "claude-haiku-5-5",
+      tools: [],
+      settingSources: [],
+      persistSession: false,
+      maxTurns: 3,
+      env: { ANTHROPIC_API_KEY: "k" },
+      outputFormat: { type: "json_schema" },
+    });
+    const prompt = calls[0]!.prompt;
+    expect(prompt).toContain(PROFILE.displayName);
+    expect(prompt).toContain(PROFILE.name);
+    expect(prompt).toContain("우리 제미나이 멍청하다고 흉보자");
+    expect(prompt).toContain("제미나이가 또 틀렸어");
+  });
+
+  it("schema에는 후보인 항목만 묻는다", async () => {
+    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
+    await createToneJudge(queryFn, {}, () => {})(params);
+    const format = calls[0]!.options.outputFormat;
+    expect(format).toMatchObject({ schema: { required: ["insult"] } });
+    expect(JSON.stringify(format)).not.toContain("praise");
+  });
+
+  it("긴 입력은 1000자로 자른다", async () => {
+    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
+    await createToneJudge(queryFn, {}, () => {})({ ...params, prompt: `멍청${"가".repeat(2_000)}` });
+    expect(calls[0]!.prompt).toContain("가".repeat(998));
+    expect(calls[0]!.prompt).not.toContain("가".repeat(999));
+  });
+
+  it("출력 형식이 틀리면 undefined, 모르는 값만 빠뜨린다", async () => {
+    const wrong = fakeQuery([successResult("persona")]);
+    expect(await createToneJudge(wrong.queryFn, {}, () => {})(params)).toBeUndefined();
+    const unknownValue = fakeQuery([successResult({ insult: "maybe" })]);
+    expect(await createToneJudge(unknownValue.queryFn, {}, () => {})(params)).toEqual({});
+  });
+
+  it("실패 결과여도 쓴 비용을 기록하고 던진다", async () => {
+    const { queryFn } = fakeQuery([message({ type: "result", subtype: "error_max_turns", total_cost_usd: 0.004 })]);
+    const costs: number[] = [];
+    await expect(createToneJudge(queryFn, {}, (usd) => costs.push(usd))(params)).rejects.toThrow();
+    expect(costs).toEqual([0.004]);
   });
 });

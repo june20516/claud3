@@ -32,10 +32,10 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/persona/text.ts` | 코드 포인트 단위 자르기·글자 수(`sliceChars`·`charCount`) |
 | `src/persona/profile.ts` | `PersonaProfile`·`PersonaDraft` 타입, 인격 파일 검증(`unknown`에서 좁힘), 초안 필드 걸러내기 |
 | `src/persona/mood.ts` | 기분 상태 머신 (I/O 없음): 이벤트 적용(민감도·증가분 배율·반복 체감·커플링·업무 시간 상한, 기억 회상 `recall`), 감쇠(기준점 `MoodBaseline`을 향함, 기본 0), 방향·세기, 부호 전환. 반복 체감은 `DAMPED_EVENT_KINDS`만 `repeatFactor`로 줄인다 |
-| `src/persona/turnEvents.ts` | 입력 반복(bigram 유사도)·칭찬·욕(따옴표·백틱 인용 구간은 뺌), 도구 성공·실패·테스트 통과, 느린 턴 → 이벤트, 하네스가 넣은 입력(subagent 보고·작업 알림) 판별 `isInjectedPrompt` (I/O 없음). 런타임은 source와 이 판별을 함께 보고 사용자 입력만 수치에 반영한다 |
+| `src/persona/turnEvents.ts` | 입력 반복(bigram 유사도), 칭찬·욕 키워드 후보(`toneCandidates`, 이벤트는 대상 판단기가 정함), 도구 성공·실패·테스트 통과, 느린 턴 → 이벤트, 하네스가 넣은 입력(subagent 보고·작업 알림) 판별 `isInjectedPrompt` (I/O 없음). 런타임은 source와 이 판별을 함께 보고 사용자 입력만 수치에 반영한다 |
 | `src/persona/signals.ts` | 시각·요일·업무 시간·쉰 시간, 메모리 여유율(darwin은 `sysctl kern.memorystatus_level`)·CPU 부하 → 이벤트 |
 | `src/persona/oneShot.ts` | 도구를 제한한 one-shot `query()`와 `structured_output`(없으면 결과 글의 JSON)·비용 읽기 |
-| `src/persona/actions.ts` | 행동 줄 `(…)` 추출(코드 블록 제외), 반응 찾기(인격 반응 → 기억 → Haiku 판단, 10초 시간 제한) |
+| `src/persona/actions.ts` | 행동 줄 `(…)` 추출(코드 블록 제외), 반응 찾기(인격 반응 → 기억 → Haiku 판단, 10초 시간 제한), 대상 판단기(`resolveTone`·`createToneJudge`: 키워드 후보가 있을 때만 Haiku가 인격을 향한 말인지 `persona`·`other`·`not_said`로 판단, `persona`만 praise·insult, 실패·시간 초과면 미반영) |
 | `src/persona/prompt.ts` | 시스템 append(인격 소개·규칙, 시작 기억 `## 기억`)와 턴별 `[이름 상태]` 문구(떠오른 기억 포함, 첫 줄 방향 뒤에 컨디션 `notable` 문구) (I/O 없음) |
 | `src/persona/store.ts` | `<configDir>/personas/`의 인격·기분 파일 읽기/쓰기, 깨진 기분 파일은 `.broken`으로. 인격 목록에서 `.mood.json`·`.memories.json`·`.condition-sheet.json`·`.condition-state.json`은 뺀다 |
 | `src/persona/memory/experience.ts` | 기억 타입·검증, 합치기·개수 정리, 시작 기억 선택, 턴별 회상(bigram), 회상 이벤트, 구간 기분 요약 (I/O 없음) |
@@ -43,7 +43,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/persona/memory/recordPrompt.ts` | 기억 기록 Haiku 프롬프트(선정 기준·중요도), JSON schema, 출력 해석 (I/O 없음) |
 | `src/persona/memory/memoryStore.ts` | `<이름>.memories.json` 읽기·저장. 저장은 `<파일>.lock` 디렉터리 잠금(최대 3초 대기, 10초 넘은 잠금은 치움) 안에서 디스크와 합치고 오래된 세션을 정리해 쓴다. 깨진 파일은 `.broken`으로 |
 | `src/persona/memory/recorder.ts` | 세션 등록·커서, 기록 대기열(한 번에 하나, 같은 세션 합치기, `urgent` 요청은 맨 앞), 기록 전 디스크 커서 반영, 구간 기준 경험 id, Haiku 호출, 실패 3회 포기, 따라잡기. 경고는 한 번, 기억 내용은 화면에 내지 않는다 |
-| `src/persona/runtime.ts` | SDK hooks(`UserPromptSubmit`·`PostToolUse(Failure)`·`Stop`, 기억이 있으면 `PreCompact`·`SessionEnd`)로 기분 갱신·저장·주입, 직렬화, 예외 격리, 구독. 컨디션: 입력·도구 훅·`Stop` 등 기분을 갱신하는 모든 훅에서 하루 굴림(`rollDay`)·컨디션 계산(기준점·배율은 감쇠·이벤트에 반영), 종류별 반복 창(30분, 메모리에만 둠), 하루 요약(업무 시간 밖 턴·최대 stress), 바뀐 상태 저장(실패해도 턴은 계속), `setConditionSheet`·`conditionReport`(`/condition`용). 계산·저장 경고는 런타임당 한 번. 기억: 세션 등록, 10턴·압축 직전(최대 20초 대기)·`/clear`에 기록 요청(기분 대기열 밖), 회상, 기분 표시점 |
+| `src/persona/runtime.ts` | SDK hooks(`UserPromptSubmit`·`PostToolUse(Failure)`·`Stop`, 기억이 있으면 `PreCompact`·`SessionEnd`)로 기분 갱신·저장·주입, 사용자 입력에서 대상 판단과 행동 반응 판단을 동시에(`Promise.all`) 돌려 반복 → 대상 판단 → 행동 반응 순서로 적용, 직렬화, 예외 격리, 구독. 컨디션: 입력·도구 훅·`Stop` 등 기분을 갱신하는 모든 훅에서 하루 굴림(`rollDay`)·컨디션 계산(기준점·배율은 감쇠·이벤트에 반영), 종류별 반복 창(30분, 메모리에만 둠), 하루 요약(업무 시간 밖 턴·최대 stress), 바뀐 상태 저장(실패해도 턴은 계속), `setConditionSheet`·`conditionReport`(`/condition`용). 계산·저장 경고는 런타임당 한 번. 기억: 세션 등록, 10턴·압축 직전(최대 20초 대기)·`/clear`에 기록 요청(기분 대기열 밖), 회상, 기분 표시점 |
 | `src/persona/bootstrap.ts` | `--persona` 이름으로 인격·기분·기억을 읽어 기록기와 런타임 생성, 시작 따라잡기(백그라운드), 실패 문구. 기억 파일을 읽지 못하면 경고 후 기억 없이 연다. 컨디션 시트·상태도 읽어 런타임에 넘기고(`extraHolidays`·`random` 주입), 읽지 못하면 경고 후 컨디션 없이 열며 상태는 저장하지 않는다 |
 | `src/persona/validateFile.ts` | `--validate-persona`: 인격 파일 검사(`validateProfile` + 파일 이름과 `name` 일치), 종료 코드 0·1·2와 stderr 줄 (API 키·SDK·네트워크 없음) |
 | `src/persona/create.ts` | `/persona-create` 흐름: 참고 자료 → 조사(WebSearch·WebFetch만, 설정 격리) → 설문 → 생성 → 확인·저장 |
