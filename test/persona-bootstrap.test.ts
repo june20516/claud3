@@ -172,6 +172,29 @@ describe("openPersona", () => {
       expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
     });
 
+    it("읽기 실패로 연 뒤 setConditionSheet를 부르면 저장을 켜고 평소 보고를 낸다", async () => {
+      await saveFixture();
+      await mkdir(conditionSheetPath("rapi", dir));
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, random: () => 0.99 });
+      if (!result.ok) throw new Error("열려야 합니다");
+      const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
+      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
+      const send = (prompt: string) =>
+        hook.call(
+          undefined,
+          { hook_event_name: "UserPromptSubmit", prompt, session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
+          undefined,
+          { signal: new AbortController().signal },
+        );
+      await send("안녕");
+      await expect(readFile(conditionStatePath("rapi", dir), "utf8")).rejects.toThrow();
+      await result.runtime.setConditionSheet(sheet);
+      await send("다음");
+      const saved = JSON.parse(await readFile(conditionStatePath("rapi", dir), "utf8")) as { rolledOn: string };
+      expect(saved.rolledOn).toBe("2026-12-14");
+      expect(await result.runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+    });
+
     it("시트는 정상이고 상태만 읽지 못하면 경고 한 번 후 컨디션 없이 열고 상태를 저장하지 않는다", async () => {
       await saveFixture();
       await saveConditionSheet(sheet, dir);

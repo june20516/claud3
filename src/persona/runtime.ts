@@ -57,7 +57,10 @@ export interface PersonaConditionDeps {
   /** config.json의 개인 휴가 날짜. */
   extraHolidays: readonly string[];
   random: () => number;
-  /** 시작할 때 컨디션 파일을 읽지 못해 컨디션 없이 열었으면 그 이유. `/condition`이 시트 없음 대신 알린다. */
+  /**
+   * 시작할 때 컨디션 파일을 읽지 못해 컨디션 없이 열었으면 그 이유. 이 값이 있는 동안 상태를 저장하지 않고,
+   * `/condition`은 시트 없음 대신 이 이유를 알린다. setConditionSheet가 지우고 저장을 켠다.
+   */
   disabledReason?: string;
 }
 
@@ -135,6 +138,8 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   let savedConditionState = conditionState;
   let conditionWarned = false;
   let conditionSaveWarned = false;
+  /** 시작 때 컨디션 파일을 읽지 못한 이유. 있는 동안은 읽지 못한 파일을 덮어쓰지 않도록 저장하지 않는다. */
+  let disabledReason = conditionDeps.disabledReason;
   /** 반복 체감용 종류별 최근 적용 시각(ms). 메모리에만 두고 재시작하면 비운다. */
   const appliedTimes = new Map<MoodEventKind, number[]>();
 
@@ -236,7 +241,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
 
   /** 시트가 있고 컨디션 상태가 바뀌었으면 저장한다. */
   async function saveCondition(): Promise<void> {
-    if (sheet === null || conditionState === savedConditionState) {
+    if (sheet === null || disabledReason !== undefined || conditionState === savedConditionState) {
       return;
     }
     const saving = conditionState;
@@ -448,12 +453,14 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       serialize(async () => {
         sheet = next;
         conditionState = initialConditionState();
+        // 새 시트는 옛 상태 파일을 지운 뒤 들어오므로, 읽지 못했던 파일을 덮어쓸 걱정 없이 저장을 켠다.
+        disabledReason = undefined;
         await saveCondition();
       }),
     conditionReport: () =>
       serialize(async () => {
-        if (sheet === null && conditionDeps.disabledReason !== undefined) {
-          return conditionDisabledMessage(conditionDeps.disabledReason);
+        if (disabledReason !== undefined) {
+          return conditionDisabledMessage(disabledReason);
         }
         const now = deps.clock();
         let report: string;

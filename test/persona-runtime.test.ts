@@ -729,6 +729,16 @@ describe("컨디션 연결", () => {
     expect(await runtime.conditionReport()).toBe("컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작했어요: 권한 없음");
   });
 
+  it("저장이 꺼진 동안은 상태를 저장하지 않고, setConditionSheet 뒤부터 저장하고 평소 보고를 낸다", async () => {
+    const { runtime, call, savedStates } = withCondition({ disabledReason: "권한 없음" });
+    await call(prompt("안녕"));
+    expect(savedStates).toHaveLength(0);
+    await runtime.setConditionSheet(sheetOf());
+    await call(prompt("다음"));
+    expect(savedStates.at(-1)?.rolledOn).toBe("2026-12-14");
+    expect(await runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+  });
+
   it("conditionReport는 시트가 없으면 안내 문구, 있으면 오늘 컨디션을 낸다", async () => {
     expect(await setup().runtime.conditionReport()).toBe(NO_SHEET_MESSAGE);
     expect(await withCondition().runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
