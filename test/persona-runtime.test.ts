@@ -903,13 +903,22 @@ describe("관계 연결", () => {
   });
 
   it("함께한 날 저장이 reject해도 한 번만 경고하고 턴은 그대로다", async () => {
-    const { call, warnings } = withRelationship(
-      { addTogetherDay: () => Promise.reject(new Error("저장 고장")) },
+    const rejectedDays: string[] = [];
+    const { call, warnings, setTime } = withRelationship(
+      {
+        addTogetherDay: (date) => {
+          rejectedDays.push(date);
+          return Promise.reject(new Error("저장 고장"));
+        },
+      },
       new Date(2026, 11, 14, 23, 59),
     );
     expect(contextOf(await call(prompt("안녕")))).toMatch(/^\[라피 상태\]/);
-    await call(prompt("다음"));
+    // 다음 날로 넘겨 저장(과 reject)이 실제로 두 번 일어나게 한다.
+    setTime(new Date(2026, 11, 15, 0, 1));
+    expect(contextOf(await call(prompt("다음")))).toMatch(/^\[라피 상태\]/);
     await new Promise((resolve) => setImmediate(resolve));
+    expect(rejectedDays).toEqual(["2026-12-14", "2026-12-15"]);
     expect(warnings).toEqual(["인격 관계 처리 오류: 저장 고장"]);
   });
 

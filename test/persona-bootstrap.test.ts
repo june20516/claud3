@@ -35,18 +35,28 @@ function deps(dir: string) {
   };
 }
 
+async function readRelationshipFile(dir: string, name: string): Promise<RelationshipFile> {
+  return JSON.parse(await readFile(relationshipPath(name, dir), "utf8")) as RelationshipFile;
+}
+
 /**
- * 프롬프트 훅이 백그라운드로 시작한 함께한 날 저장이 끝날 때까지 기다린다.
+ * 관계 파일 잠금 디렉터리가 사라질 때까지 기다린다. 디스크에 쓴 뒤에도 잠금을 치우는 일이 남아 있어,
  * 기다리지 않으면 afterEach의 임시 디렉터리 삭제와 겹쳐 ENOTEMPTY가 날 수 있다.
- * 디스크에 날짜가 들어간 뒤에도 잠금 디렉터리를 치우는 일이 남아 있어 잠금이 사라질 때까지 본다.
+ * 백그라운드 저장이 디스크에 보인 뒤에 불러야 한다(그 전에는 잠금을 아직 잡지 않았을 수 있다).
  */
-async function waitForRelationshipIdle(dir: string, name: string, date: string): Promise<void> {
-  const filePath = relationshipPath(name, dir);
+async function waitForRelationshipUnlocked(dir: string, name: string): Promise<void> {
+  const lockPath = `${relationshipPath(name, dir)}.lock`;
   await vi.waitFor(async () => {
-    const saved = JSON.parse(await readFile(filePath, "utf8")) as RelationshipFile;
-    expect(saved.togetherDays).toContain(date);
-    await expect(readdir(`${filePath}.lock`)).rejects.toThrow();
+    await expect(readdir(lockPath)).rejects.toThrow();
   });
+}
+
+/** 프롬프트 훅이 백그라운드로 시작한 함께한 날 저장이 끝날 때까지 기다린다. */
+async function waitForRelationshipIdle(dir: string, name: string, date: string): Promise<void> {
+  await vi.waitFor(async () => {
+    expect((await readRelationshipFile(dir, name)).togetherDays).toContain(date);
+  });
+  await waitForRelationshipUnlocked(dir, name);
 }
 
 describe("openPersona", () => {
@@ -337,7 +347,10 @@ describe("openPersona", () => {
           yield {
             type: "result",
             subtype: "success",
-            structured_output: { experiences: [{ summary: "칭찬을 들었다", feeling: "…흥.", importance: 2 }] },
+            // 관계 변화를 넣어 기록 뒤 관계 저장이 디스크에 보이게 한다(그 뒤 잠금 정리를 기다린다).
+            structured_output: {
+              experiences: [{ summary: "칭찬을 들었다", feeling: "…흥.", importance: 2, intimacy: 1, trust: 0 }],
+            },
             total_cost_usd: 0.001,
           } as unknown as SDKMessage;
         })(),
@@ -348,7 +361,9 @@ describe("openPersona", () => {
         const { file } = await loadMemories("rapi", dir);
         expect(file.experiences.map((item) => item.summary)).toEqual(["칭찬을 들었다"]);
         expect(file.sessions[0]?.cursor).toBe("m2");
+        expect((await readRelationshipFile(dir, "rapi")).entries).toHaveLength(1);
       });
+      await waitForRelationshipUnlocked(dir, "rapi");
       expect(readMessages).toHaveBeenCalledWith("old", "/other/project");
       expect(queryFn).toHaveBeenCalledTimes(1);
     });
@@ -530,6 +545,7 @@ describe("openPersona", () => {
         const saved = await readRelationship();
         expect(saved.entries.map((entry) => entry.id)).toEqual([recorded?.id]);
       });
+      await waitForRelationshipUnlocked(dir, "rapi");
     });
 
     it("기억 파일을 읽지 못해도 관계가 붙어 함께한 날을 기록한다", async () => {
