@@ -30,6 +30,7 @@ const SHEET_MAX_TURNS = 3;
 /** 첫 생성과 검증 실패 뒤 다시 요청 한 번. */
 const GENERATION_ATTEMPTS = 2;
 const CANCELLED = "컨디션 시트 만들기를 취소했어요";
+const TIMEOUT_REASON = `시간 초과(${SHEET_TIMEOUT_MS / 1000}초)`;
 const SAVE = "저장";
 const REGENERATE = "다시 만들기";
 const CANCEL = "취소";
@@ -94,7 +95,12 @@ async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: 
   let reason = "";
   for (let attempt = 0; attempt < GENERATION_ATTEMPTS; attempt += 1) {
     const abortController = linkedAbortController(signal);
-    const timer = setTimeout(() => abortController.abort(), SHEET_TIMEOUT_MS);
+    // 사용자 취소·일반 실패와 구분해 시간 초과 문구를 내려고 남긴다.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abortController.abort();
+    }, SHEET_TIMEOUT_MS);
     const options: Options = {
       model: SHEET_MODEL,
       tools: [],
@@ -122,7 +128,7 @@ async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: 
       if (error instanceof OneShotQueryError) {
         deps.onCost(error.costUsd);
       }
-      return { ok: false, reason: errorReason(error) };
+      return { ok: false, reason: timedOut ? TIMEOUT_REASON : errorReason(error) };
     } finally {
       clearTimeout(timer);
     }

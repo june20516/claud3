@@ -320,8 +320,8 @@ describe("createConditionSheet", () => {
       await vi.advanceTimersByTimeAsync(1);
       await pending;
       expect(captured?.signal.aborted).toBe(true);
-      // 실패 문구의 이유는 호출이 던진 오류 메시지를 errorReason으로 옮긴 것이다.
-      expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 가짜 호출이 abort로 끊김");
+      // 시간 초과로 끊긴 것은 SDK abort 메시지 대신 시간 초과로 알린다.
+      expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 시간 초과(60초)");
       expect(await exists(conditionSheetPath("rapi", dir))).toBe(false);
     } finally {
       vi.useRealTimers();
