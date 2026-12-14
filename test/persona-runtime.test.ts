@@ -622,6 +622,41 @@ describe("컨디션 연결", () => {
     expect(warnings).toEqual(["인격 컨디션 상태 저장 오류: disk full"]);
   });
 
+  it("굴림이 아니라 컨디션 계산 자체가 던져도 한 번만 경고하고 시트 없이 계산한다", async () => {
+    const sheet = sheetOf({ weekdays: { "1": { stressGain: 2 } } });
+    Object.defineProperty(sheet, "daily", {
+      get() {
+        throw new Error("계산 고장");
+      },
+    });
+    const { runtime, call, warnings } = withCondition({ sheet }, MONDAY, { toneJudge: towardPersona });
+    expect(firstLine(await call(prompt("이 멍청한")))).toMatch(/^\[라피 상태\]/);
+    const reason = runtime.snapshot().state.recentReasons.find((item) => item.text === "욕설");
+    expect(reason?.stress).toBeCloseTo(12);
+    await call(prompt("다음"));
+    expect(warnings).toEqual(["인격 컨디션 계산 오류: 계산 고장"]);
+  });
+
+  it("컨디션 상태 저장이 실패하면 다음 commit에서 상태가 바뀌지 않았어도 다시 저장한다", async () => {
+    const savedStates: ConditionState[] = [];
+    let failing = true;
+    const { call } = withCondition({
+      saveState: async (state) => {
+        if (failing) {
+          throw new Error("disk full");
+        }
+        savedStates.push(state);
+      },
+    });
+    await call(prompt("안녕"));
+    expect(savedStates).toHaveLength(0);
+    failing = false;
+    // 기계 입력은 컨디션 상태를 바꾸지 않으므로, 저장은 앞에서 실패한 상태를 다시 쓰는 것이다.
+    await call(prompt("작업 알림", "system"));
+    expect(savedStates).toHaveLength(1);
+    expect(savedStates[0]?.rolledOn).toBe("2026-12-14");
+  });
+
   it("setConditionSheet 뒤 다음 입력부터 새 시트를 쓰고 상태를 비워 그날 다시 굴린다", async () => {
     const { runtime, call } = withCondition({ random: () => 0 });
     expect(firstLine(await call(prompt("안녕")))).not.toContain("감기");
