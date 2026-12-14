@@ -12,6 +12,7 @@ import { openPersona } from "./persona/bootstrap.js";
 import { createConditionSheet } from "./persona/condition/create.js";
 import { createPersona } from "./persona/create.js";
 import { validatePersonaFile } from "./persona/validateFile.js";
+import type { PersonaRelationship } from "./persona/relationship/review.js";
 import type { PersonaRuntime } from "./persona/runtime.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
 import { Session } from "./session.js";
@@ -117,6 +118,21 @@ export function parseArgs(argv: string[]): CliArgs {
   };
 }
 
+/**
+ * 시작 때 자동으로 실행할 명령. 세션 고르기가 우선이고, 대기 중인 관계 제안은 파일에 남아 다음 세션에 뜬다.
+ * stdin이 TTY가 아니면(interactive가 거짓) 답할 사람이 없으니 관계 검토를 띄우지 않는다.
+ */
+export function chooseStartupCommand(input: {
+  pickResume: boolean;
+  pendingProposal: boolean;
+  interactive: boolean;
+}): string | undefined {
+  if (input.pickResume) {
+    return "/resume";
+  }
+  return input.pendingProposal && input.interactive ? "/relationship review" : undefined;
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   let args: CliArgs;
   try {
@@ -163,6 +179,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   const env = { ...process.env, ANTHROPIC_API_KEY: apiKey };
   let persona: PersonaRuntime | undefined;
+  let relationship: PersonaRelationship | undefined;
   if (args.persona !== undefined) {
     const opened = await openPersona(args.persona, {
       queryFn: query,
@@ -176,6 +193,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       return 1;
     }
     persona = opened.runtime;
+    relationship = opened.relationship;
     setActionLineStyling(true);
   }
 
@@ -203,6 +221,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     resume: args.resume,
     loadHistory: (sessionId) => loadHistoryLines(sessionId),
   });
+  const startupCommand = chooseStartupCommand({
+    pickResume: args.pickResume === true,
+    pendingProposal: relationship?.hasPendingProposal() ?? false,
+    interactive: process.stdin.isTTY === true,
+  });
   await ui.run(session, {
     commandContext: {
       session,
@@ -211,6 +234,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(persona === undefined
         ? {}
         : { showCondition: () => persona.conditionReport(), currentPersonaName: persona.snapshot().profile.name }),
+      ...(relationship === undefined ? {} : { relationship }),
       createConditionSheet: (name, io) =>
         createConditionSheet(name, io, {
           queryFn: query,
@@ -226,7 +250,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       createPersona: (name, io) =>
         createPersona(name, io, { queryFn: query, env, onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)), clock: () => new Date() }),
     },
-    ...(args.pickResume === true ? { startupCommand: "/resume" } : {}),
+    ...(startupCommand === undefined ? {} : { startupCommand }),
     readWorkspace: () => readWorkspaceInfo({ cwd: process.cwd() }),
     recordUsage: (costUsd) => addUsage(costUsd),
     ...(persona === undefined ? {} : { persona }),

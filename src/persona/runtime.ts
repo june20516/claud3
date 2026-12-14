@@ -25,6 +25,9 @@ import type { MemoryRecorder } from "./memory/recorder.js";
 import type { PersonaProfile } from "./profile.js";
 import { buildSystemAppend, buildTurnContext, DIRECTION_LABELS } from "./prompt.js";
 import type { TurnReport } from "./prompt.js";
+import { combineGains, relationshipGains } from "./relationship/compute.js";
+import type { GainPair } from "./relationship/compute.js";
+import type { RelationshipSnapshot } from "./relationship/ledger.js";
 import { signalEvents } from "./signals.js";
 import type { SignalSources } from "./signals.js";
 import { MOOD_MARKERS, PRECOMPACT_WAIT_MS, RECORD_EVERY_TURNS, REPEAT_WINDOW_MS } from "./tuning.js";
@@ -73,6 +76,15 @@ const NO_CONDITION_DEPS: PersonaConditionDeps = {
   random: Math.random,
 };
 
+export interface PersonaRelationshipDeps {
+  /** 지금의 관계 스냅샷. 세션 중 갱신되면 다음 이벤트부터 새 값을 쓴다. */
+  snapshot: () => RelationshipSnapshot;
+  /** 함께한 날(로컬 YYYY-MM-DD)을 원장에 넣는다. reject하지 않는다. */
+  addTogetherDay: (date: string) => Promise<void>;
+  /** 시스템 append의 "## 지금의 관계" 서술. 세션 시작 때 정한다. */
+  stageText: string | null;
+}
+
 export interface PersonaRuntimeDeps {
   profile: PersonaProfile;
   initialState: MoodState;
@@ -87,6 +99,8 @@ export interface PersonaRuntimeDeps {
   memory?: PersonaMemoryDeps;
   /** 없으면 시트 없는 컨디션(요일 stress 배율만)으로 동작한다. */
   condition?: PersonaConditionDeps;
+  /** 없으면 관계 배율 1, 함께한 날 없음, 관계 서술 없음. */
+  relationship?: PersonaRelationshipDeps;
 }
 
 export interface PersonaRuntime {
@@ -142,6 +156,10 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   let disabledReason = conditionDeps.disabledReason;
   /** 반복 체감용 종류별 최근 적용 시각(ms). 메모리에만 두고 재시작하면 비운다. */
   const appliedTimes = new Map<MoodEventKind, number[]>();
+  const { relationship } = deps;
+  /** 이번 실행에서 함께한 날로 알린 날짜. */
+  const notedTogetherDays = new Set<string>();
+  let relationshipWarned = false;
 
   const snapshot = (): PersonaSnapshot => ({ profile, state, reading: readMood(state.stress, state.dopamine) });
 
@@ -194,6 +212,45 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     }
   }
 
+  function warnRelationship(error: unknown): void {
+    if (!relationshipWarned) {
+      relationshipWarned = true;
+      deps.onWarning(`인격 관계 처리 오류: ${errorText(error)}`);
+    }
+  }
+
+  /** 관계 민감도 대상 이벤트면 컨디션 배율에 관계 배율을 곱한다. 스냅샷 예외는 경고하고 컨디션 배율만 쓴다. */
+  function gainsFor(kind: MoodEventKind, condition: Condition): GainPair {
+    const conditionGains = { stressGain: condition.stressGain, dopamineGain: condition.dopamineGain };
+    if (relationship === undefined) {
+      return conditionGains;
+    }
+    try {
+      const current = relationship.snapshot();
+      if (!current.rules.sensitivity.events.includes(kind)) {
+        return conditionGains;
+      }
+      return combineGains(conditionGains, relationshipGains(current));
+    } catch (error) {
+      warnRelationship(error);
+      return conditionGains;
+    }
+  }
+
+  /** 사용자 입력이 들어온 날을 실행당 날짜별 한 번 알린다. 관계 저장이 기분 대기열을 막지 않도록 기다리지 않는다. */
+  function noteTogetherDay(now: Date): void {
+    const today = localDateKey(now);
+    if (relationship === undefined || notedTogetherDays.has(today)) {
+      return;
+    }
+    notedTogetherDays.add(today);
+    try {
+      void relationship.addTogetherDay(today).catch(warnRelationship);
+    } catch (error) {
+      warnRelationship(error);
+    }
+  }
+
   /** 기분이 바뀐 뒤 오늘 최대 stress를 남긴다. */
   function noteStress(now: Date): void {
     conditionState = recordStress(conditionState, localDateKey(now), state.stress);
@@ -215,11 +272,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   function apply(events: MoodEvent[], now: Date, condition: Condition): void {
     for (const event of events) {
       const repeatCount = takeRepeatCount(event.kind, now);
-      const next = applyEvent(state, event, profile, now, {
-        stressGain: condition.stressGain,
-        dopamineGain: condition.dopamineGain,
-        repeatCount,
-      });
+      const next = applyEvent(state, event, profile, now, { ...gainsFor(event.kind, condition), repeatCount });
       mark(state, next, now);
       // 도구 성공은 너무 잦아 실제 원인을 밀어내므로 상태 블록의 원인에는 넣지 않는다.
       if (next.recentReasons !== state.recentReasons && event.kind !== "toolSuccess") {
@@ -285,6 +338,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       // workHours가 없으면 isWorkTime이 false라, 업무 시간 밖으로 세지 않도록 따로 막는다.
       const afterHours = profile.workHours !== null && !isWorkTime(profile.workHours, now);
       conditionState = recordUserTurn(conditionState, localDateKey(now), afterHours);
+      noteTogetherDay(now);
       apply(signals, now, condition);
       apply(promptEvents(prompt, state.recentPrompts), now, condition);
       const recentPrompts = state.recentPrompts;
@@ -441,7 +495,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   const baseHooks = { UserPromptSubmit: matcher, PostToolUse: matcher, PostToolUseFailure: matcher, Stop: matcher };
 
   return {
-    systemAppend: buildSystemAppend(profile, memory?.startup),
+    systemAppend: buildSystemAppend(profile, memory?.startup, relationship?.stageText ?? null),
     hooks: memory === undefined ? baseHooks : { ...baseHooks, PreCompact: memoryMatcher, SessionEnd: memoryMatcher },
     snapshot,
     subscribe(listener) {

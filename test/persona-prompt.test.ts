@@ -180,3 +180,29 @@ describe("buildTurnContext 컨디션 문구", () => {
     expect(text.split("\n")[0]).toBe("[라피 상태] 방향: 평온. stress +5, dopamine −3.");
   });
 });
+
+describe("지금의 관계", () => {
+  const STAGE_TEXT = "이제 선배가 바쁠 때 말을 줄여 줄 줄 안다.";
+
+  it("서술이 null이면 append가 그대로", () => {
+    expect(buildSystemAppend(PROFILE, undefined, null)).toBe(buildSystemAppend(PROFILE));
+  });
+
+  it("서술이 있으면 관계 줄 바로 뒤, 말투 예시 앞에 단락을 넣는다", () => {
+    const lines = buildSystemAppend(PROFILE, undefined, STAGE_TEXT).split("\n");
+    const relationshipLine = lines.findIndex((line) => line.startsWith("사용자와의 관계: "));
+    expect(lines.slice(relationshipLine + 1, relationshipLine + 6)).toEqual([
+      "",
+      "## 지금의 관계",
+      STAGE_TEXT,
+      "",
+      "## 말투 예시",
+    ]);
+  });
+
+  it("기억 단락과 함께 써도 둘 다 들어간다", () => {
+    const append = buildSystemAppend(PROFILE, { memories: [memory()] }, STAGE_TEXT);
+    expect(append).toContain(`## 지금의 관계\n${STAGE_TEXT}\n`);
+    expect(append).toContain("## 기억\n");
+  });
+});

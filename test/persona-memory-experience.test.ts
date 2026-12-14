@@ -56,6 +56,23 @@ describe("parseMemoryFile", () => {
     expect(parseMemoryFile(JSON.parse(JSON.stringify(original)))).toEqual(original);
   });
 
+  it("relationship은 −3~3 정수일 때만 유지한다", () => {
+    const parse = (relationship: unknown) =>
+      parseMemoryFile({ version: 1, experiences: [{ ...experience(), relationship }], sessions: [] })?.experiences[0];
+    expect(parse({ intimacy: 1, trust: -2 })?.relationship).toEqual({ intimacy: 1, trust: -2 });
+    for (const bad of [{ intimacy: 5, trust: 0 }, { intimacy: "1", trust: 0 }, { intimacy: 1.5, trust: 0 }, { intimacy: 1 }, "x"]) {
+      const parsed = parse(bad);
+      expect(parsed?.id).toBe(experience().id);
+      expect(parsed).not.toHaveProperty("relationship");
+    }
+  });
+
+  it("relationship이 없는 옛 경험도 그대로 읽는다", () => {
+    const parsed = parseMemoryFile({ version: 1, experiences: [experience()], sessions: [] });
+    expect(parsed?.experiences[0]).toEqual(experience());
+    expect(parsed?.experiences[0]).not.toHaveProperty("relationship");
+  });
+
   it("최상위 형식이 틀리면 undefined", () => {
     expect(parseMemoryFile({ experiences: [], sessions: [] })).toBeUndefined();
     expect(parseMemoryFile({ version: 1, experiences: "x", sessions: [] })).toBeUndefined();

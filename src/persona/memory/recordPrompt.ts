@@ -2,10 +2,13 @@ import { isRecord } from "../guards.js";
 import type { PersonaProfile } from "../profile.js";
 import { sliceChars } from "../text.js";
 import { FEELING_MAX, SUMMARY_MAX } from "../tuning.js";
-import type { Experience, SegmentMood } from "./experience.js";
+import { isRelationshipAxis } from "./experience.js";
+import type { Experience, RelationshipDelta, SegmentMood } from "./experience.js";
 import type { Segment } from "./segment.js";
 
 const MAX_RECORDED = 3;
+
+const RELATIONSHIP_AXIS_SCHEMA = { type: "integer", enum: [-3, -2, -1, 0, 1, 2, 3] } as const;
 
 export const RECORD_SCHEMA = {
   type: "object",
@@ -19,8 +22,10 @@ export const RECORD_SCHEMA = {
           summary: { type: "string" },
           feeling: { type: "string" },
           importance: { type: "integer", enum: [1, 2, 3] },
+          intimacy: RELATIONSHIP_AXIS_SCHEMA,
+          trust: RELATIONSHIP_AXIS_SCHEMA,
         },
-        required: ["summary", "feeling", "importance"],
+        required: ["summary", "feeling", "importance", "intimacy", "trust"],
         additionalProperties: false,
       },
     },
@@ -36,7 +41,7 @@ export interface RecordPromptInput {
   recentSummaries: string[];
 }
 
-export type RecordedItem = Pick<Experience, "summary" | "feeling" | "importance">;
+export type RecordedItem = Pick<Experience, "summary" | "feeling" | "importance"> & { relationship: RelationshipDelta };
 
 function section(title: string, lines: string[]): string[] {
   return ["", `## ${title}`, ...lines];
@@ -71,6 +76,11 @@ export function buildRecordPrompt({ profile, segment, mood, recentSummaries }: R
       `- summary: 무슨 일이 있었는지 사실만, ${SUMMARY_MAX}자 이내, "…했다"처럼 과거형으로.`,
       `- feeling: ${name}의 말투로 쓴 한 줄 소감, ${FEELING_MAX}자 이내.`,
     ]),
+    ...section("관계 변화", [
+      "- intimacy(친밀도, −3~3 정수): 함께 한 일로 편해지거나 멀어진 정도. 예: 밤새 같이 버그를 잡음 +, 농담을 주고받음 +, 차갑게 대함 −.",
+      "- trust(신뢰, −3~3 정수): 믿고 맡기거나 믿음이 깨진 정도. 예: 맡긴 일을 끝까지 해냄 +, 실수를 감싸 줌 +, 무시하거나 함부로 대함 −.",
+      "- 대부분의 일은 0이다. 큰 값은 드물게.",
+    ]),
   ];
   if (recentSummaries.length > 0) {
     lines.push(...section("이미 기억하는 일 (같은 종류는 고르지 않는다)", recentSummaries.map((summary) => `- ${summary}`)));
@@ -94,14 +104,20 @@ function parseItem(value: unknown): RecordedItem | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const { summary, feeling, importance } = value;
+  const { summary, feeling, importance, intimacy, trust } = value;
   if (typeof summary !== "string" || summary.trim() === "" || typeof feeling !== "string") {
     return undefined;
   }
   if (importance !== 1 && importance !== 2 && importance !== 3) {
     return undefined;
   }
-  return { summary: sliceChars(summary.trim(), SUMMARY_MAX), feeling: sliceChars(feeling.trim(), FEELING_MAX), importance };
+  return {
+    summary: sliceChars(summary.trim(), SUMMARY_MAX),
+    feeling: sliceChars(feeling.trim(), FEELING_MAX),
+    importance,
+    // 값이 없거나 범위 밖이면 그 축만 0으로 둔다.
+    relationship: { intimacy: isRelationshipAxis(intimacy) ? intimacy : 0, trust: isRelationshipAxis(trust) ? trust : 0 },
+  };
 }
 
 /** 형식이 아예 틀리면 undefined(실패). 깨진 항목은 버리고 유효한 앞 3개, 긴 글은 자른다. */

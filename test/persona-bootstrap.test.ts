@@ -6,18 +6,57 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPersona } from "../src/persona/bootstrap.js";
 import type { OneShotQueryFn } from "../src/persona/oneShot.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
+import type { PersonaRuntime } from "../src/persona/runtime.js";
 import { loadMemories, memoriesPath, saveMemories } from "../src/persona/memory/memoryStore.js";
 import { emptyMemoryFile } from "../src/persona/memory/experience.js";
 import { saveProfile } from "../src/persona/store.js";
 import { conditionSheetPath, conditionStatePath, saveConditionSheet } from "../src/persona/condition/store.js";
 import type { ConditionSheet } from "../src/persona/condition/sheet.js";
+import { localDateKey } from "../src/persona/condition/dates.js";
+import { emptyRelationshipFile } from "../src/persona/relationship/ledger.js";
+import type { RelationshipFile } from "../src/persona/relationship/ledger.js";
+import { DEFAULT_RELATIONSHIP_RULES } from "../src/persona/relationship/rules.js";
+import { relationshipPath, relationshipRulesPath } from "../src/persona/relationship/store.js";
 
 const unusedQuery: OneShotQueryFn = () => {
   throw new Error("query should not be called");
 };
 
 function deps(dir: string) {
-  return { queryFn: unusedQuery, env: {}, onCost: () => {}, onWarning: () => {}, dir, readMessages: async () => [] };
+  return {
+    queryFn: unusedQuery,
+    env: {},
+    onCost: () => {},
+    onWarning: () => {},
+    dir,
+    readMessages: async () => [],
+    // 테스트가 실제 ~/.config/claud3의 전역 규칙을 읽지 않게 한다.
+    globalRulesPath: join(dir, "relationship-rules.json"),
+  };
+}
+
+async function readRelationshipFile(dir: string, name: string): Promise<RelationshipFile> {
+  return JSON.parse(await readFile(relationshipPath(name, dir), "utf8")) as RelationshipFile;
+}
+
+/**
+ * 관계 파일 잠금 디렉터리가 사라질 때까지 기다린다. 디스크에 쓴 뒤에도 잠금을 치우는 일이 남아 있어,
+ * 기다리지 않으면 afterEach의 임시 디렉터리 삭제와 겹쳐 ENOTEMPTY가 날 수 있다.
+ * 백그라운드 저장이 디스크에 보인 뒤에 불러야 한다(그 전에는 잠금을 아직 잡지 않았을 수 있다).
+ */
+async function waitForRelationshipUnlocked(dir: string, name: string): Promise<void> {
+  const lockPath = `${relationshipPath(name, dir)}.lock`;
+  await vi.waitFor(async () => {
+    await expect(readdir(lockPath)).rejects.toThrow();
+  });
+}
+
+/** 프롬프트 훅이 백그라운드로 시작한 함께한 날 저장이 끝날 때까지 기다린다. */
+async function waitForRelationshipIdle(dir: string, name: string, date: string): Promise<void> {
+  await vi.waitFor(async () => {
+    expect((await readRelationshipFile(dir, name)).togetherDays).toContain(date);
+  });
+  await waitForRelationshipUnlocked(dir, name);
 }
 
 describe("openPersona", () => {
@@ -147,6 +186,7 @@ describe("openPersona", () => {
       );
       const saved = JSON.parse(await readFile(conditionStatePath("rapi", dir), "utf8")) as { rolledOn: string };
       expect(saved.rolledOn).toBe("2026-12-14");
+      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
     });
 
     it("깨진 상태 파일은 .broken으로 옮기고 경고 후 연다", async () => {
@@ -193,6 +233,7 @@ describe("openPersona", () => {
       const saved = JSON.parse(await readFile(conditionStatePath("rapi", dir), "utf8")) as { rolledOn: string };
       expect(saved.rolledOn).toBe("2026-12-14");
       expect(await result.runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);
+      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
     });
 
     it("시트는 정상이고 상태만 읽지 못하면 경고 한 번 후 컨디션 없이 열고 상태를 저장하지 않는다", async () => {
@@ -216,6 +257,7 @@ describe("openPersona", () => {
       expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
       expect(await readdir(conditionStatePath("rapi", dir))).toEqual([]);
       expect((await readdir(dir)).filter((name) => name.includes("condition-state"))).toEqual(["rapi.condition-state.json"]);
+      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
     });
 
     it("기억 파일을 읽지 못해 기억 없이 여는 경로에서도 컨디션이 붙는다", async () => {
@@ -305,7 +347,10 @@ describe("openPersona", () => {
           yield {
             type: "result",
             subtype: "success",
-            structured_output: { experiences: [{ summary: "칭찬을 들었다", feeling: "…흥.", importance: 2 }] },
+            // 관계 변화를 넣어 기록 뒤 관계 저장이 디스크에 보이게 한다(그 뒤 잠금 정리를 기다린다).
+            structured_output: {
+              experiences: [{ summary: "칭찬을 들었다", feeling: "…흥.", importance: 2, intimacy: 1, trust: 0 }],
+            },
             total_cost_usd: 0.001,
           } as unknown as SDKMessage;
         })(),
@@ -316,7 +361,9 @@ describe("openPersona", () => {
         const { file } = await loadMemories("rapi", dir);
         expect(file.experiences.map((item) => item.summary)).toEqual(["칭찬을 들었다"]);
         expect(file.sessions[0]?.cursor).toBe("m2");
+        expect((await readRelationshipFile(dir, "rapi")).entries).toHaveLength(1);
       });
+      await waitForRelationshipUnlocked(dir, "rapi");
       expect(readMessages).toHaveBeenCalledWith("old", "/other/project");
       expect(queryFn).toHaveBeenCalledTimes(1);
     });
@@ -333,6 +380,219 @@ describe("openPersona", () => {
         expect(file.sessions[0]?.lastReadAt).not.toBeNull();
       });
       expect(queryFn).not.toHaveBeenCalled();
+    });
+  });
+  describe("관계", () => {
+    const now = new Date(2026, 11, 14, 10, 0);
+
+    async function saveFixture(): Promise<void> {
+      const profile = JSON.parse(await readFile(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8")) as PersonaProfile;
+      await saveProfile(profile, dir);
+    }
+
+    async function readRelationship(): Promise<RelationshipFile> {
+      return JSON.parse(await readFile(relationshipPath("rapi", dir), "utf8")) as RelationshipFile;
+    }
+
+    async function writeRelationship(file: RelationshipFile): Promise<void> {
+      await writeFile(relationshipPath("rapi", dir), JSON.stringify(file), "utf8");
+    }
+
+    /** 1단계에 올라 있는 기본 규칙 관계 파일. */
+    function stageOneFile(): RelationshipFile {
+      const base = emptyRelationshipFile(DEFAULT_RELATIONSHIP_RULES);
+      return { ...base, snapshot: { ...base.snapshot, intimacy: 25, trust: 20, stage: 1 } };
+    }
+
+    async function sendPrompt(runtime: PersonaRuntime, prompt: string): Promise<void> {
+      const hook = runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
+      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
+      await hook.call(
+        undefined,
+        { hook_event_name: "UserPromptSubmit", prompt, session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
+        undefined,
+        { signal: new AbortController().signal },
+      );
+    }
+
+    it("관계 파일이 없으면 시작값으로 열고 관계 단락을 넣지 않으며 파일을 만들지 않는다", async () => {
+      await saveFixture();
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(result.runtime.systemAppend).not.toContain("## 지금의 관계");
+      expect(result.relationship.report()).toContain("친밀도 10");
+      await expect(readFile(relationshipPath("rapi", dir), "utf8")).rejects.toThrow();
+    });
+
+    it("1단계 확정 서술이 있으면 append에 그 서술을 넣는다", async () => {
+      await saveFixture();
+      const file = stageOneFile();
+      // 1단계가 확정돼 있어 needsProposal이 거짓이다(시작 때 백그라운드 제안·쓰기 없음).
+      await writeRelationship({
+        ...file,
+        stages: {
+          ...file.stages,
+          approved: [{ stage: 1, text: "툴툴대지만 먼저 챙겨 주는 사이.", approvedAt: "2026-12-01T00:00:00.000Z", evidence: [] }],
+        },
+      });
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      expect(result.ok && result.runtime.systemAppend).toContain("## 지금의 관계\n툴툴대지만 먼저 챙겨 주는 사이.");
+    });
+
+    it("인격별 규칙이 바뀌었으면 이력에 남기고 수치는 그대로 둔다", async () => {
+      await saveFixture();
+      // 0단계라 시작 때 단계 서술 제안을 만들지 않는다(테스트 뒤 백그라운드 쓰기 없음).
+      const base = emptyRelationshipFile(DEFAULT_RELATIONSHIP_RULES);
+      await writeRelationship({ ...base, snapshot: { ...base.snapshot, intimacy: 15, trust: 12 } });
+      await writeFile(relationshipRulesPath("rapi", dir), JSON.stringify({ experience: { negativeFactor: 0.7 } }), "utf8");
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      expect(result.ok).toBe(true);
+      const saved = await readRelationship();
+      expect(saved.history.at(-1)?.kind).toBe("rulesChanged");
+      expect(saved.history.at(-1)?.detail).toContain("experience.negativeFactor 0.5 → 0.7");
+      expect(saved.snapshot.rules.experience.negativeFactor).toBe(0.7);
+      expect(saved.snapshot).toMatchObject({ intimacy: 15, trust: 12, stage: 0 });
+    });
+
+    it("규칙의 단계가 줄면 시작 때 단계를 다시 정해 낡은 대기를 띄우지 않고 낮아진 단계 서술을 넣는다", async () => {
+      await saveFixture();
+      const base = emptyRelationshipFile(DEFAULT_RELATIONSHIP_RULES);
+      const approvedAt = "2026-12-01T00:00:00.000Z";
+      // 2단계가 확정돼 있어 다시 정한 뒤에도 needsProposal이 거짓이다(시작 때 백그라운드 제안·쓰기 없음).
+      await writeRelationship({
+        ...base,
+        snapshot: { ...base.snapshot, intimacy: 80, trust: 40, stage: 3 },
+        stages: {
+          ...base.stages,
+          approved: [
+            { stage: 2, text: "서로 편하게 농담하는 사이.", approvedAt, evidence: [] },
+            { stage: 3, text: "무엇이든 털어놓는 사이.", approvedAt, evidence: [] },
+          ],
+          pending: { stage: 3, text: "새 3단계 서술.", evidence: [], createdAt: "2026-12-13T00:00:00.000Z", request: null },
+        },
+      });
+      await writeFile(relationshipRulesPath("rapi", dir), JSON.stringify({ stages: [20, 45] }), "utf8");
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!result.ok) throw new Error("열려야 합니다");
+
+      expect((await readRelationship()).snapshot.stage).toBe(2);
+      expect(result.relationship.hasPendingProposal()).toBe(false);
+      expect(result.runtime.systemAppend).toContain("## 지금의 관계\n서로 편하게 농담하는 사이.");
+      expect(result.runtime.systemAppend).not.toContain("무엇이든 털어놓는 사이.");
+
+      const printed: string[] = [];
+      await result.relationship.review({
+        print: (text) => printed.push(text),
+        signal: new AbortController().signal,
+        ask: async (request) => ({ [request.questions[0]!.question]: "승인" }),
+      });
+      expect(printed.at(-1)).toBe("승인했어요. 3단계에 오르면 반영돼요.");
+      await waitForRelationshipUnlocked(dir, "rapi");
+    });
+
+    it("규칙 파일 경고를 onWarning으로 알린다", async () => {
+      await saveFixture();
+      await writeFile(join(dir, "relationship-rules.json"), "{", "utf8");
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, onWarning: (text) => warnings.push(text) });
+      expect(result.ok).toBe(true);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/^관계 규칙 파일을 무시해요 \(.*relationship-rules\.json\): JSON 형식 오류/);
+    });
+
+    it("깨진 관계 파일은 .broken으로 옮기고 경고 후 연다", async () => {
+      await saveFixture();
+      await writeFile(relationshipPath("rapi", dir), "{", "utf8");
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, onWarning: (text) => warnings.push(text) });
+      expect(result.ok).toBe(true);
+      expect(warnings).toEqual(["관계 파일이 깨져 새로 시작합니다"]);
+      expect(await readFile(`${relationshipPath("rapi", dir)}.broken`, "utf8")).toBe("{");
+    });
+
+    it("관계 파일을 읽지 못하면 경고하고 관계 없이 연다", async () => {
+      await saveFixture();
+      const plain = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!plain.ok) throw new Error("열려야 합니다");
+      await mkdir(relationshipPath("rapi", dir));
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, onWarning: (text) => warnings.push(text) });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/^관계 파일을 읽지 못해 이번 실행은 관계 없이 시작합니다: .*EISDIR/);
+      expect(result.relationship.report()).toMatch(/^관계 파일을 읽지 못해 이번 실행은 관계 없이 시작했어요: .*EISDIR/);
+      expect(result.relationship.hasPendingProposal()).toBe(false);
+      expect(result.runtime.systemAppend).toBe(plain.runtime.systemAppend);
+    });
+
+    it("대기 제안이 있는 파일이면 hasPendingProposal이 참이다", async () => {
+      await saveFixture();
+      const file = stageOneFile();
+      // 대기 제안이 있어 needsProposal이 거짓이다(시작 때 백그라운드 제안·쓰기 없음).
+      await writeRelationship({
+        ...file,
+        stages: {
+          ...file.stages,
+          pending: { stage: 1, text: "조금 가까워진 사이.", evidence: [], createdAt: "2026-12-13T00:00:00.000Z", request: null },
+        },
+      });
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      expect(result.ok && result.relationship.hasPendingProposal()).toBe(true);
+    });
+
+    it("기억을 따라잡아 기록하면 그 경험이 관계 원장에 들어간다", async () => {
+      await saveFixture();
+      const trackedSession = {
+        sessionId: "old",
+        cwd: "/other/project",
+        cursor: null,
+        failures: 0,
+        lastSeenAt: new Date().toISOString(),
+        lastReadAt: null,
+        recordedUntil: new Date().toISOString(),
+      };
+      await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [trackedSession] }, dir);
+      const queryFn = vi.fn(() =>
+        (async function* () {
+          yield {
+            type: "result",
+            subtype: "success",
+            structured_output: {
+              experiences: [{ summary: "밤새 같이 버그를 잡았다", feeling: "…피곤해요.", importance: 2, intimacy: 3, trust: 0 }],
+            },
+            total_cost_usd: 0.001,
+          } as unknown as SDKMessage;
+        })(),
+      );
+      const message = (type: "user" | "assistant", uuid: string, text: string): SessionMessage => ({
+        type,
+        uuid,
+        session_id: "old",
+        message: { role: type, content: type === "user" ? text : [{ type: "text", text }] },
+        parent_tool_use_id: null,
+        parent_agent_id: null,
+      });
+      const readMessages = async () => [message("user", "m1", "버그 잡자"), message("assistant", "m2", "…네.")];
+      await openPersona("rapi", { ...deps(dir), queryFn, readMessages });
+      await vi.waitFor(async () => {
+        const { file: memories } = await loadMemories("rapi", dir);
+        const recorded = memories.experiences[0];
+        expect(recorded?.summary).toBe("밤새 같이 버그를 잡았다");
+        const saved = await readRelationship();
+        expect(saved.entries.map((entry) => entry.id)).toEqual([recorded?.id]);
+      });
+      await waitForRelationshipUnlocked(dir, "rapi");
+    });
+
+    it("기억 파일을 읽지 못해도 관계가 붙어 함께한 날을 기록한다", async () => {
+      await saveFixture();
+      await mkdir(memoriesPath("rapi", dir));
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(result.relationship.report()).toContain("친밀도 10");
+      await sendPrompt(result.runtime, "안녕");
+      await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
+      expect((await readRelationship()).togetherDays).toEqual([localDateKey(now)]);
     });
   });
 });

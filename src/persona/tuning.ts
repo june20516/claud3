@@ -119,3 +119,20 @@ export const REPEAT_DAMPING = 0.5;
 /** 시트 초안 one-shot 예산(USD)과 시간 제한. */
 export const SHEET_BUDGET_USD = 0.1;
 export const SHEET_TIMEOUT_MS = 60_000;
+
+// 관계(친밀도·신뢰). 규칙 기본값은 relationship/rules.ts에 있다.
+/** 관계 이력 보관 개수. */
+export const RELATIONSHIP_HISTORY_MAX = 20;
+/** 하루 상한용 `gainsByDay` 보관 일수. */
+export const RELATIONSHIP_GAIN_DAYS = 8;
+/** 단계 서술 생성 연속 실패 후 다음 단계 전까지 포기하는 횟수. */
+export const STAGE_PROPOSAL_MAX_FAILURES = 3;
+/** 서술 생성에 넣는 기억 수(중요도·최근 순). */
+export const STAGE_PROPOSAL_MEMORIES = 15;
+/** 단계 서술 최대 글자 수. */
+export const STAGE_TEXT_MAX = 200;
+/** 단계 서술 근거 기억 수. */
+export const STAGE_EVIDENCE_MAX = 3;
+/** 단계 서술 one-shot 예산(USD)과 시간 제한. */
+export const PROPOSAL_BUDGET_USD = 0.05;
+export const PROPOSAL_TIMEOUT_MS = 60_000;

@@ -493,3 +493,78 @@ describe("/condition-create", () => {
     expect(createConditionSheet).not.toHaveBeenCalled();
   });
 });
+
+describe("/relationship", () => {
+  function relationshipContext(overrides: Partial<CommandContext> = {}, busy = false) {
+    const created = createContext({ isBusy: busy });
+    const relationship = {
+      report: vi.fn(() => "관계 보고"),
+      review: vi.fn(async (_io: PersonaCreateIo) => {}),
+      recompute: vi.fn(async (_io: PersonaCreateIo) => {}),
+    };
+    const askQuestions = vi.fn(async () => undefined);
+    const context: CommandContext = { ...created.context, relationship, askQuestions, ...overrides };
+    return { ...created, context, relationship, askQuestions };
+  }
+
+  it("parseInput은 relationship 명령으로 읽고 HELP_TEXT에 세 줄이 있다", () => {
+    expect(parseInput("/relationship review")).toEqual({ kind: "command", name: "relationship", argument: "review" });
+    expect(HELP_TEXT).toContain("  /relationship    인격과의 관계 수치·단계 (인격을 켰을 때)");
+    expect(HELP_TEXT).toContain("  /relationship review     대기 중인 관계 단계 제안 보기");
+    expect(HELP_TEXT).toContain("  /relationship recompute  관계를 지금 규칙으로 처음부터 다시 계산");
+    expect(HELP_TEXT.indexOf("/relationship    ")).toBeGreaterThan(HELP_TEXT.indexOf("/condition-create"));
+  });
+
+  it("인자가 없으면 report()를 출력한다", async () => {
+    const { context, printed } = relationshipContext();
+    await runCommand(command("relationship"), context);
+    expect(printed).toEqual(["관계 보고"]);
+  });
+
+  it("인격이 없으면 인격 없음 안내를 출력한다", async () => {
+    for (const argument of ["", "review", "recompute"]) {
+      const { context, printed } = relationshipContext({ relationship: undefined });
+      await runCommand(command("relationship", argument), context);
+      expect(printed).toEqual(["인격을 켜고(--persona) 실행했을 때만 쓸 수 있어요."]);
+    }
+  });
+
+  it("review는 ask·print·signal을 넘겨 부른다", async () => {
+    const controller = new AbortController();
+    const { context, relationship, askQuestions } = relationshipContext({ commandSignal: controller.signal });
+    await runCommand(command("relationship", "  review "), context);
+    expect(relationship.review).toHaveBeenCalledWith({ ask: askQuestions, print: context.print, signal: controller.signal });
+  });
+
+  it("recompute도 같다", async () => {
+    const controller = new AbortController();
+    const { context, relationship, askQuestions } = relationshipContext({ commandSignal: controller.signal });
+    await runCommand(command("relationship", "recompute"), context);
+    const io = relationship.recompute.mock.calls[0]![0];
+    expect(io.ask).toBe(askQuestions);
+    expect(io.print).toBe(context.print);
+    expect(io.signal).toBe(controller.signal);
+  });
+
+  it.each(["review", "recompute"])("%s는 턴이 실행 중이면 시작하지 않는다", async (argument) => {
+    const { context, printed, relationship } = relationshipContext({}, true);
+    await runCommand(command("relationship", argument), context);
+    expect(printed).toEqual(["턴이 끝난 뒤 다시 입력해 주세요"]);
+    expect(relationship.review).not.toHaveBeenCalled();
+    expect(relationship.recompute).not.toHaveBeenCalled();
+  });
+
+  it.each(["review", "recompute"])("%s는 askQuestions가 없으면 쓸 수 없다고 안내한다", async (argument) => {
+    const { context, printed, relationship } = relationshipContext({ askQuestions: undefined });
+    await runCommand(command("relationship", argument), context);
+    expect(printed).toEqual(["이 화면에서는 관계 질문을 쓸 수 없습니다"]);
+    expect(relationship.review).not.toHaveBeenCalled();
+    expect(relationship.recompute).not.toHaveBeenCalled();
+  });
+
+  it("알 수 없는 인자는 사용법", async () => {
+    const { context, printed } = relationshipContext();
+    await runCommand(command("relationship", "foo"), context);
+    expect(printed).toEqual(["사용법: /relationship [review|recompute]"]);
+  });
+});

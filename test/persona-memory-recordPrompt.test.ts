@@ -53,6 +53,37 @@ describe("buildRecordPrompt", () => {
   });
 });
 
+describe("관계 변화", () => {
+  it("프롬프트에 관계 변화 단락이 쓰는 법 뒤에 들어 있다", () => {
+    const prompt = buildRecordPrompt(input());
+    const block = [
+      "## 관계 변화",
+      "- intimacy(친밀도, −3~3 정수): 함께 한 일로 편해지거나 멀어진 정도. 예: 밤새 같이 버그를 잡음 +, 농담을 주고받음 +, 차갑게 대함 −.",
+      "- trust(신뢰, −3~3 정수): 믿고 맡기거나 믿음이 깨진 정도. 예: 맡긴 일을 끝까지 해냄 +, 실수를 감싸 줌 +, 무시하거나 함부로 대함 −.",
+      "- 대부분의 일은 0이다. 큰 값은 드물게.",
+    ].join("\n");
+    expect(prompt).toContain(block);
+    expect(prompt.indexOf("## 관계 변화")).toBeGreaterThan(prompt.indexOf("## 쓰는 법"));
+  });
+
+  it("schema 항목에 intimacy·trust가 필수 정수(−3~3)로 있다", () => {
+    const itemSchema = RECORD_SCHEMA.properties.experiences.items;
+    const axis = { type: "integer", enum: [-3, -2, -1, 0, 1, 2, 3] };
+    expect(itemSchema.properties.intimacy).toEqual(axis);
+    expect(itemSchema.properties.trust).toEqual(axis);
+    expect(itemSchema.required).toEqual(expect.arrayContaining(["intimacy", "trust"]));
+  });
+
+  it("축 값이 없거나 범위 밖이거나 정수가 아니면 그 축만 0이고 항목은 남는다", () => {
+    const withAxes = (axes: Record<string, unknown>) => ({ experiences: [{ ...item("일"), ...axes }] });
+    const relationshipOf = (axes: Record<string, unknown>) => parseRecordOutput(withAxes(axes))?.[0]?.relationship;
+    expect(relationshipOf({})).toEqual({ intimacy: 0, trust: 0 });
+    expect(relationshipOf({ intimacy: 4, trust: 1.5 })).toEqual({ intimacy: 0, trust: 0 });
+    expect(relationshipOf({ intimacy: "2", trust: -3 })).toEqual({ intimacy: 0, trust: -3 });
+    expect(relationshipOf({ intimacy: 3, trust: 2 })).toEqual({ intimacy: 3, trust: 2 });
+  });
+});
+
 describe("parseRecordOutput", () => {
   it("빈 배열은 정상 결과", () => {
     expect(parseRecordOutput({ experiences: [] })).toEqual([]);

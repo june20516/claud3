@@ -14,7 +14,17 @@ import type { Experience, StartupMemories } from "../src/persona/memory/experien
 import type { MemoryRecorder } from "../src/persona/memory/recorder.js";
 import { buildSystemAppend } from "../src/persona/prompt.js";
 import { createPersonaRuntime } from "../src/persona/runtime.js";
-import type { PersonaConditionDeps, PersonaMemoryDeps, PersonaRuntimeDeps } from "../src/persona/runtime.js";
+import type {
+  PersonaConditionDeps,
+  PersonaMemoryDeps,
+  PersonaRelationshipDeps,
+  PersonaRuntimeDeps,
+} from "../src/persona/runtime.js";
+import { emptyRelationshipFile } from "../src/persona/relationship/ledger.js";
+import type { RelationshipSnapshot } from "../src/persona/relationship/ledger.js";
+import { DEFAULT_RELATIONSHIP_RULES } from "../src/persona/relationship/rules.js";
+import type { RelationshipRules } from "../src/persona/relationship/rules.js";
+import { SENSITIVITY_MULTIPLIERS } from "../src/persona/tuning.js";
 import type { SignalSources } from "../src/persona/signals.js";
 
 const PROFILE = JSON.parse(
@@ -767,5 +777,169 @@ describe("컨디션 연결", () => {
     const { runtime, warnings } = withCondition({ sheet });
     expect(await runtime.conditionReport()).toBe("컨디션을 계산하지 못했어요: 계산 고장");
     expect(warnings).toEqual(["인격 컨디션 계산 오류: 계산 고장"]);
+  });
+});
+
+describe("관계 연결", () => {
+  /** START(수요일)는 요일 배율이 1이라 욕 stress는 10 × 민감도 배율이다. */
+  const INSULT_STRESS = 10 * (SENSITIVITY_MULTIPLIERS[PROFILE.sensitivity.stress - 1] ?? 1);
+  const MONDAY = new Date(2026, 11, 14, 10, 0);
+
+  function snapshotOf(values: Partial<RelationshipSnapshot>, rules: RelationshipRules = DEFAULT_RELATIONSHIP_RULES) {
+    return { ...emptyRelationshipFile(rules).snapshot, ...values };
+  }
+
+  function withRelationship(
+    relationship: Partial<PersonaRelationshipDeps> = {},
+    start: Date = START,
+    overrides: Partial<PersonaRuntimeDeps> = {},
+  ) {
+    const togetherDays: string[] = [];
+    const deps: PersonaRelationshipDeps = {
+      snapshot: () => snapshotOf({}),
+      addTogetherDay: async (date) => {
+        togetherDays.push(date);
+      },
+      stageText: null,
+      ...relationship,
+    };
+    return { ...setup({ relationship: deps, toneJudge: towardPersona, ...overrides }, start), togetherDays };
+  }
+
+  function stressOf(runtime: ReturnType<typeof setup>["runtime"], text: string): number[] {
+    return runtime.snapshot().state.recentReasons.filter((reason) => reason.text === text).map((reason) => reason.stress);
+  }
+
+  it("신뢰 100이면 인격을 향한 욕 stress 증가에 0.7을 곱하고, 대상이 아닌 도구 실패는 그대로다", async () => {
+    const { runtime, call } = withRelationship({ snapshot: () => snapshotOf({ trust: 100 }) });
+    await call(prompt("이 멍청한"));
+    await call(toolFailure());
+    expect(stressOf(runtime, "욕설")[0]).toBeCloseTo(INSULT_STRESS * 0.7);
+    expect(stressOf(runtime, "도구 실패")[0]).toBeCloseTo(4);
+  });
+
+  it("친밀도에 따라 인격을 향한 칭찬 dopamine 증가 배율(0 → 1, 100 → 1.3)이 달라진다", async () => {
+    // 이벤트 변화량 dopamine 8에 배율을 곱하고, 칭찬의 stress −4가 커플링으로 dopamine +1.2를 더한다.
+    const praiseDopamine = async (intimacy: number): Promise<number> => {
+      const { runtime, call } = withRelationship({ snapshot: () => snapshotOf({ intimacy }) });
+      await call(prompt("정말 잘했어요"));
+      return runtime.snapshot().state.recentReasons.find((reason) => reason.text === "칭찬")?.dopamine ?? 0;
+    };
+    expect(await praiseDopamine(0)).toBeCloseTo(8 * 1 + 1.2);
+    expect(await praiseDopamine(50)).toBeCloseTo(8 * 1.15 + 1.2);
+    expect(await praiseDopamine(100)).toBeCloseTo(8 * 1.3 + 1.2);
+  });
+
+  it("컨디션 배율과 곱한 뒤 0.5~2로 자르고, 대상이 아니면 컨디션 배율만 쓴다", async () => {
+    const rules: RelationshipRules = {
+      ...DEFAULT_RELATIONSHIP_RULES,
+      sensitivity: { ...DEFAULT_RELATIONSHIP_RULES.sensitivity, trustToStressGain: { at0: 1, at100: 2 } },
+    };
+    const sheet: ConditionSheet = {
+      version: 1,
+      persona: "rapi",
+      createdAt: new Date(2026, 11, 1, 9, 0).toISOString(),
+      daily: [],
+      weekdays: { "1": { stressGain: 1.5 } },
+      seasons: [],
+      holidays: {},
+      cycles: [],
+      rareEvents: [],
+    };
+    const condition: PersonaConditionDeps = {
+      sheet,
+      initialState: initialConditionState(),
+      saveState: async () => undefined,
+      extraHolidays: [],
+      random: () => 0.99,
+    };
+    const { runtime, call } = withRelationship({ snapshot: () => snapshotOf({ trust: 60 }, rules) }, MONDAY, {
+      condition,
+    });
+    await call(prompt("이 멍청한"));
+    await call(toolFailure());
+    expect(stressOf(runtime, "욕설")[0]).toBeCloseTo(INSULT_STRESS * 2);
+    expect(stressOf(runtime, "도구 실패")[0]).toBeCloseTo(4 * 1.5);
+  });
+
+  it("스냅샷이 중간에 바뀌면 다음 이벤트부터 새 값을 쓴다", async () => {
+    let current = snapshotOf({ trust: 0 });
+    const { runtime, call } = withRelationship({ snapshot: () => current });
+    await call(prompt("이 멍청한"));
+    current = snapshotOf({ trust: 100 });
+    await call(prompt("이 바보야"));
+    const insults = stressOf(runtime, "욕설");
+    expect(insults[0]).toBeCloseTo(INSULT_STRESS);
+    expect(insults[1]).toBeCloseTo(INSULT_STRESS * 0.7);
+  });
+
+  it("첫 사용자 입력에 오늘을 함께한 날로 한 번 알리고, 같은 날 다음 입력에는 알리지 않는다", async () => {
+    const { call, togetherDays } = withRelationship({}, MONDAY);
+    await call(prompt("안녕"));
+    await call(prompt("다음"));
+    expect(togetherDays).toEqual(["2026-12-14"]);
+  });
+
+  it("기계 입력은 함께한 날로 치지 않고, 이어진 사용자 입력에서 알린다", async () => {
+    const { call, togetherDays } = withRelationship({}, MONDAY);
+    await call(prompt("작업 끝", "system"));
+    await call(prompt("<task-notification>\n작업 끝\n</task-notification>", "sdk"));
+    expect(togetherDays).toEqual([]);
+    await call(prompt("안녕"));
+    expect(togetherDays).toEqual(["2026-12-14"]);
+  });
+
+  it("자정을 넘긴 사용자 입력은 새 날짜로 알린다", async () => {
+    const { call, togetherDays, setTime } = withRelationship({}, new Date(2026, 11, 14, 23, 59));
+    await call(prompt("안녕"));
+    setTime(new Date(2026, 11, 15, 0, 1));
+    await call(prompt("다음"));
+    expect(togetherDays).toEqual(["2026-12-14", "2026-12-15"]);
+  });
+
+  it("함께한 날 저장이 끝나지 않아도 UserPromptSubmit 훅은 끝난다", async () => {
+    const { call } = withRelationship({ addTogetherDay: () => new Promise<void>(() => undefined) });
+    expect(contextOf(await call(prompt("안녕")))).toMatch(/^\[라피 상태\]/);
+  });
+
+  it("함께한 날 저장이 reject해도 한 번만 경고하고 턴은 그대로다", async () => {
+    const rejectedDays: string[] = [];
+    const { call, warnings, setTime } = withRelationship(
+      {
+        addTogetherDay: (date) => {
+          rejectedDays.push(date);
+          return Promise.reject(new Error("저장 고장"));
+        },
+      },
+      new Date(2026, 11, 14, 23, 59),
+    );
+    expect(contextOf(await call(prompt("안녕")))).toMatch(/^\[라피 상태\]/);
+    // 다음 날로 넘겨 저장(과 reject)이 실제로 두 번 일어나게 한다.
+    setTime(new Date(2026, 11, 15, 0, 1));
+    expect(contextOf(await call(prompt("다음")))).toMatch(/^\[라피 상태\]/);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(rejectedDays).toEqual(["2026-12-14", "2026-12-15"]);
+    expect(warnings).toEqual(["인격 관계 처리 오류: 저장 고장"]);
+  });
+
+  it("스냅샷 읽기가 던지면 한 번만 경고하고, 턴은 그대로이며 그 이벤트는 컨디션 배율만 쓴다", async () => {
+    const { runtime, call, warnings } = withRelationship({
+      snapshot: () => {
+        throw new Error("스냅샷 고장");
+      },
+    });
+    expect(contextOf(await call(prompt("이 멍청한")))).toMatch(/^\[라피 상태\]/);
+    await call(prompt("이 바보야"));
+    expect(stressOf(runtime, "욕설")).toEqual([
+      expect.closeTo(INSULT_STRESS),
+      expect.closeTo(INSULT_STRESS),
+    ]);
+    expect(warnings).toEqual(["인격 관계 처리 오류: 스냅샷 고장"]);
+  });
+
+  it("단계 서술이 있으면 시스템 append에 지금의 관계 단락이 들어가고, 없으면 그대로다", () => {
+    const text = "이제 선배가 바쁠 때 말을 줄여 줄 줄 안다.";
+    expect(withRelationship({ stageText: text }).runtime.systemAppend).toContain(`## 지금의 관계\n${text}`);
+    expect(withRelationship().runtime.systemAppend).toBe(setup().runtime.systemAppend);
   });
 });
