@@ -194,27 +194,26 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     conditionState = recordStress(conditionState, localDateKey(now), state.stress);
   }
 
-  /** 같은 종류 이벤트가 최근 REPEAT_WINDOW_MS 안에 적용된 횟수. 체감 대상이 아니면 0. */
-  function repeatCountOf(kind: MoodEventKind, now: Date): number {
+  /**
+   * 같은 종류 이벤트가 최근 REPEAT_WINDOW_MS 안에 적용된 횟수를 돌려주고, 이번 적용 시각을 남긴다.
+   * 체감 대상이 아니면 남기지 않고 0.
+   */
+  function takeRepeatCount(kind: MoodEventKind, now: Date): number {
     if (!DAMPED_EVENT_KINDS.has(kind)) {
       return 0;
     }
     const recent = (appliedTimes.get(kind) ?? []).filter((at) => now.getTime() - at < REPEAT_WINDOW_MS);
-    appliedTimes.set(kind, recent);
+    appliedTimes.set(kind, [...recent, now.getTime()]);
     return recent.length;
   }
 
   function apply(events: MoodEvent[], now: Date, condition: Condition): void {
     for (const event of events) {
-      const repeatCount = repeatCountOf(event.kind, now);
       const next = applyEvent(state, event, profile, now, {
         stressGain: condition.stressGain,
         dopamineGain: condition.dopamineGain,
-        repeatCount,
+        repeatCount: takeRepeatCount(event.kind, now),
       });
-      if (DAMPED_EVENT_KINDS.has(event.kind)) {
-        appliedTimes.set(event.kind, [...(appliedTimes.get(event.kind) ?? []), now.getTime()]);
-      }
       mark(state, next, now);
       // 도구 성공은 너무 잦아 실제 원인을 밀어내므로 상태 블록의 원인에는 넣지 않는다.
       if (next.recentReasons !== state.recentReasons && event.kind !== "toolSuccess") {

@@ -517,6 +517,23 @@ describe("컨디션 연결", () => {
     expect(stresses[2]).toBeCloseTo(8 * 1.2);
   });
 
+  it("욕설과 같은 요청 반복은 30분 안에 반복돼도 그대로 오른다", async () => {
+    const { runtime, call } = setup({ toneJudge: towardPersona }, MONDAY);
+    for (let index = 0; index < 3; index++) {
+      await call(prompt("이 멍청한"));
+    }
+    const reasons = runtime.snapshot().state.recentReasons;
+    const stressesOf = (text: string) => reasons.filter((reason) => reason.text === text).map((reason) => reason.stress);
+    expect(stressesOf("욕설")).toHaveLength(3);
+    for (const stress of stressesOf("욕설")) {
+      expect(stress).toBeCloseTo(10 * 1.2);
+    }
+    expect(stressesOf("같은 요청 반복")).toHaveLength(2);
+    for (const stress of stressesOf("같은 요청 반복")) {
+      expect(stress).toBeCloseTo(5 * 1.2);
+    }
+  });
+
   it("시트 요일 기준점으로 감쇠한다", async () => {
     const sheet = sheetOf({ weekdays: { "1": { baseline: { stress: 20, dopamine: 0 } } } });
     const { runtime, call, advance } = withCondition({ sheet });
