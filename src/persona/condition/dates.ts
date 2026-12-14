@@ -30,3 +30,13 @@ export function daysBetween(from: string, to: string): number {
 export function weekdayOf(key: string): number {
   return new Date(keyToUtcMs(key)).getUTCDay();
 }
+
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/** `YYYY-MM-DD` 형식이면서 실제로 있는 날짜인지(`2026-02-30` 같은 값은 아니다). */
+export function isDateKey(value: string): boolean {
+  if (!DATE_KEY_PATTERN.test(value)) {
+    return false;
+  }
+  return addDays(value, 0) === value;
+}

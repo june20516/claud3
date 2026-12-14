@@ -59,6 +59,13 @@ describe("persona store", () => {
     expect(await listPersonas(dir)).toEqual(["rapi"]);
   });
 
+  it("컨디션 시트·상태 파일은 인격 목록에 들어가지 않는다", async () => {
+    await saveProfile(await fixtureProfile(), dir);
+    await writeFile(join(dir, "yuri.condition-sheet.json"), "{}", "utf8");
+    await writeFile(join(dir, "yuri.condition-state.json"), "{}", "utf8");
+    expect(await listPersonas(dir)).toEqual(["rapi"]);
+  });
+
   it("없는 인격은 missing", async () => {
     expect(await loadProfile("ghost", dir)).toEqual({ ok: false, reason: "missing" });
   });
