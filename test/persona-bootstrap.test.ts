@@ -9,6 +9,8 @@ import type { PersonaProfile } from "../src/persona/profile.js";
 import { loadMemories, memoriesPath, saveMemories } from "../src/persona/memory/memoryStore.js";
 import { emptyMemoryFile } from "../src/persona/memory/experience.js";
 import { saveProfile } from "../src/persona/store.js";
+import { conditionSheetPath, conditionStatePath, saveConditionSheet } from "../src/persona/condition/store.js";
+import type { ConditionSheet } from "../src/persona/condition/sheet.js";
 
 const unusedQuery: OneShotQueryFn = () => {
   throw new Error("query should not be called");
@@ -76,6 +78,84 @@ describe("openPersona", () => {
     const warnings: string[] = [];
     await openPersona("rapi", { ...deps(dir), onWarning: (message) => warnings.push(message) });
     expect(warnings).toEqual(["기분 파일이 깨져 새로 시작합니다"]);
+  });
+
+  describe("컨디션", () => {
+    const now = new Date(2026, 11, 14, 10, 0);
+    const sheet: ConditionSheet = {
+      version: 1,
+      persona: "rapi",
+      createdAt: "2026-12-14T09:00:00.000Z",
+      daily: [],
+      weekdays: {},
+      seasons: [],
+      holidays: {},
+      cycles: [],
+      rareEvents: [
+        { id: "cold", label: "감기 기운", dailyChance: 0.05, overworkFactor: 2, durationDays: [1, 3], effect: { stressGain: 1.3 } },
+      ],
+    };
+    const activeState = {
+      version: 1,
+      rolledOn: "2026-12-14",
+      activeEvent: { id: "cold", startOn: "2026-12-13", endOn: "2026-12-15" },
+      lastEventEndOn: null,
+      days: [],
+    };
+
+    async function saveFixture(): Promise<void> {
+      const profile = JSON.parse(await readFile(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8")) as PersonaProfile;
+      await saveProfile(profile, dir);
+    }
+
+    it("시트와 상태가 있으면 conditionReport에 사건 줄이 나온다", async () => {
+      await saveFixture();
+      await saveConditionSheet(sheet, dir);
+      await writeFile(conditionStatePath("rapi", dir), JSON.stringify(activeState), "utf8");
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      expect(result.ok && result.runtime.conditionReport()).toContain("감기 기운 3일 중 2일째");
+    });
+
+    it("깨진 시트는 경고 한 번 후 컨디션 없이 연다", async () => {
+      await saveFixture();
+      await writeFile(conditionSheetPath("rapi", dir), "{", "utf8");
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), onWarning: (text) => warnings.push(text) });
+      expect(result.ok).toBe(true);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/^컨디션 시트를 읽지 못해/);
+    });
+
+    it("깨진 상태 파일은 .broken으로 옮기고 경고 후 연다", async () => {
+      await saveFixture();
+      await saveConditionSheet(sheet, dir);
+      await writeFile(conditionStatePath("rapi", dir), "{", "utf8");
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), onWarning: (text) => warnings.push(text) });
+      expect(result.ok).toBe(true);
+      expect(warnings).toHaveLength(1);
+      expect(await readFile(`${conditionStatePath("rapi", dir)}.broken`, "utf8")).toBe("{");
+    });
+
+    it("시트를 읽지 못하면 경고하고 컨디션 없이 연다", async () => {
+      await saveFixture();
+      await mkdir(conditionSheetPath("rapi", dir));
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), onWarning: (text) => warnings.push(text) });
+      expect(result.ok).toBe(true);
+      expect(result.ok && result.runtime.conditionReport()).toMatch(/^컨디션 시트가 없어요/);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
+    });
+
+    it("기억 파일을 읽지 못해 기억 없이 여는 경로에서도 컨디션이 붙는다", async () => {
+      await saveFixture();
+      await saveConditionSheet(sheet, dir);
+      await writeFile(conditionStatePath("rapi", dir), JSON.stringify(activeState), "utf8");
+      await mkdir(memoriesPath("rapi", dir));
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      expect(result.ok && result.runtime.conditionReport()).toContain("감기 기운 3일 중 2일째");
+    });
   });
 
   describe("기억", () => {

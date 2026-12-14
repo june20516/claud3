@@ -168,6 +168,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       env,
       onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)),
       onWarning: (message) => console.error(message),
+      extraHolidays: userConfig.holidays ?? [],
     });
     if (!opened.ok) {
       console.error(opened.message);
