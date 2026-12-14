@@ -92,6 +92,14 @@ describe("condition store", () => {
     expect(await exists(filePath)).toBe(true);
   });
 
+  it("검증 실패 경고에는 첫 문제의 내용이 담긴다", async () => {
+    const sheet = makeSheet();
+    const broken = { ...sheet, daily: [{ ...sheet.daily[0], start: "7시" }] };
+    await writeFile(conditionSheetPath("yuri", dir), JSON.stringify(broken), "utf8");
+    const result = await loadConditionSheet("yuri", dir);
+    expect(result.warning).toBe(`${SHEET_WARNING_PREFIX}daily[0].start: "HH:MM" 형식이어야 합니다`);
+  });
+
   it("persona가 파일 이름과 다른 시트는 경고하고 파일은 그대로 둔다", async () => {
     const filePath = conditionSheetPath("yuri", dir);
     await writeFile(filePath, JSON.stringify(makeSheet("rapi")), "utf8");

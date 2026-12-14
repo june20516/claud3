@@ -22,7 +22,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/sessionHistory.ts` | SDK 세션 기록 → 화면 줄(마지막 100줄) 변환과 `getSessionMessages` 읽기. 메시지 거르기 함수(`isVisible`·`userText` 등)는 기억 구간 만들기와 함께 쓴다. `isVisible`은 메타·서브에이전트·compact 요약과 함께 `origin`이 human이 아닌 하네스 입력(subagent 보고·작업 알림)도 뺀다 |
 | `src/usageStore.ts` | `~/.config/claud3/usage.json`(`CLAUD3_CONFIG_DIR`로 변경)의 누적 비용·시작 잔액 읽기/쓰기 |
 | `src/workspaceInfo.ts` | 상태 줄의 현재 디렉터리(`~` 축약)와 git 브랜치 읽기 |
-| `src/userConfig.ts` | `~/.config/claud3/config.json`의 claud3 전용 설정(기본 권한 모드, 개인 휴가 `holidays`) 읽기와 우선순위. 날짜 형식이 아닌 `holidays` 값은 그 값만 경고하고 버린다 |
+| `src/userConfig.ts` | `~/.config/claud3/config.json`의 claud3 전용 설정(기본 권한 모드, 개인 휴가 `holidays`) 읽기와 우선순위. 날짜 형식이 아닌 `holidays` 값은 그 값만 경고(객체·배열은 JSON으로 표시)하고 버리고, 중복은 한 번만, 남는 날짜가 없으면 키를 넣지 않는다 |
 | `src/commands.ts` | 슬래시 명령(`/cost`·`/model`·`/mode`·`/clear`·`/compact`·`/resume`·`/help`·`/persona-create`·`/condition`·`/condition-create`) 파싱·실행과 `HELP_TEXT`. `/compact`는 SDK에 `/compact [지시]` prompt로 보낸다. 인자 없는 `/resume`은 화면의 `pickSession`으로 고른다. `/persona-create`는 화면의 `askQuestions`·`commandSignal`과 main의 `createPersona`를 쓴다. `/condition`은 런타임의 `conditionReport()`를 출력하고, `/condition-create [이름]`은 main의 컨디션 시트 만들기를 쓴다 |
 | `src/diffView.ts` | Edit·Write 도구 입력을 diff 문자열(파스텔 배경 + 진한 글자, 줄 전체 폭)과 아래 요약(경로, 행·줄 수 삭제·추가)으로 변환 |
 | `src/markdown.ts` | 스트리밍 텍스트를 줄 단위로 마크다운 스타일링 |
