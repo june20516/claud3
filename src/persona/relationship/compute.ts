@@ -81,6 +81,7 @@ export function advanceSnapshot(file: RelationshipFile): RelationshipFile {
   const gains = new Map<string, DayGain>(snapshot.gainsByDay.map((gain) => [gain.date, { ...gain }]));
   let { intimacy, trust, stage } = snapshot;
   let proposalFailures = file.stages.proposalFailures;
+  // 8일 창보다 오래된 날짜의 항목이 늦게 들어오면 그날 상한은 0부터 센다(spec이 8일만 보관).
 
   for (const item of items) {
     const gain = gains.get(item.date) ?? { date: item.date, intimacy: 0, trust: 0 };
@@ -98,7 +99,7 @@ export function advanceSnapshot(file: RelationshipFile): RelationshipFile {
     stage = nextStage;
   }
 
-  const latest = items[items.length - 1]?.date as string;
+  const latest = items.reduce((max, item) => (item.date > max ? item.date : max), "");
   const oldestKept = addDays(latest, -(RELATIONSHIP_GAIN_DAYS - 1));
   const gainsByDay = [...gains.values()]
     .filter((gain) => gain.date >= oldestKept)

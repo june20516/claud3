@@ -140,9 +140,52 @@ describe("advanceSnapshot", () => {
 
   it("한 번에 여러 단계를 오른다", () => {
     const rules = { ...RULES, dailyGainCap: 100 };
-    const result = advanced([entry("a", { importance: 3, intimacy: 3 })], [], { ...rules, experience: { ...rules.experience, scale: 5 } });
-    expect(result.snapshot.intimacy).toBe(55);
+    const entries = Array.from({ length: 9 }, (_, index) => entry(`e${index}`, { importance: 3, intimacy: 3 }));
+    const result = advanced(entries, [], rules);
+    expect(result.snapshot.intimacy).toBe(50.5);
     expect(result.snapshot.stage).toBe(2);
+  });
+
+  it("한 번에 올랐다 내려가도 항목마다 단계를 다시 정하고 제안 실패를 0으로 둔다", () => {
+    const base = emptyRelationshipFile(RULES);
+    const down = { importance: 3 as const, intimacy: -3 };
+    const result = advanceSnapshot({
+      ...base,
+      stages: { ...base.stages, proposalFailures: 2 },
+      snapshot: { ...base.snapshot, intimacy: 19 },
+      entries: [entry("a", { importance: 3, intimacy: 3 }), entry("b", down), entry("c", down)],
+    });
+    expect(result.snapshot.intimacy).toBe(14.5);
+    expect(result.snapshot.stage).toBe(0);
+    expect(result.stages.proposalFailures).toBe(0);
+  });
+
+  it("원장 순서가 아니라 날짜 순서로 반영한다", () => {
+    const base = emptyRelationshipFile(RULES);
+    const result = advanceSnapshot({
+      ...base,
+      snapshot: { ...base.snapshot, intimacy: 99 },
+      entries: [
+        entry("late", { at: at(15), importance: 3, intimacy: 3 }),
+        entry("early", { at: at(14), importance: 3, intimacy: -2 }),
+      ],
+    });
+    // 날짜순: 99 → 96 → 100. 원장 순서였다면 99 → 100 → 97.
+    expect(result.snapshot.intimacy).toBe(100);
+  });
+
+  it("같은 날짜·같은 종류는 원장 순서를 지킨다", () => {
+    const base = emptyRelationshipFile(RULES);
+    const result = advanceSnapshot({
+      ...base,
+      snapshot: { ...base.snapshot, intimacy: 99 },
+      entries: [
+        entry("up", { importance: 3, intimacy: 3 }),
+        entry("down", { importance: 3, intimacy: -2 }),
+      ],
+    });
+    // 원장 순서: 99 → 100(자름) → 97. 뒤집으면 96 → 100.
+    expect(result.snapshot.intimacy).toBe(97);
   });
 
   it("단계가 오르면 제안 실패 횟수를 0으로 되돌린다", () => {
