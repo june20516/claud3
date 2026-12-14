@@ -26,7 +26,7 @@ function fullFile(): RelationshipFile {
       stage: 1,
       appliedEntries: 1,
       appliedDays: 2,
-      gainsByDay: [{ date: "2026-12-01", intimacy: 1.5, trust: -0.5 }],
+      gainsByDay: [{ date: "2026-12-01", intimacy: 1.5, trust: 0.5 }],
     },
     stages: {
       approved: [{ stage: 1, text: "편하게 대한다", approvedAt: "2026-12-02T00:00:00.000Z", evidence: ["m1"] }],
@@ -92,6 +92,17 @@ describe("parseRelationshipFile", () => {
     ["stage -1", "snapshot.stage", -1],
     ["snapshot.rules 항목 누락", "snapshot.rules.dailyGainCap", undefined],
     ["approved stage 0", "stages.approved.0.stage", 0],
+    ["approved 같은 stage 중복", "stages.approved", [
+      { stage: 1, text: "a", approvedAt: "2026-12-02T00:00:00.000Z", evidence: [] },
+      { stage: 1, text: "b", approvedAt: "2026-12-03T00:00:00.000Z", evidence: [] },
+    ]],
+    ["gainsByDay 날짜 중복", "snapshot.gainsByDay", [
+      { date: "2026-12-01", intimacy: 1, trust: 0 },
+      { date: "2026-12-01", intimacy: 2, trust: 0 },
+    ]],
+    ["gainsByDay 날짜 형식 아님", "snapshot.gainsByDay", [{ date: "12/01", intimacy: 1, trust: 0 }]],
+    ["gainsByDay 음수 intimacy", "snapshot.gainsByDay", [{ date: "2026-12-01", intimacy: -1, trust: 0 }]],
+    ["gainsByDay 음수 trust", "snapshot.gainsByDay", [{ date: "2026-12-01", intimacy: 0, trust: -0.5 }]],
     ["pending.request가 숫자", "stages.pending.request", 5],
     ["history kind other", "history.0.kind", "other"],
   ];

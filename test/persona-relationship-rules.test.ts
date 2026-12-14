@@ -72,6 +72,27 @@ describe("applyRulesOverride", () => {
     ]);
   });
 
+  it("같은 이벤트 종류를 두 번 쓰면 거부한다", () => {
+    const { rules, issues } = applyRulesOverride(BASE, { sensitivity: { events: ["praise", "insult", "praise"] } });
+    expect(rules.sensitivity.events).toEqual(BASE.sensitivity.events);
+    expect(issues).toEqual([
+      { path: "sensitivity.events", message: "같은 종류를 두 번 쓸 수 없습니다: praise" },
+    ]);
+  });
+
+  it("빈 events 배열은 허용한다(관계 배율을 끈다)", () => {
+    const { rules, issues } = applyRulesOverride(BASE, { sensitivity: { events: [] } });
+    expect(issues).toEqual([]);
+    expect(rules.sensitivity.events).toEqual([]);
+  });
+
+  it("기본 규칙은 배열까지 깊이 동결되어 있다", () => {
+    expect(Object.isFrozen(DEFAULT_RELATIONSHIP_RULES)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_RELATIONSHIP_RULES.stages)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_RELATIONSHIP_RULES.sensitivity.events)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_RELATIONSHIP_RULES.sensitivity.trustToStressGain)).toBe(true);
+  });
+
   it("userAction과 recall은 알려진 종류다", () => {
     const { rules, issues } = applyRulesOverride(BASE, { sensitivity: { events: ["userAction", "recall"] } });
     expect(issues).toEqual([]);

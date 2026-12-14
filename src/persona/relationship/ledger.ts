@@ -148,10 +148,14 @@ function parseDays(value: unknown): string[] | undefined {
 function parseGains(value: unknown): DayGain[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const gains: DayGain[] = [];
+  const dates = new Set<string>();
   for (const item of value) {
     if (!isRecord(item)) return undefined;
     const { date, intimacy, trust } = item;
-    if (!isDate(date) || !isFiniteNumber(intimacy) || !isFiniteNumber(trust)) return undefined;
+    if (!isDate(date) || dates.has(date)) return undefined;
+    // 하루 상한에 쓰는 누적 증가분이라 음수일 수 없다
+    if (!isFiniteNumber(intimacy) || intimacy < 0 || !isFiniteNumber(trust) || trust < 0) return undefined;
+    dates.add(date);
     gains.push({ date, intimacy, trust });
   }
   return gains;
@@ -172,10 +176,14 @@ function parseSnapshot(value: unknown, entryCount: number, dayCount: number): Re
 function parseApproved(value: unknown): ApprovedStage[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const approved: ApprovedStage[] = [];
+  const stages = new Set<number>();
   for (const item of value) {
     if (!isRecord(item)) return undefined;
     const { stage, text, approvedAt, evidence } = item;
-    if (!isCount(stage) || stage < 1 || typeof text !== "string" || !isTime(approvedAt)) return undefined;
+    if (!isCount(stage) || stage < 1 || stages.has(stage) || typeof text !== "string" || !isTime(approvedAt)) {
+      return undefined;
+    }
+    stages.add(stage);
     if (!isStringArray(evidence)) return undefined;
     approved.push({ stage, text, approvedAt, evidence });
   }

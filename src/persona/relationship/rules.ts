@@ -28,7 +28,15 @@ export interface RuleIssue {
   message: string;
 }
 
-export const DEFAULT_RELATIONSHIP_RULES: RelationshipRules = {
+/** 객체·배열 안쪽까지 얼려, 기본 규칙을 실수로 바꾸지 못하게 한다. */
+function deepFreeze<T extends object>(value: T): T {
+  for (const child of Object.values(value)) {
+    if (typeof child === "object" && child !== null) deepFreeze(child);
+  }
+  return Object.freeze(value);
+}
+
+export const DEFAULT_RELATIONSHIP_RULES: RelationshipRules = deepFreeze({
   start: { intimacy: 10, trust: 10 },
   stages: [20, 45, 75],
   stageDropMargin: 5,
@@ -40,7 +48,7 @@ export const DEFAULT_RELATIONSHIP_RULES: RelationshipRules = {
     intimacyToDopamineGain: { at0: 1, at100: 1.3 },
     events: ["praise", "insult", "repeatedPrompt", "userAction"],
   },
-};
+});
 
 const KNOWN_EVENT_KINDS: readonly string[] = [...Object.keys(EVENT_DELTAS), "userAction", "recall"];
 const STAGES_MESSAGE = "1~100의 수 1~6개를 엄격히 오름차순으로 써야 합니다";
@@ -99,8 +107,11 @@ const eventsLeaf: Leaf = {
     if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
       return { message: "문자열 배열이 아닙니다" };
     }
-    const unknownKind = (value as string[]).find((item) => !KNOWN_EVENT_KINDS.includes(item));
+    const kinds = value as string[];
+    const unknownKind = kinds.find((item) => !KNOWN_EVENT_KINDS.includes(item));
     if (unknownKind !== undefined) return { message: `알려진 기분 이벤트 종류가 아닙니다: ${unknownKind}` };
+    const repeated = kinds.find((item, index) => kinds.indexOf(item) !== index);
+    if (repeated !== undefined) return { message: `같은 종류를 두 번 쓸 수 없습니다: ${repeated}` };
     return { value: [...value] };
   },
   get: (rules) => rules.sensitivity.events,
