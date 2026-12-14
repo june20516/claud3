@@ -36,13 +36,26 @@ export function blocksOf(content: unknown): ContentBlock[] {
   );
 }
 
-/** 화면에 보일 메시지인지. 서브에이전트, 메타, compact 요약은 뺀다. */
+/**
+ * 사람이 아닌 출처(subagent 보고 peer, 작업 알림 task-notification 등)에서 들어온 입력인지.
+ * 작업 알림은 is_meta가 없어 origin으로만 가릴 수 있다. origin이 없으면 사람이 쓴 입력이다.
+ */
+function isInjected(origin: unknown): boolean {
+  if (typeof origin !== "object" || origin === null) {
+    return false;
+  }
+  const { kind } = origin as Record<string, unknown>;
+  return kind !== "human";
+}
+
+/** 화면에 보일 메시지인지. 서브에이전트, 메타, 하네스가 넣은 입력, compact 요약은 뺀다. */
 export function isVisible(message: SessionMessage): boolean {
   const flags: Record<string, unknown> = message;
   return (
     message.type !== "system" &&
     message.parent_tool_use_id === null &&
     flags.is_meta !== true &&
+    !isInjected(flags.origin) &&
     flags.isCompactSummary !== true
   );
 }
