@@ -308,7 +308,7 @@ describe("createConditionSheet", () => {
         return (async function* () {
           started();
           await new Promise<void>((_, reject) => {
-            abortController.signal.addEventListener("abort", () => reject(new Error("시간 초과")), { once: true });
+            abortController.signal.addEventListener("abort", () => reject(new Error("가짜 호출이 abort로 끊김")), { once: true });
           });
           yield success(DRAFT);
         })();
@@ -320,7 +320,8 @@ describe("createConditionSheet", () => {
       await vi.advanceTimersByTimeAsync(1);
       await pending;
       expect(captured?.signal.aborted).toBe(true);
-      expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 시간 초과");
+      // 실패 문구의 이유는 호출이 던진 오류 메시지를 errorReason으로 옮긴 것이다.
+      expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 가짜 호출이 abort로 끊김");
       expect(await exists(conditionSheetPath("rapi", dir))).toBe(false);
     } finally {
       vi.useRealTimers();

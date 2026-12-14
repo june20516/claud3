@@ -48,11 +48,14 @@ function readCpuTimes(): CpuTimes {
 }
 
 /** CPU_SAMPLE_MS 간격으로 두 번 읽어 사용률을 낸다. 실패하면 undefined. */
-async function sampleCpuUsage(): Promise<number | undefined> {
+export async function sampleCpuUsage(
+  read: () => CpuTimes = readCpuTimes,
+  wait: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, CPU_SAMPLE_MS)),
+): Promise<number | undefined> {
   try {
-    const before = readCpuTimes();
-    await new Promise((resolve) => setTimeout(resolve, CPU_SAMPLE_MS));
-    return cpuUsageBetween(before, readCpuTimes());
+    const before = read();
+    await wait();
+    return cpuUsageBetween(before, read());
   } catch {
     return undefined;
   }
@@ -80,13 +83,13 @@ async function readMemoryAvailablePercent(): Promise<number | undefined> {
   return (freemem() / totalmem()) * 100;
 }
 
-export function createSystemSignalSources(now: Date): SignalSources {
+export function createSystemSignalSources(now: Date, platform: string = process.platform): SignalSources {
   return {
     now,
     readMemoryAvailablePercent,
     loadAverage1m: loadavg()[0] ?? 0,
     cpuCount: Math.max(1, cpus().length),
-    ...(process.platform === "darwin" ? { readCpuUsage: sampleCpuUsage } : {}),
+    ...(platform === "darwin" ? { readCpuUsage: () => sampleCpuUsage() } : {}),
   };
 }
 

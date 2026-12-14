@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { initialMood } from "../src/persona/mood.js";
 import type { MoodState } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
-import { cpuUsageBetween, parseMemoryStatusLevel, signalEvents } from "../src/persona/signals.js";
+import { cpuUsageBetween, createSystemSignalSources, parseMemoryStatusLevel, sampleCpuUsage, signalEvents } from "../src/persona/signals.js";
 import type { SignalSources } from "../src/persona/signals.js";
 
 const PROFILE = JSON.parse(
@@ -61,6 +61,12 @@ describe("signalEvents", () => {
     expect(await signalEvents(freshState(WEDNESDAY_10), PROFILE, at(undefined), false)).toEqual([]);
   });
 
+  it("사용률이 정확히 0.8이면 cpuBusy가 아니고 0.81이면 cpuBusy", async () => {
+    const at = (usage: number) => sources({ readCpuUsage: async () => usage });
+    expect(await signalEvents(freshState(WEDNESDAY_10), PROFILE, at(0.8), false)).toEqual([]);
+    expect(await signalEvents(freshState(WEDNESDAY_10), PROFILE, at(0.81), false)).toEqual([{ kind: "cpuBusy" }]);
+  });
+
   it("주말 세션의 첫 입력에만 weekendStart", async () => {
     const weekend = sources({ now: SATURDAY });
     expect(await signalEvents(freshState(SATURDAY), PROFILE, weekend, true)).toEqual([{ kind: "weekendStart" }]);
@@ -90,5 +96,32 @@ describe("cpuUsageBetween", () => {
   it("증가분이 0이거나 줄었으면 undefined", () => {
     expect(cpuUsageBetween(before, before)).toBeUndefined();
     expect(cpuUsageBetween(before, { idle: 90, total: 150 })).toBeUndefined();
+  });
+
+  it("전체는 늘었는데 idle만 줄었으면(카운터 이상) undefined", () => {
+    expect(cpuUsageBetween(before, { idle: 90, total: 300 })).toBeUndefined();
+  });
+});
+
+describe("sampleCpuUsage", () => {
+  it("두 번 읽은 차이로 사용률을 낸다", async () => {
+    const reads = [{ idle: 100, total: 200 }, { idle: 110, total: 300 }];
+    expect(await sampleCpuUsage(() => reads.shift()!, async () => {})).toBeCloseTo(0.9);
+  });
+
+  it("읽다 예외가 나면 undefined", async () => {
+    const failing = (): never => {
+      throw new Error("읽기 실패");
+    };
+    expect(await sampleCpuUsage(failing, async () => {})).toBeUndefined();
+  });
+});
+
+describe("createSystemSignalSources", () => {
+  const now = new Date(2026, 10, 4, 10, 0);
+
+  it("darwin이면 readCpuUsage를 주입하고, 그 밖의 OS는 주입하지 않는다", () => {
+    expect(createSystemSignalSources(now, "darwin").readCpuUsage).toBeTypeOf("function");
+    expect(createSystemSignalSources(now, "linux").readCpuUsage).toBeUndefined();
   });
 });
