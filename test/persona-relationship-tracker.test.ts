@@ -306,6 +306,50 @@ describe("단계 서술 제안", () => {
     expect(tracker.current().stages.pending).toEqual(otherWindow);
   });
 
+  it("낡은 높은 단계 대기가 있으면 현재 단계 제안을 만들어 그 대기를 바꾼다", async () => {
+    const { disk, tracker, model } = setup(fileWith({ intimacy: 22, stage: 1 }, { pending: proposal(2, "낡은 2단계") }));
+    await tracker.ensureProposal();
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(inputAt(model, 0).stage).toBe(1);
+    expect(disk.file.stages.pending).toMatchObject({ stage: 1, text: DRAFT.text });
+  });
+
+  it("현재 단계 이하 대기가 있으면 새로 만들지 않는다", async () => {
+    const { tracker, model } = setup(fileWith({ intimacy: 31, stage: 2 }, { pending: proposal(1) }));
+    await tracker.ensureProposal();
+    expect(model).not.toHaveBeenCalled();
+  });
+
+  it("더 높은 단계만 확정돼 있고 현재 단계가 확정되지 않았으면 현재 단계 제안을 만든다", async () => {
+    const { disk, tracker, model } = setup(fileWith({ intimacy: 22, stage: 1 }, { approved: [approved(2)] }));
+    await tracker.ensureProposal();
+    expect(inputAt(model, 0).stage).toBe(1);
+    expect(disk.file.stages.pending?.stage).toBe(1);
+  });
+
+  it("3단계에서 규칙의 단계가 두 개로 줄면 3단계 제안을 만들지 않고 2단계로 만든다", async () => {
+    const twoStages: RelationshipRules = { ...structuredClone(RULES), stages: [20, 30] };
+    const threeStages: RelationshipRules = { ...structuredClone(RULES), stages: [20, 30, 40] };
+    const initial = fileWith({ intimacy: 45, stage: 3 }, { approved: [approved(1)] }, threeStages);
+    const { disk, tracker, model } = setup(initial, { rules: twoStages });
+    await tracker.start();
+    await vi.waitFor(() => expect(disk.file.stages.pending).not.toBeNull());
+    await settle();
+    expect(disk.file.snapshot.stage).toBe(3);
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(inputAt(model, 0).stage).toBe(2);
+    expect(disk.file.stages.pending?.stage).toBe(2);
+  });
+
+  it("단계가 줄었어도 대상 단계가 이미 확정이면 제안을 만들지 않는다", async () => {
+    const threeStages: RelationshipRules = { ...structuredClone(RULES), stages: [20, 30, 40] };
+    const initial = fileWith({ intimacy: 45, stage: 3 }, { approved: [approved(2)] }, threeStages);
+    const { tracker, model } = setup(initial, { rules: RULES });
+    await tracker.start();
+    await settle();
+    expect(model).not.toHaveBeenCalled();
+  });
+
   it("제안 입력의 기억은 그 시점의 experiences()에서 고른다", async () => {
     const memories = [experience("m1", "2026-12-13T09:00:00.000Z", 3)];
     const { tracker, model } = setup(fileWith({ intimacy: 22, stage: 1 }), { experiences: memories });
@@ -371,21 +415,50 @@ describe("rewrite", () => {
         throw new Error("시간 초과");
       },
     });
-    await expect(tracker.rewrite(null)).resolves.toEqual({ ok: false, reason: "시간 초과" });
+    await expect(tracker.rewrite(null)).resolves.toEqual({ ok: false, kind: "failed", reason: "시간 초과" });
     expect(disk.file.stages.pending).toEqual(pending);
     expect(disk.file.stages.proposalFailures).toBe(2);
   });
 
   it("대기가 없으면 알린다", async () => {
     const { tracker, model } = setup(fileWith());
-    await expect(tracker.rewrite(null)).resolves.toEqual({ ok: false, reason: "대기 중인 제안이 없어요." });
+    await expect(tracker.rewrite(null)).resolves.toEqual({ ok: false, kind: "noPending" });
     expect(model).not.toHaveBeenCalled();
   });
 
   it("저장 실패면 이유를 돌려준다", async () => {
     const { disk, tracker } = setup(fileWith({ intimacy: 22, stage: 1 }, { pending: proposal(1) }));
     disk.error = new Error("디스크 오류");
-    await expect(tracker.rewrite(null)).resolves.toEqual({ ok: false, reason: "디스크 오류" });
+    await expect(tracker.rewrite(null)).resolves.toEqual({ ok: false, kind: "failed", reason: "디스크 오류" });
+  });
+
+  it("모델을 기다리는 중 abort되면 대기를 바꾸지 않고 aborted를 돌려준다", async () => {
+    const pending = proposal(1);
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    const { disk, tracker } = setup(fileWith({ intimacy: 22, stage: 1 }, { pending }), {
+      model: async (_input, signal) => {
+        seenSignal = signal;
+        controller.abort();
+        return DRAFT;
+      },
+    });
+    await expect(tracker.rewrite(null, controller.signal)).resolves.toEqual({ ok: false, kind: "aborted" });
+    expect(seenSignal).toBe(controller.signal);
+    expect(disk.file.stages.pending).toEqual(pending);
+    expect(disk.writes).toEqual([]);
+  });
+
+  it("모델이 abort로 던져도 aborted를 돌려준다", async () => {
+    const controller = new AbortController();
+    const { disk, tracker } = setup(fileWith({ intimacy: 22, stage: 1 }, { pending: proposal(1) }), {
+      model: async () => {
+        controller.abort();
+        throw new Error("aborted");
+      },
+    });
+    await expect(tracker.rewrite(null, controller.signal)).resolves.toEqual({ ok: false, kind: "aborted" });
+    expect(disk.file.stages.pending).toEqual(proposal(1));
   });
 });
 
@@ -507,7 +580,7 @@ describe("다른 창과의 경합", () => {
       stages: { approved: [approved(1)], pending: otherPending, proposalFailures: 0 },
     };
     draft.resolve(DRAFT);
-    await expect(running).resolves.toEqual({ ok: false, reason: "다른 창에서 제안이 바뀌었어요." });
+    await expect(running).resolves.toEqual({ ok: false, kind: "changed" });
     expect(disk.file.stages.pending).toEqual(otherPending);
   });
 

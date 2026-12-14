@@ -11,9 +11,10 @@ import {
   buildStageProposalInput,
   buildStageProposalPrompt,
   createStageProposalModel,
-  highestApprovedStage,
+  hasFreshPending,
   needsProposal,
   parseStageProposal,
+  proposalTargetStage,
   replacePending,
   selectProposalMemories,
   stageTextFor,
@@ -64,9 +65,7 @@ describe("단계 상태 도우미", () => {
     expect(stageTextFor(fileAt(1, [2]))).toBeNull();
   });
 
-  it("highestApprovedStage와 approvedFor", () => {
-    expect(highestApprovedStage(fileAt(2))).toBe(0);
-    expect(highestApprovedStage(fileAt(3, [1, 3]))).toBe(3);
+  it("approvedFor", () => {
     expect(approvedFor(fileAt(3, [1, 3]), 2)?.stage).toBe(1);
     expect(approvedFor(fileAt(3, [2]), 1)).toBeUndefined();
   });
@@ -75,7 +74,31 @@ describe("단계 상태 도우미", () => {
     expect(needsProposal(fileAt(2, [1]))).toBe(true);
     expect(needsProposal(fileAt(2, [1], { proposalFailures: 3 }))).toBe(false);
     expect(needsProposal(fileAt(2, [1], { pending: proposal(2) }))).toBe(false);
-    expect(needsProposal(fileAt(1, [2]))).toBe(false);
+  });
+
+  it("needsProposal은 현재 단계 이하에서 가장 높은 확정만 본다(더 높은 단계 확정은 무관)", () => {
+    expect(needsProposal(fileAt(1, [2]))).toBe(true);
+    expect(needsProposal(fileAt(2, [1, 3]))).toBe(true);
+    expect(needsProposal(fileAt(2, [2, 3]))).toBe(false);
+  });
+
+  it("현재 단계보다 높은 대기는 낡은 것이라 새 제안을 막지 않는다. 현재 단계 이하 대기는 막는다", () => {
+    expect(needsProposal(fileAt(1, [], { pending: proposal(2) }))).toBe(true);
+    expect(needsProposal(fileAt(2, [1], { pending: proposal(1) }))).toBe(false);
+  });
+
+  it("hasFreshPending은 현재 단계 이하의 대기만 참이다", () => {
+    expect(hasFreshPending(fileAt(1))).toBe(false);
+    expect(hasFreshPending(fileAt(1, [], { pending: proposal(1) }))).toBe(true);
+    expect(hasFreshPending(fileAt(1, [], { pending: proposal(2) }))).toBe(false);
+  });
+
+  it("proposalTargetStage는 스냅샷 단계를 규칙의 단계 수로 자른다", () => {
+    const file = fileAt(3);
+    expect(proposalTargetStage(file)).toBe(3);
+    const shrunk = { ...file, snapshot: { ...file.snapshot, rules: { ...file.snapshot.rules, stages: [20, 30] } } };
+    expect(proposalTargetStage(shrunk)).toBe(2);
+    expect(needsProposal({ ...shrunk, stages: { ...shrunk.stages, approved: fileAt(0, [2]).stages.approved } })).toBe(false);
   });
 
   it("withPending은 대기가 비었고 확정보다 높은 단계일 때만 넣고 실패 횟수를 0으로 한다", () => {
@@ -87,6 +110,16 @@ describe("단계 상태 도우미", () => {
     const withExisting = fileAt(2, [1], { pending: proposal(2, "다른 창") });
     expect(withPending(withExisting, proposal(2))).toBe(withExisting);
     expect(withPending(file, proposal(1))).toBe(file);
+  });
+
+  it("withPending은 낡은 대기(현재 단계보다 높은 단계)를 현재 단계 제안으로 바꾼다", () => {
+    const stale = fileAt(1, [], { pending: proposal(2, "낡은 2단계") });
+    expect(withPending(stale, proposal(1)).stages.pending?.stage).toBe(1);
+  });
+
+  it("withPending은 더 높은 단계만 확정돼 있어도 그 단계가 확정되지 않았으면 넣는다", () => {
+    const file = fileAt(1, [2]);
+    expect(withPending(file, proposal(1)).stages.pending?.stage).toBe(1);
   });
 
   it("replacePending은 무조건 바꾼다", () => {
@@ -280,6 +313,36 @@ describe("createStageProposalModel", () => {
         yield resultMessage({ subtype: "success", structured_output: { text: "" }, total_cost_usd: 0 });
       })();
     await expect(createStageProposalModel(queryFn, {}, () => {})(input)).rejects.toThrow("단계 서술 형식이 맞지 않습니다");
+  });
+
+  it("넘긴 signal이 abort되면 호출을 abort한다", async () => {
+    let controller: AbortController | undefined;
+    const queryFn = (params: { prompt: string; options: Options }) => {
+      controller = params.options.abortController;
+      return (async function* () {
+        await new Promise<never>(() => {});
+      })();
+    };
+    const outer = new AbortController();
+    void createStageProposalModel(queryFn, {}, () => {})(input, outer.signal);
+    await vi.waitFor(() => expect(controller).toBeDefined());
+    expect(controller?.signal.aborted).toBe(false);
+    outer.abort();
+    expect(controller?.signal.aborted).toBe(true);
+  });
+
+  it("이미 abort된 signal이면 시작부터 abort된 상태로 부른다", async () => {
+    let controller: AbortController | undefined;
+    const queryFn = (params: { prompt: string; options: Options }) => {
+      controller = params.options.abortController;
+      return (async function* () {
+        yield resultMessage({ subtype: "success", structured_output: { text: "서술", evidence: [] }, total_cost_usd: 0 });
+      })();
+    };
+    const outer = new AbortController();
+    outer.abort();
+    await createStageProposalModel(queryFn, {}, () => {})(input, outer.signal).catch(() => undefined);
+    expect(controller?.signal.aborted).toBe(true);
   });
 
   it("시간 제한이 지나면 abort한다", async () => {

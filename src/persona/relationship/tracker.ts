@@ -6,6 +6,7 @@ import type { RelationshipEntry, RelationshipFile, RelationshipSnapshot, StagePr
 import {
   buildStageProposalInput,
   needsProposal,
+  proposalTargetStage,
   replacePending,
   withApproved,
   withPending,
@@ -30,6 +31,17 @@ export interface RelationshipTrackerDeps {
 
 export type CommitResult = { ok: true } | { ok: false; reason: string };
 
+/**
+ * noPending: 대기가 없다. changed: 새로 쓰는 동안 다른 창이 그 단계를 승인했거나 다른 단계 대기를 넣었다.
+ * aborted: 새로 쓰는 중 중단됐다. failed: 생성이나 저장이 실패했다. 실패가 아니면 대기는 그대로다.
+ */
+export type RewriteResult =
+  | { ok: true; proposal: StageProposal }
+  | { ok: false; kind: "noPending" }
+  | { ok: false; kind: "changed" }
+  | { ok: false; kind: "aborted" }
+  | { ok: false; kind: "failed"; reason: string };
+
 export interface RelationshipTracker {
   current(): RelationshipFile;
   snapshot(): RelationshipSnapshot;
@@ -42,15 +54,13 @@ export interface RelationshipTracker {
   /** 만드는 중이면 그 Promise. reject하지 않는다. */
   ensureProposal(): Promise<void>;
   approve(proposal: StageProposal): Promise<CommitResult>;
-  rewrite(request: string | null): Promise<{ ok: true; proposal: StageProposal } | { ok: false; reason: string }>;
+  /** signal이 abort되면 모델 호출을 중단하고 대기를 바꾸지 않는다. */
+  rewrite(request: string | null, signal?: AbortSignal): Promise<RewriteResult>;
   previewRecompute(): { before: RelationshipSnapshot; after: RelationshipSnapshot };
   recompute(): Promise<{ ok: true; detail: string } | { ok: false; reason: string }>;
 }
 
 type SaveResult = { ok: true } | { ok: false; reason: string };
-
-const NO_PENDING_REASON = "대기 중인 제안이 없어요.";
-const PENDING_CHANGED_REASON = "다른 창에서 제안이 바뀌었어요.";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -177,7 +187,7 @@ export function createRelationshipTracker(deps: RelationshipTrackerDeps): Relati
 
   /** 모델 호출은 큐 밖에서 기다리고(저장을 막지 않게), 결과 저장만 큐에 넣는다. */
   async function generateProposal(): Promise<void> {
-    const { stage } = state.snapshot;
+    const stage = proposalTargetStage(state);
     try {
       const input = buildStageProposalInput(state, profile, deps.experiences(), stage, null);
       const draft = await model(input);
@@ -225,26 +235,27 @@ export function createRelationshipTracker(deps: RelationshipTrackerDeps): Relati
     return result;
   }
 
-  async function rewrite(
-    request: string | null,
-  ): Promise<{ ok: true; proposal: StageProposal } | { ok: false; reason: string }> {
+  async function rewrite(request: string | null, signal?: AbortSignal): Promise<RewriteResult> {
     const pending = state.stages.pending;
-    if (pending === null) return { ok: false, reason: NO_PENDING_REASON };
+    if (pending === null) return { ok: false, kind: "noPending" };
+    if (signal?.aborted) return { ok: false, kind: "aborted" };
     let proposal: StageProposal;
     try {
       const input = buildStageProposalInput(state, profile, deps.experiences(), pending.stage, request);
-      proposal = newProposal(pending.stage, await model(input), request);
+      proposal = newProposal(pending.stage, await model(input, signal), request);
     } catch (error) {
-      return { ok: false, reason: errorMessage(error) };
+      if (signal?.aborted) return { ok: false, kind: "aborted" };
+      return { ok: false, kind: "failed", reason: errorMessage(error) };
     }
+    if (signal?.aborted) return { ok: false, kind: "aborted" };
     let replaced = false;
     const result = await save((file) => {
       // 모델을 기다리는 동안 다른 창이 그 단계를 승인했거나 다른 단계 대기를 넣었을 수 있다.
       replaced = pendingStageIs(file, proposal.stage);
       return replaced ? replacePending(file, proposal) : file;
     });
-    if (!result.ok) return result;
-    return replaced ? { ok: true, proposal } : { ok: false, reason: PENDING_CHANGED_REASON };
+    if (!result.ok) return { ok: false, kind: "failed", reason: result.reason };
+    return replaced ? { ok: true, proposal } : { ok: false, kind: "changed" };
   }
 
   function previewRecompute(): { before: RelationshipSnapshot; after: RelationshipSnapshot } {

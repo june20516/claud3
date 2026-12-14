@@ -22,10 +22,6 @@ const PROPOSAL_MAX_TURNS = 3;
 
 // ---- 단계 상태 도우미 (순수) ----
 
-export function highestApprovedStage(file: RelationshipFile): number {
-  return Math.max(0, ...file.stages.approved.map((item) => item.stage));
-}
-
 /** 그 단계 이하에서 가장 높은 확정. */
 export function approvedFor(file: RelationshipFile, stage: number): ApprovedStage | undefined {
   return file.stages.approved
@@ -40,18 +36,41 @@ export function stageTextFor(file: RelationshipFile): string | null {
   return approvedFor(file, stage)?.text ?? null;
 }
 
-/** 확정보다 높은 단계에 대기 제안이 없고 실패 한도도 남았을 때만 제안을 만든다. */
+/**
+ * 제안할 단계. 스냅샷 단계 그대로지만, 규칙의 단계 수가 줄어 그보다 높으면 단계 수까지만
+ * (스냅샷 단계는 다음 갱신 때 줄어든 규칙으로 다시 정해진다).
+ */
+export function proposalTargetStage(file: RelationshipFile): number {
+  return Math.min(file.snapshot.stage, file.snapshot.rules.stages.length);
+}
+
+function isApproved(file: RelationshipFile, stage: number): boolean {
+  return approvedFor(file, stage)?.stage === stage;
+}
+
+/** 현재 단계 이하의 대기. 더 높은 단계 대기는 단계가 내려간 뒤 남은 낡은 것이다. */
+export function hasFreshPending(file: RelationshipFile): boolean {
+  const { pending } = file.stages;
+  return pending !== null && pending.stage <= file.snapshot.stage;
+}
+
+/** 대상 단계가 확정되지 않았고, 현재 단계 이하 대기가 없고, 실패 한도도 남았을 때만 제안을 만든다. */
 export function needsProposal(file: RelationshipFile): boolean {
+  const target = proposalTargetStage(file);
   return (
-    file.snapshot.stage > highestApprovedStage(file) &&
-    file.stages.pending === null &&
+    target > 0 &&
+    !isApproved(file, target) &&
+    !hasFreshPending(file) &&
     file.stages.proposalFailures < STAGE_PROPOSAL_MAX_FAILURES
   );
 }
 
-/** 대기가 비었고 확정보다 높은 단계일 때만 넣는다. 아니면 같은 객체(다른 창이 먼저 넣었을 수 있다). */
+/**
+ * 현재 단계 이하 대기가 없고 그 단계가 확정되지 않았을 때만 넣는다(낡은 높은 단계 대기는 바꾼다).
+ * 아니면 같은 객체(다른 창이 먼저 넣었을 수 있다).
+ */
 export function withPending(file: RelationshipFile, proposal: StageProposal): RelationshipFile {
-  if (file.stages.pending !== null || proposal.stage <= highestApprovedStage(file)) return file;
+  if (hasFreshPending(file) || isApproved(file, proposal.stage)) return file;
   return { ...file, stages: { ...file.stages, pending: proposal, proposalFailures: 0 } };
 }
 
@@ -174,18 +193,24 @@ export function parseStageProposal(output: unknown): StageProposalDraft | undefi
   return { text, evidence };
 }
 
-/** 실패하면 던진다. */
-export type StageProposalModel = (input: StageProposalInput) => Promise<StageProposalDraft>;
+/** 실패하면 던진다. signal이 abort되면 호출을 중단한다. */
+export type StageProposalModel = (input: StageProposalInput, signal?: AbortSignal) => Promise<StageProposalDraft>;
 
-/** 도구 없이, 사용자 설정과 격리한 Haiku 호출. PROPOSAL_TIMEOUT_MS가 지나면 중단한다. 비용은 성공·실패 모두 알린다. */
+/**
+ * 도구 없이, 사용자 설정과 격리한 Haiku 호출. PROPOSAL_TIMEOUT_MS가 지나거나 signal이 abort되면 중단한다.
+ * 비용은 성공·실패 모두 알린다.
+ */
 export function createStageProposalModel(
   queryFn: OneShotQueryFn,
   env: Record<string, string | undefined>,
   onCost: (usd: number) => void,
 ): StageProposalModel {
-  return async (input) => {
+  return async (input, signal) => {
     const abortController = new AbortController();
-    const timer = setTimeout(() => abortController.abort(), PROPOSAL_TIMEOUT_MS);
+    const abort = () => abortController.abort();
+    const timer = setTimeout(abort, PROPOSAL_TIMEOUT_MS);
+    if (signal?.aborted) abort();
+    signal?.addEventListener("abort", abort, { once: true });
     const options: Options = {
       model: PROPOSAL_MODEL,
       tools: [],
@@ -208,6 +233,7 @@ export function createStageProposalModel(
       throw error;
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
     }
   };
 }
