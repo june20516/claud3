@@ -16,7 +16,7 @@ const MAX_BUNDLE_DAYS = 14;
 const PERSONAL_LEAVE_NAME = "휴가";
 const PRIORITY_NAMES = ["설날", "추석"];
 
-/** 연도 하나의 `[월-일, 이름]` 목록을 Holiday로 펼친다. 튜플의 세 번째 요소가 있으면 `start`부터 그 끝 날짜까지(양끝 포함) 같은 이름으로 펼친다. */
+/** 연도 하나의 `[시작 월-일, 이름, 끝 월-일?]` 목록을 Holiday로 펼친다. 세 번째 요소(끝 날짜)가 있으면 시작~끝을 양끝 포함해 같은 이름으로 펼친다. */
 function year(
   y: number,
   entries: ReadonlyArray<readonly [string, string] | readonly [string, string, string]>,
