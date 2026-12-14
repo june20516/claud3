@@ -115,12 +115,14 @@ export async function signalEvents(
   if (profile.workHours !== null && !isWorkTime(profile.workHours, now)) {
     events.push({ kind: "afterHours" });
   }
-  const memoryAvailable = await sources.readMemoryAvailablePercent();
+  // darwin의 CPU 샘플은 약 200ms를 기다리므로 메모리 읽기(sysctl)와 동시에 돌린다.
+  const [memoryAvailable, cpuRatio] = await Promise.all([
+    sources.readMemoryAvailablePercent(),
+    sources.readCpuUsage === undefined ? sources.loadAverage1m / sources.cpuCount : sources.readCpuUsage(),
+  ]);
   if (memoryAvailable !== undefined && memoryAvailable < MEMORY_AVAILABLE_LOW) {
     events.push({ kind: "memoryPressure" });
   }
-  const cpuRatio =
-    sources.readCpuUsage === undefined ? sources.loadAverage1m / sources.cpuCount : await sources.readCpuUsage();
   if (cpuRatio !== undefined && cpuRatio > CPU_BUSY_RATIO) {
     events.push({ kind: "cpuBusy" });
   }

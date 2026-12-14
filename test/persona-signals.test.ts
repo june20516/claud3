@@ -36,6 +36,35 @@ describe("parseMemoryStatusLevel", () => {
 });
 
 describe("signalEvents", () => {
+  it("메모리 읽기와 CPU 샘플을 동시에 시작하고 이벤트 순서는 그대로다", async () => {
+    let releaseMemory = (): void => undefined;
+    const memoryGate = new Promise<void>((resolve) => {
+      releaseMemory = resolve;
+    });
+    let cpuStartedBeforeMemoryDone = false;
+    let memoryDone = false;
+    const pending = signalEvents(
+      freshState(WEDNESDAY_10),
+      OFFICE_PROFILE,
+      sources({
+        readMemoryAvailablePercent: async () => {
+          await memoryGate;
+          memoryDone = true;
+          return 5;
+        },
+        readCpuUsage: async () => {
+          cpuStartedBeforeMemoryDone = !memoryDone;
+          return 0.99;
+        },
+      }),
+      false,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    releaseMemory();
+    expect(await pending).toEqual([{ kind: "memoryPressure" }, { kind: "cpuBusy" }]);
+    expect(cpuStartedBeforeMemoryDone).toBe(true);
+  });
+
   it("평일 업무 시간, 여유 있는 시스템이면 신호 없음", async () => {
     expect(await signalEvents(freshState(WEDNESDAY_10), OFFICE_PROFILE, sources(), true)).toEqual([]);
   });

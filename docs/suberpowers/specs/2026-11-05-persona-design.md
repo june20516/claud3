@@ -114,7 +114,7 @@
 | `praise` / `insult` (키워드 목록. 2026-12-14: 키워드는 후보이고, Haiku가 인격을 향한 말인지 판단해 `persona`일 때만 반영(실패 시 미반영)) | −4 / +10 | +8 / −5 |
 | `afterHours` (업무 시간 밖 말 걸기, `workHours`가 있을 때) | +3 | — |
 | `weekendStart` (주말 세션 첫 입력, 세션당 1회) | +5 | — |
-| `memoryPressure` (여유율 15% 미만) / `cpuBusy` (CPU 사용률 > 0.8: darwin은 `os.cpus()` 200ms 간격 두 번 읽기, 그 밖은 1분 loadavg ÷ 코어 수) | +2 / +1 | — |
+| `memoryPressure` (여유율 15% 미만) / `cpuBusy` (CPU 사용률 > 0.8: darwin은 `os.cpus()` 200ms 간격 두 번 읽기라 입력마다 약 200ms가 들고 메모리 읽기와 동시에 돈다, 그 밖은 1분 loadavg ÷ 코어 수) | +2 / +1 | — |
 | `returnAfterBreak` (마지막 갱신 후 8시간 초과) | — | +5 |
 | `userAction` (반응 목록·기억·Haiku 판단 결과) | 반응값 | 반응값 |
 
