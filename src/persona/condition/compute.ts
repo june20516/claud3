@@ -27,6 +27,11 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** 계산이 유한하지 않은 값(NaN·Infinity)이면 기본값을 쓴다. */
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
 function minutesOf(time: string): number {
   const [hour, minute] = time.split(":").map(Number);
   return hour * 60 + minute;
@@ -43,7 +48,7 @@ function inWindow(minute: number, start: string, end: string): boolean {
 export function noCondition(now: Date): Condition {
   return {
     baseline: { stress: 0, dopamine: 0 },
-    stressGain: WEEKDAY_STRESS_MULTIPLIERS[now.getDay()] ?? 1,
+    stressGain: WEEKDAY_STRESS_MULTIPLIERS[weekdayOf(localDateKey(now))] ?? 1,
     dopamineGain: 1,
     notable: [],
     sources: [],
@@ -60,6 +65,11 @@ export function activeRareEvent(
   if (!active || active.startOn > today || today > active.endOn) return null;
   const spec = sheet.rareEvents.find((candidate) => candidate.id === active.id);
   return spec ? { spec, startOn: active.startOn, endOn: active.endOn } : null;
+}
+
+/** 진행 중인 드문 사건의 `notable` 문구("<label> <n>일째"). */
+export function rareEventNote(event: { spec: RareEventSpec; startOn: string }, today: string): string {
+  return `${event.spec.label} ${daysBetween(event.startOn, today) + 1}일째`;
 }
 
 export function computeCondition(input: ConditionInput): Condition {
@@ -103,13 +113,13 @@ export function computeCondition(input: ConditionInput): Condition {
     const angle = (2 * Math.PI * elapsedDays) / cycle.periodDays;
     cycleStress += cycle.amplitude.stress * Math.sin(angle);
     cycleDopamine += cycle.amplitude.dopamine * Math.sin(angle);
-    sources.push(`주기 ${Math.cos(angle) >= 0 ? "상승" : "하강"} 구간`);
+    sources.push(`주기 ${cycle.periodDays}일 ${Math.cos(angle) >= 0 ? "상승" : "하강"} 구간`);
   }
 
   const rareEvent = activeRareEvent(sheet, state, today);
   if (rareEvent) {
     effects.push(rareEvent.spec.effect);
-    notable.push(`${rareEvent.spec.label} ${daysBetween(rareEvent.startOn, today) + 1}일째`);
+    notable.push(rareEventNote(rareEvent, today));
   }
 
   if (phase) {
@@ -131,9 +141,12 @@ export function computeCondition(input: ConditionInput): Condition {
   const limit = CONDITION_BASELINE_LIMIT;
   const [minGain, maxGain] = CONDITION_GAIN_RANGE;
   return {
-    baseline: { stress: clamp(stress, -limit, limit), dopamine: clamp(dopamine, -limit, limit) },
-    stressGain: clamp(stressGain, minGain, maxGain),
-    dopamineGain: clamp(dopamineGain, minGain, maxGain),
+    baseline: {
+      stress: clamp(finiteOr(stress, 0), -limit, limit),
+      dopamine: clamp(finiteOr(dopamine, 0), -limit, limit),
+    },
+    stressGain: clamp(finiteOr(stressGain, 1), minGain, maxGain),
+    dopamineGain: clamp(finiteOr(dopamineGain, 1), minGain, maxGain),
     notable,
     sources,
   };

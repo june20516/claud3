@@ -109,7 +109,7 @@ interface Condition {
   stressGain: number;
   dopamineGain: number;
   notable: string[];            // 드문 사건·연휴 문구. 평범한 날은 []
-  sources: string[];            // /condition 표시용("월요일", "겨울", "아침 시간대", "주기 상승 구간" 등)
+  sources: string[];            // /condition 표시용("월요일", "겨울", "아침 시간대", "주기 28일 상승 구간" 등)
 }
 ```
 
@@ -140,10 +140,10 @@ interface Condition {
   - `weekdays`: 오늘 요일.
   - `seasons`: 이번 달이 `months`에 있으면.
   - `holidays`: 4.4의 eve·day·after.
-  - `cycles`: 기준점에 `amplitude × sin(2π × d / periodDays)`를 더한다. `d`는 `createdAt` 로컬 날짜부터 오늘까지의 날 수다. 출처 문구는 `cos(2π·d/periodDays) >= 0`이면 "주기 상승 구간", 아니면 "하강 구간"이다.
+  - `cycles`: 기준점에 `amplitude × sin(2π × d / periodDays)`를 더한다. `d`는 `createdAt` 로컬 날짜부터 오늘까지의 날 수다. 출처 문구는 주기마다 하나씩이며 `cos(2π·d/periodDays) >= 0`이면 "주기 <periodDays>일 상승 구간"(예: "주기 28일 상승 구간"), 아니면 "주기 <periodDays>일 하강 구간"이다.
   - `rareEvents`: `activeEvent`가 오늘을 포함하고 그 `id`가 시트에 있으면.
 - `sources`(`/condition`의 반영 줄)에는 드문 사건·연휴를 넣지 않는다. 둘은 `notable`로 따로 보인다.
-- 기준점은 더한 뒤 축마다 ±40으로 자르고, 배율은 곱한 뒤 0.5~2로 자른다.
+- 기준점은 더한 뒤 축마다 ±40으로 자르고, 배율은 곱한 뒤 0.5~2로 자른다. 계산 결과가 NaN 같은 유한하지 않은 값이면 그 축은 기본값(기준점 0, 배율 1)을 쓴다.
 - `notable` 문구:
   - 드문 사건: `<label> <n>일째`(시작일이 1일째).
   - 연휴: eve `내일부터 <이름> 연휴`, day `<이름> 연휴`, after `<이름> 연휴 끝`.
@@ -208,7 +208,7 @@ interface Condition {
 오늘 컨디션
   감기 3일 중 2일째 (12-16까지)
   기준점 stress +18, dopamine −22 · 증가 배율 stress ×1.5, dopamine ×0.8
-  반영: 월요일, 겨울, 아침 시간대, 주기 상승 구간
+  반영: 월요일, 겨울, 아침 시간대, 주기 28일 상승 구간
   최근 7일 무리한 날 2일
 ```
 

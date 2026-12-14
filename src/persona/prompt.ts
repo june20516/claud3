@@ -2,6 +2,7 @@ import type { Experience, StartupMemories } from "./memory/experience.js";
 import type { Intensity, MoodReading, MoodReason, MoodState, SignFlip } from "./mood.js";
 import { DIRECTIONS } from "./profile.js";
 import type { Direction, DirectionStyle, PersonaProfile } from "./profile.js";
+import { signed } from "./text.js";
 
 export const DIRECTION_LABELS: Record<Direction, string> = {
   hot: "뜨거운 과열",
@@ -60,15 +61,6 @@ function memoryLines(startup: StartupMemories | undefined): string[] {
     );
   }
   return lines;
-}
-
-/** 반올림한 정수에 부호를 붙인다. 음수는 U+2212 기호, 0은 부호 없이. */
-export function signed(value: number): string {
-  const rounded = Math.round(value);
-  if (rounded === 0) {
-    return "0";
-  }
-  return rounded > 0 ? `+${rounded}` : `−${Math.abs(rounded)}`;
 }
 
 function bulletList(items: string[]): string[] {

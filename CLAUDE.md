@@ -29,7 +29,7 @@ Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용
 | `src/inputHistory.ts` | 입력 기록 파일 읽기/저장 (화면 공용, 한 줄에 JSON 문자열 하나라 여러 줄 입력도 저장, 예전 형식 줄도 읽음) |
 | `src/persona/tuning.ts` | 인격 수치 상수(변화량·배율·반감기·경계값)와 칭찬·욕·테스트 명령·행동 줄 패턴 |
 | `src/persona/guards.ts` | `unknown` 좁히기 도우미(`isRecord`) |
-| `src/persona/text.ts` | 코드 포인트 단위 자르기·글자 수(`sliceChars`·`charCount`) |
+| `src/persona/text.ts` | 코드 포인트 단위 자르기·글자 수(`sliceChars`·`charCount`), 부호 붙인 정수 문구(`signed`) |
 | `src/persona/profile.ts` | `PersonaProfile`·`PersonaDraft` 타입, 인격 파일 검증(`unknown`에서 좁힘), 초안 필드 걸러내기 |
 | `src/persona/mood.ts` | 기분 상태 머신 (I/O 없음): 이벤트 적용(민감도·증가분 배율·반복 체감·커플링·업무 시간 상한, 기억 회상 `recall`), 감쇠(기준점 `MoodBaseline`을 향함, 기본 0), 방향·세기, 부호 전환. 반복 체감은 `DAMPED_EVENT_KINDS`만 `repeatFactor`로 줄인다 |
 | `src/persona/turnEvents.ts` | 입력 반복(bigram 유사도), 칭찬·욕 키워드 후보(`toneCandidates`, 이벤트는 대상 판단기가 정함), 도구 성공·실패·테스트 통과, 느린 턴 → 이벤트, 하네스가 넣은 입력(subagent 보고·작업 알림) 판별 `isInjectedPrompt` (I/O 없음). 런타임은 source와 이 판별을 함께 보고 사용자 입력만 수치에 반영한다 |

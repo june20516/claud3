@@ -1,6 +1,6 @@
-import { signed } from "../prompt.js";
+import { signed } from "../text.js";
 import { OVERWORK_WINDOW_DAYS } from "../tuning.js";
-import { activeRareEvent } from "./compute.js";
+import { activeRareEvent, rareEventNote } from "./compute.js";
 import type { Condition } from "./compute.js";
 import { daysBetween } from "./dates.js";
 import type { ConditionSheet } from "./sheet.js";
@@ -29,8 +29,9 @@ export function formatConditionReport(input: ConditionReportInput): string {
 
   const lines = ["오늘 컨디션"];
   const rareEvent = activeRareEvent(sheet, state, today);
-  // 사건 문구는 notable의 첫 항목이라, 사건 줄을 썼다면 나머지(연휴)만 따로 적는다.
-  const holidayNotes = rareEvent ? condition.notable.slice(1) : condition.notable;
+  // 사건은 아래에서 따로 풀어 쓰므로, notable에서는 사건 문구만 빼고 연휴 문구를 적는다.
+  const eventNote = rareEvent ? rareEventNote(rareEvent, today) : null;
+  const holidayNotes = condition.notable.filter((note) => note !== eventNote);
   if (rareEvent) {
     const total = daysBetween(rareEvent.startOn, rareEvent.endOn) + 1;
     const nth = daysBetween(rareEvent.startOn, today) + 1;
@@ -44,6 +45,6 @@ export function formatConditionReport(input: ConditionReportInput): string {
       ` · 증가 배율 stress ${formatGain(condition.stressGain)}, dopamine ${formatGain(condition.dopamineGain)}`,
   );
   lines.push(`  반영: ${condition.sources.length > 0 ? condition.sources.join(", ") : "없음"}`);
-  lines.push(`  최근 7일 무리한 날 ${Math.round(overworkScore(state, today) * OVERWORK_WINDOW_DAYS)}일`);
+  lines.push(`  최근 ${OVERWORK_WINDOW_DAYS}일 무리한 날 ${Math.round(overworkScore(state, today) * OVERWORK_WINDOW_DAYS)}일`);
   return lines.join("\n");
 }
