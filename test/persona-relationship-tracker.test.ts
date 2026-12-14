@@ -23,6 +23,8 @@ const DRAFT = { text: "선배를 믿고 따른다.", evidence: ["밤새 버그�
 interface FakeDisk {
   file: RelationshipFile;
   error: Error | null;
+  /** 있으면 잠금을 잡은 뒤 mutate 전에 기다린다(저장이 오래 걸리는 경우). */
+  gate: Promise<void> | null;
   update: RelationshipTrackerDeps["update"];
 }
 
@@ -30,8 +32,10 @@ function fakeDisk(file: RelationshipFile): FakeDisk {
   const disk: FakeDisk = {
     file,
     error: null,
+    gate: null,
     update: async (mutate) => {
       if (disk.error !== null) throw disk.error;
+      if (disk.gate !== null) await disk.gate;
       disk.file = mutate(disk.file);
       return disk.file;
     },
@@ -416,5 +420,105 @@ describe("다시 계산", () => {
     const { disk, tracker } = setup(withLedger(ledgerFile()));
     disk.error = new Error("디스크 오류");
     await expect(tracker.recompute()).resolves.toEqual({ ok: false, reason: "디스크 오류" });
+  });
+});
+
+/** 테스트가 직접 끝내는 Promise. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (error: Error) => void = () => {};
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("다른 창과의 경합", () => {
+  it("recompute로 단계가 오르면 제안을 확인한다", async () => {
+    const days = ["2026-12-10", "2026-12-11", "2026-12-12"];
+    const initial: RelationshipFile = {
+      ...fileWith({ intimacy: 10, stage: 0, appliedEntries: 3 }),
+      entries: days.map((date, index) => ({
+        id: `e${index}`,
+        at: `${date}T09:00:00.000Z`,
+        importance: 3,
+        intimacy: 3,
+        trust: 0,
+      })),
+    };
+    const { disk, tracker, model } = setup(initial);
+    await tracker.recompute();
+    expect(disk.file.snapshot.stage).toBe(1);
+    await vi.waitFor(() => expect(disk.file.stages.pending?.stage).toBe(1));
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+
+  it("생성이 실패해도 그사이 다른 창이 대기를 넣었으면 실패로 세지 않는다", async () => {
+    const draft = deferred<typeof DRAFT>();
+    const { disk, tracker } = setup(fileWith({ intimacy: 22, stage: 1 }), { model: () => draft.promise });
+    const running = tracker.ensureProposal();
+    const otherWindow = proposal(1, "다른 창 서술");
+    disk.file = { ...disk.file, stages: { ...disk.file.stages, pending: otherWindow } };
+    draft.reject(new Error("시간 초과"));
+    await running;
+    expect(disk.file.stages.proposalFailures).toBe(0);
+    expect(disk.file.stages.pending).toEqual(otherWindow);
+  });
+
+  it("저장 도중 들어온 항목도 잃지 않는다", async () => {
+    const { disk, tracker } = setup(fileWith());
+    const gate = deferred<void>();
+    disk.gate = gate.promise;
+    const first = tracker.addExperiences([experience("e1", "2026-12-14T09:00:00.000Z", 1, { intimacy: 1, trust: 0 })]);
+    const second = tracker.addExperiences([experience("e2", "2026-12-14T09:10:00.000Z", 1, { intimacy: 1, trust: 0 })]);
+    const third = tracker.addTogetherDay("2026-12-14");
+    disk.gate = null;
+    gate.resolve();
+    await Promise.all([first, second, third]);
+    expect(disk.file.entries.map((entry) => entry.id)).toEqual(["e1", "e2"]);
+    expect(disk.file.togetherDays).toEqual(["2026-12-14"]);
+  });
+
+  it("rewrite 중 다른 창이 제안을 바꿨으면 쓰지 않고 알린다", async () => {
+    const draft = deferred<typeof DRAFT>();
+    const { disk, tracker } = setup(fileWith({ intimacy: 31, stage: 2 }, { pending: proposal(1) }), {
+      model: () => draft.promise,
+    });
+    const running = tracker.rewrite("좀 더 다정하게");
+    const otherPending = proposal(2, "다른 창 2단계 서술");
+    disk.file = {
+      ...disk.file,
+      stages: { approved: [approved(1)], pending: otherPending, proposalFailures: 0 },
+    };
+    draft.resolve(DRAFT);
+    await expect(running).resolves.toEqual({ ok: false, reason: "다른 창에서 제안이 바뀌었어요." });
+    expect(disk.file.stages.pending).toEqual(otherPending);
+  });
+
+  it("approve 때 디스크 대기가 다른 단계면 확정만 넣고 그 대기는 남긴다", async () => {
+    const pending = proposal(1);
+    const { disk, tracker } = setup(fileWith({ intimacy: 31, stage: 2 }, { pending }));
+    const otherPending = proposal(2, "다른 창 2단계 서술");
+    disk.file = {
+      ...disk.file,
+      stages: { approved: [approved(1)], pending: otherPending, proposalFailures: 0 },
+    };
+    await expect(tracker.approve(pending)).resolves.toEqual({ ok: true });
+    expect(disk.file.stages.pending).toEqual(otherPending);
+    expect(disk.file.stages.approved).toEqual([
+      { stage: 1, text: pending.text, approvedAt: NOW.toISOString(), evidence: pending.evidence },
+    ]);
+  });
+
+  it("생성 중 스냅샷 단계가 내려갔으면 대기를 넣지 않고 실패로도 세지 않는다", async () => {
+    const draft = deferred<typeof DRAFT>();
+    const { disk, tracker } = setup(fileWith({ intimacy: 22, stage: 1 }), { model: () => draft.promise });
+    const running = tracker.ensureProposal();
+    disk.file = { ...disk.file, snapshot: { ...disk.file.snapshot, intimacy: 12, stage: 0 } };
+    draft.resolve(DRAFT);
+    await running;
+    expect(disk.file.stages.pending).toBeNull();
+    expect(disk.file.stages.proposalFailures).toBe(0);
   });
 });

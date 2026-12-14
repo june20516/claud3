@@ -50,9 +50,27 @@ export interface RelationshipTracker {
 type SaveResult = { ok: true } | { ok: false; reason: string };
 
 const NO_PENDING_REASON = "대기 중인 제안이 없어요.";
+const PENDING_CHANGED_REASON = "다른 창에서 제안이 바뀌었어요.";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function pendingStageIs(file: RelationshipFile, stage: number): boolean {
+  return file.stages.pending?.stage === stage;
+}
+
+/** 생성하는 동안 스냅샷 단계가 내려갔으면 넣지 않는다(같은 객체). */
+function pendingIfStillReached(file: RelationshipFile, proposal: StageProposal): RelationshipFile {
+  return proposal.stage <= file.snapshot.stage ? withPending(file, proposal) : file;
+}
+
+/** 디스크 대기가 같은 단계일 때만 비운다. 다른 창이 넣은 다른 단계 대기는 남긴다. */
+function approveOnDisk(file: RelationshipFile, proposal: StageProposal, now: Date): RelationshipFile {
+  const approved = withApproved(file, proposal, now);
+  if (pendingStageIs(file, proposal.stage)) return approved;
+  const { pending, proposalFailures } = file.stages;
+  return { ...approved, stages: { ...approved.stages, pending, proposalFailures } };
 }
 
 /** 관계 변화가 한 축이라도 있는 경험만 원장 항목이 된다. */
@@ -164,7 +182,7 @@ export function createRelationshipTracker(deps: RelationshipTrackerDeps): Relati
       const input = buildStageProposalInput(state, profile, deps.experiences(), stage, null);
       const draft = await model(input);
       const proposal = newProposal(stage, draft, null);
-      await saveProposalResult((file) => withPending(file, proposal));
+      await saveProposalResult((file) => pendingIfStillReached(file, proposal));
     } catch {
       await saveProposalResult((file) => (needsProposal(file) ? withProposalFailure(file) : file));
     }
@@ -202,7 +220,7 @@ export function createRelationshipTracker(deps: RelationshipTrackerDeps): Relati
 
   async function approve(proposal: StageProposal): Promise<CommitResult> {
     const now = clock();
-    const result = await save((file) => withApproved(file, proposal, now));
+    const result = await save((file) => approveOnDisk(file, proposal, now));
     if (result.ok) void ensureProposal();
     return result;
   }
@@ -219,8 +237,14 @@ export function createRelationshipTracker(deps: RelationshipTrackerDeps): Relati
     } catch (error) {
       return { ok: false, reason: errorMessage(error) };
     }
-    const result = await save((file) => replacePending(file, proposal));
-    return result.ok ? { ok: true, proposal } : result;
+    let replaced = false;
+    const result = await save((file) => {
+      // 모델을 기다리는 동안 다른 창이 그 단계를 승인했거나 다른 단계 대기를 넣었을 수 있다.
+      replaced = pendingStageIs(file, proposal.stage);
+      return replaced ? replacePending(file, proposal) : file;
+    });
+    if (!result.ok) return result;
+    return replaced ? { ok: true, proposal } : { ok: false, reason: PENDING_CHANGED_REASON };
   }
 
   function previewRecompute(): { before: RelationshipSnapshot; after: RelationshipSnapshot } {
