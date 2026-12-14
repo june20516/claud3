@@ -504,6 +504,20 @@ describe("컨디션 연결", () => {
     expect(warnings).toEqual(["인격 컨디션 계산 오류: 난수 고장"]);
   });
 
+  it("컨디션 상태 저장이 실패해도 상태 블록과 알림은 그대로이고 경고는 한 번만 낸다", async () => {
+    const { runtime, call, warnings } = withCondition({
+      saveState: async () => {
+        throw new Error("disk full");
+      },
+    });
+    const listener = vi.fn();
+    runtime.subscribe(listener);
+    expect(firstLine(await call(prompt("안녕")))).toMatch(/^\[라피 상태\]/);
+    expect(firstLine(await call(prompt("다음")))).toMatch(/^\[라피 상태\]/);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(warnings).toEqual(["인격 컨디션 상태 저장 오류: disk full"]);
+  });
+
   it("setConditionSheet 뒤 다음 입력부터 새 시트를 쓰고 상태를 비워 그날 다시 굴린다", async () => {
     const { runtime, call } = withCondition({ random: () => 0 });
     expect(firstLine(await call(prompt("안녕")))).not.toContain("감기");

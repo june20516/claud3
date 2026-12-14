@@ -127,6 +127,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   /** 마지막으로 저장한 컨디션 상태. 참조가 다르면 바뀐 것이다. */
   let savedConditionState = conditionState;
   let conditionWarned = false;
+  let conditionSaveWarned = false;
   /** 반복 체감용 종류별 최근 적용 시각(ms). 메모리에만 두고 재시작하면 비운다. */
   const appliedTimes = new Map<MoodEventKind, number[]>();
 
@@ -235,8 +236,16 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     await deps.saveMood(state);
     if (sheet !== null && conditionState !== savedConditionState) {
       const saving = conditionState;
-      await conditionDeps.saveState(saving);
-      savedConditionState = saving;
+      // 컨디션 저장 실패는 기분 턴을 막지 않는다. 저장본을 갱신하지 않아 다음 commit에서 다시 저장한다.
+      try {
+        await conditionDeps.saveState(saving);
+        savedConditionState = saving;
+      } catch (error) {
+        if (!conditionSaveWarned) {
+          conditionSaveWarned = true;
+          deps.onWarning(`인격 컨디션 상태 저장 오류: ${errorText(error)}`);
+        }
+      }
     }
     const current = snapshot();
     for (const listener of listeners) {
