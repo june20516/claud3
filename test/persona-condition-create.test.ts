@@ -229,14 +229,18 @@ describe("createConditionSheet", () => {
 
   it("생성 중 중단하면 취소 문구로 끝내고 파일을 만들지 않는다", async () => {
     const controller = new AbortController();
-    const queryFn: OneShotQueryFn = (params) =>
-      (async function* () {
+    let captured: AbortController | undefined;
+    const queryFn: OneShotQueryFn = (params) => {
+      captured = params.options.abortController;
+      return (async function* () {
         controller.abort();
-        expect(params.options.abortController?.signal.aborted).toBe(true);
         throw new Error("aborted");
         yield success(DRAFT);
       })();
+    };
     await createConditionSheet("rapi", io([], controller.signal).io, deps(queryFn));
+    // io.signal abort가 Haiku 호출의 abortController로 이어져야 한다.
+    expect(captured?.signal.aborted).toBe(true);
     expect(printed.at(-1)).toBe("컨디션 시트 만들기를 취소했어요");
     expect(await exists(conditionSheetPath("rapi", dir))).toBe(false);
   });
