@@ -175,6 +175,11 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
     }
   }
 
+  /** 메모리 상태 그대로 저장만 한다(세션 등록·정리 반영). */
+  async function saveCurrent(): Promise<void> {
+    await commit((current) => current);
+  }
+
   function buildExperiences(session: TrackedSession, segmentEnd: string, items: RecordedItem[], now: string): Experience[] {
     const mood = summarizeSegmentMood(deps.moodContext().reasons, [], session.recordedUntil, now);
     return items.map(
@@ -293,14 +298,14 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
               { sessionId, cwd, cursor: null, failures: 0, lastSeenAt: now, lastReadAt: null, recordedUntil: now },
             ],
           };
-      void enqueue(async () => void (await commit((current) => current)));
+      void enqueue(saveCurrent);
     },
     request,
     async catchUp() {
       const trimmed = trimSessions(file.sessions, deps.clock());
       if (trimmed.length !== file.sessions.length) {
         file = { ...file, sessions: trimmed };
-        await enqueue(async () => void (await commit((current) => current)));
+        await enqueue(saveCurrent);
       }
       await Promise.all(trimmed.map((item) => request(item.sessionId)));
     },

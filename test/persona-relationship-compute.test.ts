@@ -322,10 +322,12 @@ describe("recomputeFile", () => {
   });
 
   it("확정·대기 서술은 그대로 둔다", () => {
-    const approved = { ...changed, stages: { ...changed.stages, approved: [{ stage: 1, text: "t", approvedAt: "x" }] } };
-    const result = recomputeFile(approved, withNegative(0.7), NOW);
-    expect(result.stages.approved).toBe(approved.stages.approved);
-    expect(result.stages.pending).toBe(approved.stages.pending);
+    const approvedStages = [{ stage: 1, text: "t", approvedAt: "2026-12-02T00:00:00.000Z", evidence: ["m1"] }];
+    const pending = { stage: 2, text: "p", evidence: ["m2"], createdAt: "2026-12-03T00:00:00.000Z", request: null };
+    const withStages = { ...changed, stages: { ...changed.stages, approved: approvedStages, pending } };
+    const result = recomputeFile(withStages, withNegative(0.7), NOW);
+    expect(result.stages.approved).toBe(approvedStages);
+    expect(result.stages.pending).toBe(pending);
   });
 
   it("단계가 오르면 proposalFailures를 0으로 되돌린다", () => {

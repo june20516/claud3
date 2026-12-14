@@ -66,6 +66,13 @@ describe("persona store", () => {
     expect(await listPersonas(dir)).toEqual(["rapi"]);
   });
 
+  it("관계 파일·관계 규칙 파일은 인격 목록에 들어가지 않는다", async () => {
+    await saveProfile(await fixtureProfile(), dir);
+    await writeFile(join(dir, "rapi.relationship.json"), "{}", "utf8");
+    await writeFile(join(dir, "rapi.relationship-rules.json"), "{}", "utf8");
+    expect(await listPersonas(dir)).toEqual(["rapi"]);
+  });
+
   it("없는 인격은 missing", async () => {
     expect(await loadProfile("ghost", dir)).toEqual({ ok: false, reason: "missing" });
   });

@@ -14,7 +14,6 @@ import {
   relationshipRulesPath,
   updateRelationship,
 } from "../src/persona/relationship/store.js";
-import { listPersonas } from "../src/persona/store.js";
 
 const rules = DEFAULT_RELATIONSHIP_RULES;
 
@@ -69,7 +68,7 @@ describe("relationship store", () => {
 
     it("경로가 디렉터리면 reject", async () => {
       await mkdir(relationshipPath("yuri", dir));
-      await expect(loadRelationship("yuri", rules, dir)).rejects.toThrow();
+      await expect(loadRelationship("yuri", rules, dir)).rejects.toMatchObject({ code: "EISDIR" });
     });
   });
 
@@ -112,6 +111,10 @@ describe("relationship store", () => {
       expect(b.entries).toEqual([entry("e1")]);
       const once = (await loadRelationship("yuri", rules, dir)).file;
       expect(once.entries).toEqual([entry("e1")]);
+      const expectedOnce = add(entry("e1"))(emptyRelationshipFile(rules)).snapshot;
+      expect(once.snapshot.appliedEntries).toBe(1);
+      expect(once.snapshot.intimacy).toBe(expectedOnce.intimacy);
+      expect(once.snapshot.trust).toBe(expectedOnce.trust);
       const intimacyOnce = once.snapshot.intimacy;
 
       const next = await updateRelationship("yuri", rules, add(entry("e1"), entry("e2")), dir);
@@ -171,12 +174,5 @@ describe("relationship store", () => {
       expect(result.warnings).toHaveLength(1);
       expect(result.warnings[0]).toMatch(new RegExp(`^관계 규칙 파일을 무시해요 \\(.+yuri\\.relationship-rules\\.json\\): .+`));
     });
-  });
-
-  it("listPersonas가 관계 파일들을 인격으로 세지 않는다", async () => {
-    await writeFile(join(dir, "yuri.json"), "{}", "utf8");
-    await writeFile(join(dir, "yuri.relationship.json"), "{}", "utf8");
-    await writeFile(join(dir, "yuri.relationship-rules.json"), "{}", "utf8");
-    expect(await listPersonas(dir)).toEqual(["yuri"]);
   });
 });
