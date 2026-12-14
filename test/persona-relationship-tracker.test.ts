@@ -25,6 +25,10 @@ interface FakeDisk {
   error: Error | null;
   /** 있으면 잠금을 잡은 뒤 mutate 전에 기다린다(저장이 오래 걸리는 경우). */
   gate: Promise<void> | null;
+  /** update에 들어온 횟수(gate 앞에서 센다). */
+  updateCalls: number;
+  /** 저장마다 쓴 결과. */
+  writes: RelationshipFile[];
   update: RelationshipTrackerDeps["update"];
 }
 
@@ -33,10 +37,14 @@ function fakeDisk(file: RelationshipFile): FakeDisk {
     file,
     error: null,
     gate: null,
+    updateCalls: 0,
+    writes: [],
     update: async (mutate) => {
+      disk.updateCalls += 1;
       if (disk.error !== null) throw disk.error;
       if (disk.gate !== null) await disk.gate;
       disk.file = mutate(disk.file);
+      disk.writes.push(disk.file);
       return disk.file;
     },
   };
@@ -466,18 +474,25 @@ describe("다른 창과의 경합", () => {
     expect(disk.file.stages.pending).toEqual(otherWindow);
   });
 
-  it("저장 도중 들어온 항목도 잃지 않는다", async () => {
+  it("저장 도중 들어온 항목은 그 저장 결과에 없어도 잃지 않고 다음 저장으로 쓴다", async () => {
     const { disk, tracker } = setup(fileWith());
     const gate = deferred<void>();
     disk.gate = gate.promise;
     const first = tracker.addExperiences([experience("e1", "2026-12-14T09:00:00.000Z", 1, { intimacy: 1, trust: 0 })]);
+    // 첫 저장이 update 안(gate 앞)에서 멈춘 것을 확인한 뒤 다음 항목을 넣는다.
+    await vi.waitFor(() => expect(disk.updateCalls).toBe(1));
     const second = tracker.addExperiences([experience("e2", "2026-12-14T09:10:00.000Z", 1, { intimacy: 1, trust: 0 })]);
     const third = tracker.addTogetherDay("2026-12-14");
     disk.gate = null;
     gate.resolve();
     await Promise.all([first, second, third]);
+
+    expect(disk.writes[0]?.entries.map((entry) => entry.id)).toEqual(["e1"]);
+    expect(disk.writes[0]?.togetherDays).toEqual([]);
     expect(disk.file.entries.map((entry) => entry.id)).toEqual(["e1", "e2"]);
     expect(disk.file.togetherDays).toEqual(["2026-12-14"]);
+    expect(tracker.current().entries.map((entry) => entry.id)).toEqual(["e1", "e2"]);
+    expect(tracker.current().togetherDays).toEqual(["2026-12-14"]);
   });
 
   it("rewrite 중 다른 창이 제안을 바꿨으면 쓰지 않고 알린다", async () => {
