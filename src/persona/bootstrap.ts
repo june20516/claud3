@@ -67,8 +67,15 @@ async function openCondition(name: string, dir: string, deps: OpenPersonaDeps): 
     }
     return { ...base, sheet, initialState: state, saveState };
   } catch (error) {
-    deps.onWarning(`컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: ${errorText(error)}`);
-    return { ...base, sheet: null, initialState: initialConditionState(), saveState: async () => undefined };
+    const reason = errorText(error);
+    deps.onWarning(`컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: ${reason}`);
+    return {
+      ...base,
+      sheet: null,
+      initialState: initialConditionState(),
+      saveState: async () => undefined,
+      disabledReason: reason,
+    };
   }
 }
 

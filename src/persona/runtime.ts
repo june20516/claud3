@@ -2,7 +2,7 @@ import type { HookCallback, HookCallbackMatcher, HookEvent, HookInput, HookJSONO
 import { computeCondition, noCondition } from "./condition/compute.js";
 import type { Condition } from "./condition/compute.js";
 import { localDateKey } from "./condition/dates.js";
-import { conditionFailedMessage, formatConditionReport } from "./condition/report.js";
+import { conditionDisabledMessage, conditionFailedMessage, formatConditionReport } from "./condition/report.js";
 import type { ConditionSheet } from "./condition/sheet.js";
 import { initialConditionState, recordStress, recordUserTurn, rollDay } from "./condition/state.js";
 import type { ConditionState } from "./condition/state.js";
@@ -57,6 +57,8 @@ export interface PersonaConditionDeps {
   /** config.json의 개인 휴가 날짜. */
   extraHolidays: readonly string[];
   random: () => number;
+  /** 시작할 때 컨디션 파일을 읽지 못해 컨디션 없이 열었으면 그 이유. `/condition`이 시트 없음 대신 알린다. */
+  disabledReason?: string;
 }
 
 /** 컨디션 없이 여는 기본값. 시트가 없으면 상태를 저장하지 않는다. */
@@ -450,6 +452,9 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       }),
     conditionReport: () =>
       serialize(async () => {
+        if (sheet === null && conditionDeps.disabledReason !== undefined) {
+          return conditionDisabledMessage(conditionDeps.disabledReason);
+        }
         const now = deps.clock();
         let report: string;
         try {

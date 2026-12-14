@@ -724,6 +724,11 @@ describe("컨디션 연결", () => {
     expect(savedStates.map((state) => state.rolledOn)).toEqual(["2026-12-14", "2026-12-15"]);
   });
 
+  it("컨디션 파일을 읽지 못해 꺼졌으면 conditionReport는 시트 없음 대신 그 이유를 낸다", async () => {
+    const { runtime } = withCondition({ sheet: null, disabledReason: "권한 없음" });
+    expect(await runtime.conditionReport()).toBe("컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작했어요: 권한 없음");
+  });
+
   it("conditionReport는 시트가 없으면 안내 문구, 있으면 오늘 컨디션을 낸다", async () => {
     expect(await setup().runtime.conditionReport()).toBe(NO_SHEET_MESSAGE);
     expect(await withCondition().runtime.conditionReport()).toMatch(/^오늘 컨디션\n/);

@@ -167,7 +167,7 @@ describe("openPersona", () => {
       const warnings: string[] = [];
       const result = await openPersona("rapi", { ...deps(dir), onWarning: (text) => warnings.push(text) });
       expect(result.ok).toBe(true);
-      expect(result.ok && (await result.runtime.conditionReport())).toMatch(/^컨디션 시트가 없어요/);
+      expect(result.ok && (await result.runtime.conditionReport())).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작했어요: .+/);
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
     });
@@ -180,7 +180,7 @@ describe("openPersona", () => {
       const warnings: string[] = [];
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now, onWarning: (text) => warnings.push(text) });
       if (!result.ok) throw new Error("열려야 합니다");
-      expect(await result.runtime.conditionReport()).toMatch(/^컨디션 시트가 없어요/);
+      expect(await result.runtime.conditionReport()).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작했어요: .*EISDIR/);
       const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
       if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
       await hook.call(
