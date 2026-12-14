@@ -166,7 +166,7 @@ export interface StageProposalDraft {
 
 export function parseStageProposal(output: unknown): StageProposalDraft | undefined {
   if (!isRecord(output) || typeof output.text !== "string") return undefined;
-  const text = sliceChars(output.text.trim(), STAGE_TEXT_MAX);
+  const text = sliceChars(output.text.trim(), STAGE_TEXT_MAX).trimEnd();
   if (text === "") return undefined;
   const evidence = Array.isArray(output.evidence)
     ? output.evidence.filter((item): item is string => typeof item === "string" && item !== "").slice(0, STAGE_EVIDENCE_MAX)

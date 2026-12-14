@@ -95,7 +95,8 @@ describe("단계 상태 도우미", () => {
   });
 
   it("withApproved는 같은 단계 확정을 바꿔 넣고 대기를 비운다", () => {
-    const file = fileAt(2, [1, 2], { pending: proposal(2) });
+    const base = fileAt(2, [1, 2], { pending: proposal(2) });
+    const file = { ...base, stages: { ...base.stages, proposalFailures: 2 } };
     const now = new Date("2026-12-14T00:00:00.000Z");
     const next = withApproved(file, proposal(2, "고친 서술"), now);
     expect(next.stages.approved.map((a) => a.stage)).toEqual([1, 2]);
@@ -106,6 +107,7 @@ describe("단계 상태 도우미", () => {
       evidence: ["근거"],
     });
     expect(next.stages.pending).toBeNull();
+    expect(next.stages.proposalFailures).toBe(0);
   });
 
   it("withProposalFailure는 실패 횟수를 1 올린다", () => {
@@ -204,6 +206,7 @@ describe("parseStageProposal", () => {
       evidence: ["a", "b", "c"],
     });
     expect(parseStageProposal({ text: "가".repeat(201), evidence: [] })?.text).toHaveLength(200);
+    expect(parseStageProposal({ text: `${"가".repeat(199)} 나`, evidence: [] })?.text).toBe("가".repeat(199));
   });
 
   it("evidence가 배열이 아니면 빈 배열, text가 없거나 비면 undefined", () => {
@@ -233,14 +236,17 @@ describe("createStageProposalModel", () => {
 
   it("Global Constraints의 옵션으로 부르고 성공 비용을 알린다", async () => {
     let seen: Options | undefined;
+    let seenPrompt: unknown;
     const queryFn = (params: { prompt: string; options: Options }) => {
       seen = params.options;
+      seenPrompt = params.prompt;
       return (async function* () {
         yield resultMessage({ subtype: "success", structured_output: { text: "서술", evidence: ["a"] }, total_cost_usd: 0.01 });
       })();
     };
     const costs: number[] = [];
     const draft = await createStageProposalModel(queryFn, { K: "v" }, (usd) => costs.push(usd))(input);
+    expect(seenPrompt).toBe(buildStageProposalPrompt(input));
     expect(draft).toEqual({ text: "서술", evidence: ["a"] });
     expect(costs).toEqual([0.01]);
     expect(seen).toMatchObject({
