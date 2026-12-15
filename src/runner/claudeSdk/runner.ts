@@ -48,6 +48,8 @@ export const CLAUDE_SDK_RUNNER_ID = "claude-sdk";
 const ALWAYS_DISABLED_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite"];
 const CONNECTION_ENDED_MESSAGE = "SDK 연결이 종료되었습니다";
 const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
+/** SDK가 사람 입력으로 표시하는 UserPromptSubmit `source`. 없으면(필드 도입 전) 사람 입력으로 본다 */
+const HUMAN_SDK_SOURCES: readonly (string | undefined)[] = [undefined, "user", "sdk"];
 
 type SdkHooks = Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
@@ -99,6 +101,8 @@ class ClaudeSdkSession implements RunnerSession {
   private sdkMode: SdkPermissionMode = "default";
   /** 마지막으로 보낸 입력. UserPromptSubmit 훅이 사람 입력인지 가린다 */
   private lastSent: UserInput | undefined;
+  /** 모드 변경과 입력 전달을 순서대로 처리하는 대기 사슬. 앞 입력이 모드 변경을 기다리면 뒤 입력도 기다린다 */
+  private pending: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly deps: ClaudeSdkRunnerDeps,
@@ -123,6 +127,15 @@ class ClaudeSdkSession implements RunnerSession {
       // 연결이 막 끊긴 순간에는 interrupt가 실패할 수 있다. 던지지 않고 알리기만 한다.
       this.emit({ type: "error", message: `중단 요청 실패: ${errorText(error)}` });
     }
+  }
+
+  permissionModeChanged(): void {
+    if (this.closed) return;
+    this.enqueue(async () => {
+      const ok = await this.applyPermissionMode();
+      // auto에서 못 벗어나면 SDK가 canUseTool 없이 도구를 쓸 수 있다. 진행 중 턴을 멈춘다.
+      if (!ok && this.busy) await this.interrupt();
+    });
   }
 
   async compact(instruction?: string): Promise<void> {
@@ -164,25 +177,58 @@ class ClaudeSdkSession implements RunnerSession {
     this.eventQueue.push(event);
   }
 
+  /** 작업 하나가 던져도 사슬이 끊기지 않게 error로 알리고 다음 작업으로 넘어간다. */
+  private enqueue(task: () => Promise<void>): void {
+    this.pending = this.pending.then(task).catch((error: unknown) => {
+      this.emit({ type: "error", message: errorText(error) });
+    });
+  }
+
   /** 하네스 모드가 auto에 들어가거나 나왔으면 SDK 모드를 먼저 바꾸고 입력을 보낸다. */
   private deliver(text: string): void {
     this.busy = true;
     const queue = this.input;
     const message = toUserMessage(text);
+    this.enqueue(async () => {
+      const ok = await this.applyPermissionMode();
+      if (this.closed || queue !== this.input) return;
+      if (ok) {
+        queue.push(message);
+        return;
+      }
+      // auto에서 못 벗어났으면 보내지 않는다. 다음 입력 때 다시 시도한다.
+      this.busy = false;
+      this.emitFailedTurnEnd();
+    });
+  }
+
+  /**
+   * SDK 모드를 하네스 모드에 맞춘다. 실패하면 error를 내고 SDK 모드는 그대로 둔다.
+   * 돌려주는 값은 계속 진행해도 안전한지: auto로 들어가다 실패하면 SDK가 default에 남아 안전하고,
+   * auto에서 나오다 실패하면 SDK가 canUseTool 없이 도구를 쓸 수 있어 안전하지 않다.
+   */
+  private async applyPermissionMode(): Promise<boolean> {
     const wanted = sdkModeOf(this.params.permissionMode());
-    if (wanted === this.sdkMode) {
-      queue.push(message);
-      return;
+    if (wanted === this.sdkMode) return true;
+    const query = this.query;
+    try {
+      await query.setPermissionMode(wanted);
+      if (query === this.query) this.sdkMode = wanted;
+      return true;
+    } catch (error) {
+      this.emit({ type: "error", message: `권한 모드를 바꾸지 못했습니다: ${errorText(error)}` });
+      return wanted === "auto";
     }
-    const previous = this.sdkMode;
-    this.sdkMode = wanted;
-    void this.query
-      .setPermissionMode(wanted)
-      .catch((error: unknown) => {
-        if (queue === this.input) this.sdkMode = previous;
-        this.emit({ type: "error", message: `권한 모드를 바꾸지 못했습니다: ${errorText(error)}` });
-      })
-      .finally(() => queue.push(message));
+  }
+
+  /** 턴을 실패로 닫아 하네스가 다음 입력을 받게 한다. 오류 문구는 앞의 error 이벤트가 알린다. */
+  private emitFailedTurnEnd(): void {
+    this.emit({
+      type: "turn_end",
+      usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      model: this.model ?? "",
+      isError: true,
+    });
   }
 
   private connect(resume: string | undefined, hasReconnected: boolean): SdkQuery {
@@ -207,7 +253,7 @@ class ClaudeSdkSession implements RunnerSession {
     const hooks = createSdkHooks({
       sessionId: this.params.sessionId,
       callbacks: this.params.callbacks,
-      promptSource: (prompt) => this.promptSource(prompt),
+      promptSource: (prompt, sdkSource) => this.promptSource(prompt, sdkSource),
     });
     return {
       ...base,
@@ -229,8 +275,14 @@ class ClaudeSdkSession implements RunnerSession {
     };
   }
 
-  /** 보낸 입력과 같은 글이면 그 source, 아니면 SDK가 넣은 입력(작업 알림 등)으로 본다. */
-  private promptSource(prompt: string): UserInput["source"] {
+  /**
+   * 옛 경로(인격 런타임)와 같은 근거로 가린다: SDK `source`가 system·wakeup 등 기계 입력이면 injected.
+   * 그다음 이 실행기가 보낸 글과 같으면 그 입력의 source를 쓴다. 문자열 content를 그대로 보내고 SDK d.ts의
+   * `prompt`에 변형 설명이 없으며, 옛 런타임도 이 prompt를 사용자가 쓴 글 그대로 다뤘다.
+   * 같지 않은 글(작업 알림, 실행기가 만든 `/compact` 등)은 injected다. 본문 태그 검사(`isInjectedPrompt`)는 인격 몫이다.
+   */
+  private promptSource(prompt: string, sdkSource: string | undefined): UserInput["source"] {
+    if (!HUMAN_SDK_SOURCES.includes(sdkSource)) return "injected";
     const sent = this.lastSent;
     if (sent === undefined || sent.text !== prompt) return "injected";
     this.lastSent = undefined;
@@ -257,7 +309,15 @@ class ClaudeSdkSession implements RunnerSession {
         this.emit({ type: "runner_state" });
       }
     }
-    for (const event of this.mapper.map(message)) {
+    let events: RunnerEvent[];
+    try {
+      events = this.mapper.map(message);
+    } catch (error) {
+      // 메시지 하나를 못 읽은 것은 연결이 끊긴 것이 아니다. 알리고 다음 메시지를 받는다.
+      this.emit({ type: "error", message: `SDK 메시지를 읽지 못했습니다: ${errorText(error)}` });
+      return;
+    }
+    for (const event of events) {
       if (event.type === "turn_end") this.busy = false;
       this.emit(event);
     }
@@ -268,14 +328,7 @@ class ClaudeSdkSession implements RunnerSession {
     const wasBusy = this.busy;
     this.busy = false;
     this.emit({ type: "error", message: errorText(error) });
-    if (wasBusy) {
-      this.emit({
-        type: "turn_end",
-        usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
-        model: this.model ?? "",
-        isError: true,
-      });
-    }
+    if (wasBusy) this.emitFailedTurnEnd();
     if (!hasReconnected && this.sdkSessionId !== undefined) {
       this.connect(this.sdkSessionId, true);
       return;

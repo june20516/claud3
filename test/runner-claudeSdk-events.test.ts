@@ -86,6 +86,10 @@ describe("createEventMapper", () => {
     expect(mapAll([initMessage()])).toEqual([]);
   });
 
+  it("모르는 메시지 종류와 모르는 system subtype은 이벤트를 내지 않는다", () => {
+    expect(mapAll([sdkMessage({ type: "something_new" }), sdkMessage({ type: "system", subtype: "something_new" })])).toEqual([]);
+  });
+
   it("최상위 글은 stream_event에서만 낸다(최상위 assistant 메시지의 text는 무시)", () => {
     const events = mapAll([
       sdkMessage({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } } }),
@@ -280,6 +284,35 @@ describe("createEventMapper", () => {
       expect(mapper.agentOf("a1")).toBeUndefined();
     });
 
+    it("도구 결과가 오면 그 도구의 소속을 지운다", () => {
+      const mapper = createEventMapper();
+      mapper.map(agentCall);
+      mapper.map(childAssistant);
+      mapper.map(childResult);
+      expect(mapper.agentOf("r1")).toBeUndefined();
+    });
+
+    it("서브에이전트가 부른 Agent의 agent_start에는 부모 agentId가 붙고, 끝나면 소속을 지운다", () => {
+      const nestedCall = sdkMessage({
+        type: "assistant",
+        parent_tool_use_id: "a1",
+        message: { content: [{ type: "tool_use", id: "a2", name: "Agent", input: { description: "더", subagent_type: "x" } }] },
+      });
+      const nestedResult = sdkMessage({
+        type: "user",
+        parent_tool_use_id: "a1",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "a2", content: "끝" }] },
+      });
+      const mapper = createEventMapper();
+      mapper.map(agentCall);
+      expect(mapper.map(nestedCall)).toEqual([
+        { type: "agent_start", agentId: "a2", description: "더", agentType: "x", parentAgentId: "a1" },
+      ]);
+      expect(mapper.agentOf("a2")).toBe("a1");
+      expect(mapper.map(nestedResult)).toEqual([{ type: "agent_end", agentId: "a2", isError: false }]);
+      expect(mapper.agentOf("a2")).toBeUndefined();
+    });
+
     it("실패한 Agent 결과는 agent_end isError", () => {
       const failed = sdkMessage({
         type: "user",
@@ -324,13 +357,24 @@ describe("compact 이벤트", () => {
     expect(mapAll([status({ status: "compacting" })])).toEqual([{ type: "compact_start" }]);
   });
 
-  it("compact_boundary → compact_done", () => {
+  it("compact_boundary → compact_done(trigger, 전·후 토큰)", () => {
     const boundary = sdkMessage({
       type: "system",
       subtype: "compact_boundary",
       compact_metadata: { trigger: "manual", pre_tokens: 152_300, post_tokens: 18_100 },
     });
-    expect(mapAll([boundary])).toEqual([{ type: "compact_done" }]);
+    expect(mapAll([boundary])).toEqual([
+      { type: "compact_done", trigger: "manual", preTokens: 152_300, postTokens: 18_100 },
+    ]);
+  });
+
+  it("post_tokens가 없으면 compact_done에 postTokens를 넣지 않는다", () => {
+    const boundary = sdkMessage({
+      type: "system",
+      subtype: "compact_boundary",
+      compact_metadata: { trigger: "auto", pre_tokens: 190_000 },
+    });
+    expect(mapAll([boundary])).toEqual([{ type: "compact_done", trigger: "auto", preTokens: 190_000 }]);
   });
 
   it("compact_result failed → compact_failed(오류 문구)", () => {

@@ -302,6 +302,17 @@ describe("createClaudeSdkRunner", () => {
     });
   });
 
+  describe("메시지 읽기 실패", () => {
+    it("매퍼가 던지는 메시지는 error만 내고 같은 연결로 다음 메시지를 처리한다", async () => {
+      const { sdk, session, events } = setup();
+      sdk.extraMessages = [sdkMessage({ type: "assistant" })];
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(ofType(events, "error")[0]?.message).toContain("SDK 메시지를 읽지 못했습니다");
+      expect(sdk.calls).toHaveLength(1);
+    });
+  });
+
   describe("이어가기 상태", () => {
     it("init 전에는 undefined, init의 session_id가 state가 되고 바뀔 때만 runner_state를 낸다", async () => {
       const { sdk, session, events } = setup();
@@ -397,6 +408,83 @@ describe("createClaudeSdkRunner", () => {
       expect(sdk.last.prompts).toEqual(["a", "b", "c"]);
     });
 
+    it("auto에서 벗어나는 변경이 실패하면 입력을 보내지 않고 error와 isError turn_end로 턴을 닫는다", async () => {
+      const { sdk, session, events, setMode } = setup({ mode: "auto" });
+      sdk.last.setPermissionMode.mockRejectedValueOnce(new Error("stuck"));
+      setMode("plan");
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(sdk.last.prompts).toEqual([]);
+      expect(events.map((event) => event.type)).toEqual(["error", "turn_end"]);
+      expect(ofType(events, "error")[0]?.message).toContain("stuck");
+      expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
+
+      // 다음 입력 때 다시 시도하고, 성공하면 보낸다.
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(sdk.last.prompts).toEqual(["b"]));
+      expect(sdk.last.setPermissionMode.mock.calls).toEqual([["default"], ["default"]]);
+    });
+
+    it("모드 변경을 기다리는 입력 뒤에 온 입력이 먼저 들어가지 않는다", async () => {
+      const { sdk, session, setMode } = setup();
+      let release: () => void = () => {};
+      sdk.last.setPermissionMode.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      setMode("auto");
+      session.send({ text: "a", source: "human" });
+      session.send({ text: "b", source: "human" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(sdk.last.prompts).toEqual([]);
+      release();
+      await vi.waitFor(() => expect(sdk.last.prompts).toEqual(["a", "b"]));
+    });
+
+    describe("permissionModeChanged", () => {
+      it("턴 중 auto → plan이면 바로 setPermissionMode(default)", async () => {
+        const { sdk, session, setMode } = setup({ mode: "auto" });
+        sdk.hold();
+        session.send({ text: "a", source: "human" });
+        await vi.waitFor(() => expect(sdk.last.prompts).toEqual(["a"]));
+        setMode("plan");
+        session.permissionModeChanged();
+        await vi.waitFor(() => expect(sdk.last.setPermissionMode).toHaveBeenCalledWith("default"));
+        expect(sdk.last.interrupt).not.toHaveBeenCalled();
+        sdk.release();
+      });
+
+      it("턴 중 auto 이탈이 실패하면 진행 중 턴을 interrupt하고 error를 낸다", async () => {
+        const { sdk, session, events, setMode } = setup({ mode: "auto" });
+        sdk.hold();
+        session.send({ text: "a", source: "human" });
+        await vi.waitFor(() => expect(sdk.last.prompts).toEqual(["a"]));
+        sdk.last.setPermissionMode.mockRejectedValueOnce(new Error("stuck"));
+        setMode("plan");
+        session.permissionModeChanged();
+        await vi.waitFor(() => expect(sdk.last.interrupt).toHaveBeenCalled());
+        expect(ofType(events, "error")[0]?.message).toContain("stuck");
+        sdk.release();
+      });
+
+      it("SDK 모드가 그대로면(default → plan) 부르지 않는다", async () => {
+        const { sdk, session, setMode } = setup();
+        setMode("plan");
+        session.permissionModeChanged();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(sdk.last.setPermissionMode).not.toHaveBeenCalled();
+      });
+
+      it("default → auto면 바로 setPermissionMode(auto)", async () => {
+        const { sdk, session, setMode } = setup();
+        setMode("auto");
+        session.permissionModeChanged();
+        await vi.waitFor(() => expect(sdk.last.setPermissionMode).toHaveBeenCalledWith("auto"));
+      });
+    });
+
     it("SDK 모드 변경이 실패하면 error 이벤트를 내고 입력은 그대로 보낸다", async () => {
       const { sdk, session, events, setMode } = setup();
       sdk.last.setPermissionMode.mockRejectedValueOnce(new Error("no auto"));
@@ -429,6 +517,22 @@ describe("createClaudeSdkRunner", () => {
       session.send({ text: "사람", source: "human" });
       const callback = firstHook(sdk.last, "UserPromptSubmit").hooks[0]!;
       const input = { session_id: "s1", transcript_path: "/t", cwd: "/work", hook_event_name: "UserPromptSubmit", prompt: "작업 알림" };
+      await callback(input as Parameters<typeof callback>[0], undefined, { signal: new AbortController().signal });
+      expect(hook.mock.calls[0]?.[1]).toMatchObject({ source: "injected" });
+    });
+
+    it("SDK가 기계 입력(source system)이라고 하면 보낸 글과 같아도 injected", async () => {
+      const { sdk, session, hook } = setup();
+      session.send({ text: "알림", source: "human" });
+      const callback = firstHook(sdk.last, "UserPromptSubmit").hooks[0]!;
+      const input = {
+        session_id: "s1",
+        transcript_path: "/t",
+        cwd: "/work",
+        hook_event_name: "UserPromptSubmit",
+        prompt: "알림",
+        source: "system",
+      };
       await callback(input as Parameters<typeof callback>[0], undefined, { signal: new AbortController().signal });
       expect(hook.mock.calls[0]?.[1]).toMatchObject({ source: "injected" });
     });

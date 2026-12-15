@@ -65,6 +65,8 @@ export interface RunnerSession {
   /** 한 번에 한 턴. 턴 중 입력 보관은 하네스 세션이 한다 */
   send(input: UserInput): void;
   interrupt(): Promise<void>;
+  /** 하네스가 권한 모드를 바꾼 뒤 부른다. 실행기는 `permissionMode()`를 다시 읽어 바로 반영한다 */
+  permissionModeChanged(): void;
   compact(instruction?: string): Promise<void>;
   setModel(model: string): Promise<void>;
   listModels(): Promise<ModelOption[]>;

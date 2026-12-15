@@ -14,7 +14,7 @@ function setup(
   options: {
     outcome?: HookOutcome;
     hookTimeoutMs?: RunnerCallbacks["hookTimeoutMs"];
-    promptSource?: (prompt: string) => "human" | "injected";
+    promptSource?: (prompt: string, sdkSource: string | undefined) => "human" | "injected";
   } = {},
 ) {
   const hook = vi.fn(async (_point: HookPoint, _input: HookInput): Promise<HookOutcome> => options.outcome ?? {});
@@ -46,8 +46,8 @@ describe("createSdkHooks", () => {
   it("UserPromptSubmit: 하네스 세션 id·cwd·prompt·source로 바꿔 부른다(SDK 세션 id는 넘기지 않음)", async () => {
     const promptSource = vi.fn(() => "injected" as const);
     const { hook, fire } = setup({ promptSource });
-    await fire("UserPromptSubmit", sdkInput({ hook_event_name: "UserPromptSubmit", prompt: "안녕" }));
-    expect(promptSource).toHaveBeenCalledWith("안녕");
+    await fire("UserPromptSubmit", sdkInput({ hook_event_name: "UserPromptSubmit", prompt: "안녕", source: "system" }));
+    expect(promptSource).toHaveBeenCalledWith("안녕", "system");
     expect(hook).toHaveBeenCalledWith("UserPromptSubmit", {
       point: "UserPromptSubmit",
       sessionId: "h-1",

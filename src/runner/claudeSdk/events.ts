@@ -165,13 +165,17 @@ export function createEventMapper(): EventMapper {
   function toolUseEvent(block: Record<string, unknown>, agentId: string | null): RunnerEvent[] {
     if (typeof block.id !== "string" || typeof block.name !== "string") return [];
     const input = isRecord(block.input) ? block.input : {};
+    if (agentId !== null) toolOwners.set(block.id, agentId);
     if (AGENT_TOOLS.includes(block.name)) {
       agentIds.add(block.id);
-      return [
-        { type: "agent_start", agentId: block.id, description: stringField(input, "description"), agentType: stringField(input, "subagent_type") },
-      ];
+      const start: RunnerEvent = {
+        type: "agent_start",
+        agentId: block.id,
+        description: stringField(input, "description"),
+        agentType: stringField(input, "subagent_type"),
+      };
+      return [agentId === null ? start : { ...start, parentAgentId: agentId }];
     }
-    if (agentId !== null) toolOwners.set(block.id, agentId);
     const name = displayToolName(block.name);
     return [withAgent({ type: "tool_start", toolUseId: block.id, name, summary: summarizeToolInput(name, input), input }, agentId)];
   }
@@ -191,6 +195,7 @@ export function createEventMapper(): EventMapper {
     return contentBlocks(content).flatMap((block): RunnerEvent[] => {
       if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") return [];
       const isError = block.is_error === true;
+      toolOwners.delete(block.tool_use_id);
       if (agentIds.has(block.tool_use_id)) {
         agentIds.delete(block.tool_use_id);
         return [{ type: "agent_end", agentId: block.tool_use_id, isError }];
@@ -217,7 +222,12 @@ export function createEventMapper(): EventMapper {
           return [];
         }
         if (message.subtype === "status") return compactStatusEvents(message);
-        if (message.subtype === "compact_boundary") return [{ type: "compact_done" }];
+        if (message.subtype === "compact_boundary") {
+          const { trigger, pre_tokens, post_tokens } = message.compact_metadata;
+          return [
+            { type: "compact_done", trigger, preTokens: pre_tokens, ...(post_tokens === undefined ? {} : { postTokens: post_tokens }) },
+          ];
+        }
         return [];
       case "stream_event":
         return isRecord(message.event) ? streamEvents(message.event, message.parent_tool_use_id) : [];

@@ -32,6 +32,7 @@ export type HookInput = HookCommon &
     | ({ point: "PostToolUseFailure"; error: string } & ToolCall)
     | { point: "Stop" }
     | { point: "PreCompact"; trigger: "manual" | "auto" }
+    /** agentId는 실행기 내부 id다. 이벤트의 agentId(Agent 도구의 toolUseId)와 다르다 */
     | { point: "SubagentStop"; agentId: string }
   );
 

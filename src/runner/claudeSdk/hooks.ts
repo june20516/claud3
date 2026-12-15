@@ -27,8 +27,8 @@ export interface SdkHooksDeps {
   /** 하네스 세션 id. SDK 세션 id 대신 훅 입력에 넣는다 */
   sessionId: string;
   callbacks: RunnerCallbacks;
-  /** UserPromptSubmit의 글이 사람 입력인지 하네스가 넣은 입력인지 */
-  promptSource: (prompt: string) => "human" | "injected";
+  /** UserPromptSubmit의 글이 사람 입력인지 하네스가 넣은 입력인지. sdkSource는 SDK 입력의 `source`(없을 수 있음) */
+  promptSource: (prompt: string, sdkSource: string | undefined) => "human" | "injected";
 }
 
 const MS_PER_SECOND = 1000;
@@ -52,7 +52,7 @@ function toHookInput(point: HookPoint, input: SdkHookInput, deps: SdkHooksDeps):
     case "SessionEnd":
       return { point: "SessionEnd", ...common, reason: input.reason };
     case "UserPromptSubmit":
-      return { point: "UserPromptSubmit", ...common, prompt: input.prompt, source: deps.promptSource(input.prompt) };
+      return { point: "UserPromptSubmit", ...common, prompt: input.prompt, source: deps.promptSource(input.prompt, input.source) };
     case "PreToolUse":
     case "PostToolUse":
     case "PostToolUseFailure": {

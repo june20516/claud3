@@ -20,11 +20,12 @@ export type RunnerEvent =
   | { type: "thinking_delta"; text: string; agentId?: string }
   | { type: "tool_start"; toolUseId: string; name: string; summary: string; input: Record<string, unknown>; agentId?: string }
   | { type: "tool_end"; toolUseId: string; isError: boolean; summary: string; agentId?: string }
-  | { type: "agent_start"; agentId: string; description: string; agentType: string }
+  /** parentAgentId: 서브에이전트가 부른 서브에이전트면 부른 쪽의 agentId */
+  | { type: "agent_start"; agentId: string; description: string; agentType: string; parentAgentId?: string }
   | { type: "agent_end"; agentId: string; isError: boolean }
   | ({ type: "token_usage" } & TokenUsage)
   | { type: "compact_start" }
-  | { type: "compact_done" }
+  | { type: "compact_done"; trigger: "manual" | "auto"; preTokens: number; postTokens?: number }
   | { type: "compact_failed"; message: string }
   | { type: "error"; message: string }
   | { type: "turn_end"; usage: TokenUsage; model: string; isError: boolean; errorMessage?: string }
