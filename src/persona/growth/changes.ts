@@ -74,11 +74,11 @@ const STYLE_BY_PATH: ReadonlyMap<string, StyleLocation> = new Map(
   ]),
 );
 
-function isTextPath(value: unknown): value is TextPath {
+export function isTextPath(value: unknown): value is TextPath {
   return typeof value === "string" && TEXT_PATH_SET.has(value);
 }
 
-function isListPath(value: unknown): value is ListPath {
+export function isListPath(value: unknown): value is ListPath {
   return typeof value === "string" && LIST_PATH_SET.has(value);
 }
 
@@ -326,7 +326,8 @@ function checkReaction(raw: unknown): Checked<PersonaReaction> {
   return { ok: true, value: reaction };
 }
 
-function checkItem(raw: unknown, path: ListPath): Checked<ListItem> {
+/** 목록 항목 하나의 형식 검사(저장된 연산 검사에도 쓴다). */
+export function checkItem(raw: unknown, path: ListPath): Checked<ListItem> {
   if (path === "reactions") {
     return checkReaction(raw);
   }
