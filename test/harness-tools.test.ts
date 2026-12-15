@@ -36,7 +36,17 @@ describe("ask_user", () => {
     const ask = vi.fn<UserQuestionPrompter>(async () => ({ "어느 쪽으로 할까요?": "A" }));
     const result = await createAskUserTool(ask).handler(QUESTIONS_INPUT, signal);
     expect(ask).toHaveBeenCalledWith({ questions: expect.any(Array), signal });
-    expect(result).toEqual({ text: "방향: A" });
+    expect(result).toEqual({ text: "질문: 어느 쪽으로 할까요?\n답: A" });
+  });
+
+  it("질문이 여러 개면 질문·답 쌍을 빈 줄로 나눠 돌려준다", async () => {
+    const second = { ...QUESTIONS_INPUT.questions[0], question: "서두를까요?", header: "속도" };
+    const input = { questions: [QUESTIONS_INPUT.questions[0], second] };
+    const ask: UserQuestionPrompter = async () => ({ "어느 쪽으로 할까요?": "A", "서두를까요?": "직접 쓴 답" });
+    const result = await createAskUserTool(ask).handler(input, signal);
+    expect(result).toEqual({
+      text: "질문: 어느 쪽으로 할까요?\n답: A\n\n질문: 서두를까요?\n답: 직접 쓴 답",
+    });
   });
 
   it("취소하면 답하지 않았다고 알린다", async () => {

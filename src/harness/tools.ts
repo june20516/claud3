@@ -1,6 +1,6 @@
 /** 하네스가 정의하는 도구(질문·계획·할 일·조사 결과). 실행기가 자기 방식으로 포장해 모델에게 준다. SDK를 import하지 않는다. */
-import { formatAnswerSummary, parseUserQuestions } from "../userQuestions.js";
-import { isRecord } from "../persona/guards.js";
+import { parseUserQuestions } from "../userQuestions.js";
+import { isRecord } from "./guards.js";
 import type { PermissionMode } from "./events.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
 
@@ -76,7 +76,8 @@ export function createAskUserTool(ask: UserQuestionPrompter): HarnessTool {
       if (questions === undefined) return errorResult(QUESTION_INVALID_MESSAGE);
       const answers = await ask({ questions, signal });
       if (answers === undefined) return errorResult(QUESTION_UNANSWERED_MESSAGE);
-      return { text: formatAnswerSummary(questions, answers) };
+      const lines = questions.map((item) => `질문: ${item.question}\n답: ${answers[item.question] ?? ""}`);
+      return { text: lines.join("\n\n") };
     },
   };
 }
