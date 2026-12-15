@@ -238,7 +238,6 @@ describe("createChatSession", () => {
     const records = createRecordStore({
       configDir: mkdtempSync(join(tmpdir(), "claud3-main-")),
       onWarning: () => undefined,
-      clock: () => new Date(),
     });
     const session = createChatSession({
       runner,

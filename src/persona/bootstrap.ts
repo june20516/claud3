@@ -49,11 +49,8 @@ import { createSystemSignalSources } from "./signals.js";
 import { listPersonas, loadMood, loadProfile, personasDir, profilePath, saveMood } from "./store.js";
 
 /** 앱 설정 폴더의 하네스 세션 기록에서 항목을 읽는다. 기록이 없으면 빈 목록. */
-function defaultReadEntries(
-  onWarning: (message: string) => void,
-  clock: () => Date,
-): (sessionId: string, cwd: string) => Promise<RecordEntry[]> {
-  const store = createRecordStore({ configDir: configDir(), onWarning, clock });
+function defaultReadEntries(onWarning: (message: string) => void): (sessionId: string, cwd: string) => Promise<RecordEntry[]> {
+  const store = createRecordStore({ configDir: configDir(), onWarning });
   return async (sessionId, cwd) => (await store.open(sessionId, cwd))?.entries ?? [];
 }
 
@@ -369,7 +366,7 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
   const recorder = createMemoryRecorder({
     profile: growth.profile,
     initialFile: memories.file,
-    readEntries: deps.readEntries ?? defaultReadEntries(deps.onWarning, clock),
+    readEntries: deps.readEntries ?? defaultReadEntries(deps.onWarning),
     model: createRecordModel(deps.modelClient),
     save: (file) => saveMemories(name, file, dir, clock()),
     reload: () => readMemories(name, dir),

@@ -9,7 +9,6 @@ const TITLE_FALLBACK_CHARS = 50;
 export interface RecordStoreDeps {
   configDir: string;
   onWarning: (message: string) => void;
-  clock: () => Date;
 }
 
 export interface SessionRecord {

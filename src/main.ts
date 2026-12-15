@@ -277,14 +277,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   const cwd = process.cwd();
-  const claudeCode = await readClaudeCodeDefaultMode({ homeDir: homedir(), cwd });
-  for (const warning of claudeCode.warnings) {
+  const startupMode = await resolvePermissionMode(args.permissionMode, userConfig, () =>
+    readClaudeCodeDefaultMode({ homeDir: homedir(), cwd }),
+  );
+  for (const warning of startupMode.warnings) {
     console.error(`설정 무시: ${warning}`);
   }
   const warn = (message: string): void => console.error(message);
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
   const modelClient = createAnthropicModelClient({ apiKey });
-  const records = createRecordStore({ configDir: configDir(), onWarning: warn, clock: () => new Date() });
+  const records = createRecordStore({ configDir: configDir(), onWarning: warn });
   // 옮기기 경고는 끝난 뒤 한 줄로 화면에 보낸다. 화면이 닫힌 뒤면 종료 때 터미널에 낸다.
   const notices = createNoticeChannel();
   const migration = startMigration(
@@ -345,7 +347,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     ...(persona === undefined ? {} : { persona }),
     ...(growthTools === undefined ? {} : { growthTools }),
     ...(args.model === undefined ? {} : { model: args.model }),
-    initialMode: resolvePermissionMode(args.permissionMode, userConfig, claudeCode.mode),
+    initialMode: startupMode.mode,
     onWarning: warn,
   });
   const startupCommand = chooseStartupCommand({

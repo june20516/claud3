@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { SelectablePermissionMode } from "../src/permissionModes.js";
 import { readUserConfig, resolvePermissionMode } from "../src/userConfig.js";
 
 describe("readUserConfig", () => {
@@ -107,10 +108,20 @@ describe("readUserConfig", () => {
 });
 
 describe("resolvePermissionMode", () => {
-  it("CLI → 앱 설정 → Claude Code 설정 → default 순서", () => {
-    expect(resolvePermissionMode("plan", { permissionMode: "acceptEdits" }, "auto")).toBe("plan");
-    expect(resolvePermissionMode(undefined, { permissionMode: "acceptEdits" }, "auto")).toBe("acceptEdits");
-    expect(resolvePermissionMode(undefined, {}, "auto")).toBe("auto");
-    expect(resolvePermissionMode(undefined, {}, undefined)).toBe("default");
+  const readNever = async (): Promise<{ mode?: SelectablePermissionMode; warnings: string[] }> => {
+    throw new Error("읽으면 안 됩니다");
+  };
+
+  it("CLI → 앱 설정 → Claude Code 설정 → default 순서", async () => {
+    const readAuto = async () => ({ mode: "auto" as const, warnings: ["경고"] });
+    expect(await resolvePermissionMode("plan", { permissionMode: "acceptEdits" }, readAuto)).toEqual({ mode: "plan", warnings: [] });
+    expect(await resolvePermissionMode(undefined, { permissionMode: "acceptEdits" }, readAuto)).toEqual({ mode: "acceptEdits", warnings: [] });
+    expect(await resolvePermissionMode(undefined, {}, readAuto)).toEqual({ mode: "auto", warnings: ["경고"] });
+    expect(await resolvePermissionMode(undefined, {}, async () => ({ warnings: [] }))).toEqual({ mode: "default", warnings: [] });
+  });
+
+  it("앞 단계에서 정해지면 Claude Code 설정을 읽지 않는다", async () => {
+    await expect(resolvePermissionMode("plan", {}, readNever)).resolves.toEqual({ mode: "plan", warnings: [] });
+    await expect(resolvePermissionMode(undefined, { permissionMode: "auto" }, readNever)).resolves.toEqual({ mode: "auto", warnings: [] });
   });
 });

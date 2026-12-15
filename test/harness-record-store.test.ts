@@ -11,7 +11,7 @@ let dir: string;
 let warnings: string[];
 
 function makeStore() {
-  return createRecordStore({ configDir: dir, onWarning: (m) => warnings.push(m), clock: () => new Date(0) });
+  return createRecordStore({ configDir: dir, onWarning: (m) => warnings.push(m) });
 }
 
 function headerOf(sessionId: string, extra: Partial<RecordHeader> = {}): RecordHeader {
@@ -176,7 +176,7 @@ describe("findBySdkSessionId", () => {
     const store = makeStore();
     const a = store.create(headerOf("a", { runner: { id: "claude-sdk", state: { sdkSessionId: "sdk-1" } } }));
     await a.flush();
-    const b = createRecordStore({ configDir: dir, onWarning: () => {}, clock: () => new Date(0) }).create({
+    const b = createRecordStore({ configDir: dir, onWarning: () => {} }).create({
       ...headerOf("b"),
       cwd: "/other/proj",
     });

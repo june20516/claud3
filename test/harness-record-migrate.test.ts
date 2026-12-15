@@ -26,7 +26,7 @@ let warnings: string[];
 let records: RecordStore;
 
 function makeStore(): RecordStore {
-  return createRecordStore({ configDir, onWarning: (m) => warnings.push(m), clock: () => new Date(0) });
+  return createRecordStore({ configDir, onWarning: (m) => warnings.push(m) });
 }
 
 async function placeFixture(fixture: string, sessionId: string, project = PROJECT): Promise<string> {
