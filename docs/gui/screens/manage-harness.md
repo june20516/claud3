@@ -16,6 +16,7 @@
 | 스킬 | Agent Skills(`<이름>/SKILL.md` 폴더) | `harness/skills/` |
 | MCP 서버 | `mcpServers` JSON(Claude Code·Cursor·Devin과 같은 모양) | `harness/mcp.json` |
 | 훅 | Claude Code 훅 규약(이벤트, matcher, 명령, JSON 입력, 종료 코드) | `harness/hooks.json` |
+| 권한 규칙 | Claude Code 권한 규칙 형식(`도구(패턴)`, allow·deny) | `harness/permissions.json` |
 | 생성물 | 파일 그대로 + 목록 | 프로젝트 폴더의 파일, 목록은 `harness/artifacts.json` |
 
 - 훅 규약은 앱이 소유한다. 지금은 Claude Code 규약을 기준으로 쓰고, 자체 에이전트 루프(로드맵 5-3)가 같은 규약을 구현한다.
@@ -30,12 +31,13 @@
 
 ## 화면
 
-왼쪽 사이드바의 하네스 아래: 룰북 / 스킬 / MCP / 훅 / 생성물 / 가져오기.
+왼쪽 사이드바의 하네스 아래: 룰북 / 스킬 / MCP / 훅 / 권한 / 생성물 / 가져오기.
 
 - **룰북**: 앱 전역 룰북 편집기(마크다운, 미리보기). 아래에 "지금 프로젝트에서 읽는 파일" 목록(루트부터 순서대로, 읽기 전용, 열기 버튼).
 - **스킬**: 목록(이름, 설명, 출처 배지, 켜짐). 켜기·끄기, 새로 만들기, `SKILL.md`와 딸린 파일 편집, 지우기. 프로젝트 스킬은 따로 묶어 읽기 전용.
 - **MCP**: 서버 목록(이름, 종류, 연결 상태, 출처 배지, 켜짐). 켜기·끄기, 추가, JSON 편집(검증 후 저장), 지우기. 연결 실패면 오류 줄.
 - **훅**: 이벤트별 목록(matcher, 명령, 출처 배지, 켜짐). 켜기·끄기, 추가·편집·지우기. 명령은 셸에서 그대로 실행된다는 안내.
+- **권한**: 허용·거절 규칙 목록(규칙, 출처 배지: 권한 카드의 "항상 허용" / 가져옴 / 직접 추가, 만든 날). 추가·편집·지우기. 권한 카드의 "항상 허용"은 여기 전역 규칙으로 저장된다. 신뢰한 프로젝트의 프로젝트 권한 규칙은 따로 묶어 읽기 전용.
 - **생성물**: 프로젝트별로 에이전트가 Write로 만든 파일. 이름, 경로, 만든 세션·시각. 보기·편집(텍스트), 기본 앱으로 열기, 폴더에서 보기, 목록에서 빼기, 지우기(확인 후).
 - 출처 배지: "Claude Code에서 가져옴"처럼 어디서 왔는지. 가져온 뒤 앱에서 고쳤으면 "고침" 표시.
 
@@ -43,14 +45,14 @@
 
 ### 소스와 가져오는 것
 
-| 소스 | 룰북 | 스킬 | MCP | 훅 |
-|---|---|---|---|---|
-| Claude Code (`~/.claude`) | `CLAUDE.md` | `skills/`, 켜진 플러그인 안의 스킬 | 사용자 MCP, 켜진 플러그인 안의 `.mcp.json` | `settings.json`의 훅 |
-| Codex (`~/.codex`) | `AGENTS.md` | `skills/` | 설정의 MCP 서버 | — |
-| Pi (`~/.pi/agent`) | `AGENTS.md`/`CLAUDE.md` | `skills/` | — | — |
-| 공통 위치 | — | `~/.agents/skills/` | — | — |
+| 소스 | 룰북 | 스킬 | MCP | 훅 | 권한 규칙 |
+|---|---|---|---|---|---|
+| Claude Code (`~/.claude`) | `CLAUDE.md` | `skills/`, 켜진 플러그인 안의 스킬 | 사용자 MCP, 켜진 플러그인 안의 `.mcp.json` | `settings.json`의 훅 | `settings.json`의 `permissions` |
+| Codex (`~/.codex`) | `AGENTS.md` | `skills/` | 설정의 MCP 서버 | — | — |
+| Pi (`~/.pi/agent`) | `AGENTS.md`/`CLAUDE.md` | `skills/` | — | — | — |
+| 공통 위치 | — | `~/.agents/skills/` | — | — | — |
 
-- 훅은 앱의 훅 규약과 같은 Claude Code에서만 가져온다.
+- 훅과 권한 규칙은 앱 규약과 형식이 같은 Claude Code에서만 가져온다.
 - 세션: Claude Code CLI 세션(`~/.claude/projects/<프로젝트>/*.jsonl` 중 `entrypoint`가 `cli`)을 골라 하네스 세션 기록으로 들여올 수 있다. 앱이 예전에 SDK로 만든 세션은 처음 켤 때 자동으로 옮긴다(`docs/architecture/layers.md`).
 - 플러그인은 통째로 가져오지 않고, 안에 든 스킬과 MCP만 가져온다.
 - 소스마다 읽기 전용 어댑터가 그 CLI의 파일을 읽어 앱 형식 항목으로 바꾼다. 이번 단계에 만드는 어댑터는 Claude Code이고, 나머지는 같은 자리에 더한다.
