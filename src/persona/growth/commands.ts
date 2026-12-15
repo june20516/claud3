@@ -11,7 +11,7 @@ export interface PersonaGrowth {
 }
 
 export interface GrowthCommandsDeps {
-  tracker: GrowthTracker;
+  tracker: Pick<GrowthTracker, "current" | "sessionConflicts" | "undo">;
   displayName: string;
 }
 

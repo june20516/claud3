@@ -601,7 +601,7 @@ describe("/growth", () => {
   });
 
   it("그 밖의 인자와 id 없는 undo는 사용법만 보이고 undo를 드러내지 않는다", async () => {
-    for (const argument of ["아무거나", "undo", "undo   "]) {
+    for (const argument of ["아무거나", "undo", "undo   ", "undo g-1 foo"]) {
       const { context, printed, growth } = growthContext();
       await runCommand(command("growth", argument), context);
       expect(printed).toEqual(["사용법: /growth"]);

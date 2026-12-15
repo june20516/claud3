@@ -273,8 +273,8 @@ async function runGrowth(context: CommandContext, argument: string): Promise<voi
     return;
   }
   // 숨은 비상구(spec 4.6): 도움말·사용법에 내지 않는다.
-  const [verb, changeId] = action.split(/\s+/);
-  if (verb !== "undo" || changeId === undefined) {
+  const [verb, changeId, ...extra] = action.split(/\s+/);
+  if (verb !== "undo" || changeId === undefined || extra.length > 0) {
     print("사용법: /growth");
     return;
   }

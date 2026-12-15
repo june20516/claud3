@@ -5,7 +5,8 @@ import { createGrowthCommands, disabledGrowthCommands } from "../src/persona/gro
 import type { ChangeSet, GrowthFile } from "../src/persona/growth/ledger.js";
 import { emptyGrowthFile } from "../src/persona/growth/ledger.js";
 import { formatGrowthReport, growthDisabledMessage } from "../src/persona/growth/report.js";
-import type { GrowthTracker, UndoResult } from "../src/persona/growth/tracker.js";
+import type { UserQuestionRequest } from "../src/types.js";
+import type { UndoResult } from "../src/persona/growth/tracker.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 
 const setSummary: ChangeOp = { op: "set", path: "summary", before: "a", after: "b", base: "a" };
@@ -95,12 +96,12 @@ describe("createGrowthCommands", () => {
       sessionConflicts: () => [],
       undo: vi.fn(async (_id: string) => undoResult),
     };
-    const growth = createGrowthCommands({ tracker: tracker as unknown as GrowthTracker, displayName: "유리" });
+    const growth = createGrowthCommands({ tracker, displayName: "유리" });
     const printed: string[] = [];
-    const ask = vi.fn(async (request: { questions: { question: string }[] }) =>
+    const ask = vi.fn(async (request: UserQuestionRequest) =>
       answer === null ? undefined : { [request.questions[0]!.question]: answer },
     );
-    const io = { ask, print: (text: string) => printed.push(text), signal: new AbortController().signal } as unknown as PersonaCreateIo;
+    const io: PersonaCreateIo = { ask, print: (text) => printed.push(text), signal: new AbortController().signal };
     return { growth, tracker, ask, io, printed };
   }
 
@@ -113,7 +114,7 @@ describe("createGrowthCommands", () => {
   it("되돌리기를 고르면 되돌리고 안내한다", async () => {
     const { growth, tracker, ask, io, printed } = setup(file);
     await growth.undo("g-1", io);
-    const asked = ask.mock.calls[0]![0].questions[0] as unknown as { header: string; question: string; options: { label: string }[] };
+    const asked = ask.mock.calls[0]![0].questions[0]!;
     expect(asked.header).toBe("성장");
     expect(asked.question).toBe('이 변경을 되돌릴까요? 12-05 "말투가 부드러워졌어요"');
     expect(asked.options.map((option) => option.label)).toEqual(["되돌리기", "취소"]);
