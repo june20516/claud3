@@ -1,0 +1,117 @@
+import Anthropic from "@anthropic-ai/sdk";
+import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
+import type { TokenUsage } from "../events.js";
+import { estimateCostUsd } from "../pricing.js";
+import { ModelCallError, type ModelClient, type StructuredRequest, type StructuredResult } from "./client.js";
+
+export type MessagesCreate = (
+  body: MessageCreateParamsNonStreaming,
+  options?: { signal?: AbortSignal },
+) => Promise<Message>;
+
+/**
+ * 구조화 출력 schema에서 API가 400으로 거부하는 키워드.
+ * 근거: Claude 문서 Structured outputs의 "JSON Schema limitations > Not supported"
+ * (https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+ * — 숫자 제약(`minimum`·`maximum`·`multipleOf`), 문자열 제약(`minLength`·`maxLength`),
+ * "minItems 0·1을 넘는 배열 제약". `maxItems`는 probe에서 400으로 확인했다.
+ * 문서에 이름이 없는 `exclusiveMinimum`·`exclusiveMaximum`은 숫자 제약의 같은 갈래라 함께 뺀다.
+ */
+const UNSUPPORTED_KEYWORDS = new Set([
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "minLength",
+  "maxLength",
+  "maxItems",
+]);
+
+/** 값이 schema 하나가 아니라 "이름 → schema" 표인 키워드 */
+const SCHEMA_MAP_KEYWORDS = new Set(["properties", "patternProperties", "$defs", "definitions"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stripNode(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(stripNode);
+  if (!isRecord(node)) return node;
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (UNSUPPORTED_KEYWORDS.has(key)) continue;
+    if (key === "minItems" && typeof value === "number" && value > 1) continue;
+    result[key] = SCHEMA_MAP_KEYWORDS.has(key) && isRecord(value) ? stripSchemaMap(value) : stripNode(value);
+  }
+  return result;
+}
+
+/** 속성 이름이 키워드와 같아도(`maximum` 속성 등) 지우지 않도록 표의 키는 그대로 둔다 */
+function stripSchemaMap(map: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(map).map(([name, schema]) => [name, stripNode(schema)]));
+}
+
+/** API가 거부하는 키워드를 재귀적으로 뺀 복사본을 돌려준다. 원본은 바꾸지 않는다. */
+export function stripUnsupportedSchemaKeywords(schema: Record<string, unknown>): Record<string, unknown> {
+  return stripNode(schema) as Record<string, unknown>;
+}
+
+function toTokenUsage(usage: Message["usage"]): TokenUsage {
+  return {
+    input: usage.input_tokens,
+    cacheRead: usage.cache_read_input_tokens ?? 0,
+    cacheWrite: usage.cache_creation_input_tokens ?? 0,
+    output: usage.output_tokens,
+  };
+}
+
+function firstText(message: Message): string | undefined {
+  for (const block of message.content) {
+    if (block.type === "text") return block.text;
+  }
+  return undefined;
+}
+
+function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function createDefaultMessagesCreate(apiKey: string): MessagesCreate {
+  const client = new Anthropic({ apiKey });
+  return (body, options) => client.messages.create(body, options);
+}
+
+export function createAnthropicModelClient(deps: { apiKey: string; createMessage?: MessagesCreate }): ModelClient {
+  // 기본 클라이언트는 첫 호출 때 한 번만 만든다(주입된 테스트에서는 만들지 않음)
+  let createMessage = deps.createMessage;
+
+  return {
+    async structured(request: StructuredRequest): Promise<StructuredResult> {
+      createMessage ??= createDefaultMessagesCreate(deps.apiKey);
+      const body: MessageCreateParamsNonStreaming = {
+        model: request.model,
+        max_tokens: request.maxTokens,
+        ...(request.system === undefined ? {} : { system: request.system }),
+        messages: [{ role: "user", content: request.prompt }],
+        output_config: { format: { type: "json_schema", schema: stripUnsupportedSchemaKeywords(request.schema) } },
+      };
+      const message = await createMessage(body, request.signal === undefined ? undefined : { signal: request.signal });
+
+      const usage = toTokenUsage(message.usage);
+      const costUsd = estimateCostUsd(request.model, usage);
+      if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") {
+        throw new ModelCallError(message.stop_reason, costUsd);
+      }
+      const text = firstText(message);
+      if (text === undefined) throw new ModelCallError("no_text", costUsd);
+      const parsed = parseJson(text);
+      if (!parsed.ok) throw new ModelCallError("invalid_json", costUsd);
+      return { value: parsed.value, usage, costUsd };
+    },
+  };
+}

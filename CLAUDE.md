@@ -21,6 +21,8 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 | `src/harness/prompts.ts` | 사용자에게 묻는 권한·질문 계약 타입(`PermissionRequest`·`PermissionDecision`·`PermissionPrompter`, `UserQuestion*`). SDK를 import하지 않는다 (타입만) |
 | `src/harness/permissions.ts` | `createPermissionGate`: 모드별 도구 권한 판단(plan은 편집·Bash 거절, acceptEdits는 편집 자동 허용, 그 밖은 prompter로 묻고 "항상 허용"은 도구+요약 키로 게이트 수명 동안 기억), 거절·계획 모드 문구 상수 |
 | `src/harness/pricing.ts` | 모델별 가격표와 `estimateCostUsd`(같은 키 → 가장 긴 접두어 → Opus 5.5 가격) (I/O 없음) |
+| `src/harness/model/client.ts` | 모델 호출 인터페이스 `ModelClient.structured`(`StructuredRequest`·`StructuredResult`)와 실패 `ModelCallError`(`reason`: API `stop_reason`·`invalid_json`·`no_text`, 비용 포함). SDK를 import하지 않는다 |
+| `src/harness/model/anthropic.ts` | `createAnthropicModelClient`: Messages API `output_config` json_schema 호출(`createMessage` 주입, 기본은 `@anthropic-ai/sdk` 클라이언트 한 번 생성), 요청 전에 schema 복사본에서 API가 거부하는 키워드(`maxItems`·숫자·문자열 제약, `minItems` 2 이상)를 재귀로 뺀다(`stripUnsupportedSchemaKeywords`), 응답 글 JSON·네 칸 토큰·`estimateCostUsd` 비용, `refusal`·`max_tokens`·JSON 아님·text 없음은 `ModelCallError`, 클라이언트 오류는 그대로 던짐 |
 | `src/harness/record/types.ts` | 세션 기록 항목 타입(`RecordHeader`·`RecordEntry`, spec 8절), `parseRecordLine`(`unknown`에서 좁혀 검증, 깨진 줄은 undefined), `projectKey`(영숫자가 아닌 글자를 `-`로). `runner.state`·`runner_state.state`는 `unknown`으로 둔다 (I/O 없음) |
 | `src/harness/record/store.ts` | `createRecordStore`: `<configDir>/sessions/<프로젝트 키>/<세션 id>.jsonl` 쓰기(`create`의 `RecordWriter.append`는 동기 호출·내부 직렬화·실패는 writer당 경고 한 번)·`open`·`list`(최신순, 제목은 `title` → 첫 user 앞 50자, 머리가 깨진 파일은 뺌)·`findBySdkSessionId`(모든 프로젝트 훑기). 깨진 줄은 건너뛰고 파일당 한 번 경고 |
 | `src/permissionModes.ts` | 권한 모드 목록·순환·파싱과 설명 문구 |
