@@ -1,3 +1,4 @@
+import type { GrowthPromptContext } from "./growth/context.js";
 import type { Experience, StartupMemories } from "./memory/experience.js";
 import type { Intensity, MoodReading, MoodReason, MoodState, SignFlip } from "./mood.js";
 import { DIRECTIONS } from "./profile.js";
@@ -71,6 +72,31 @@ function relationshipLines(relationshipText: string | null | undefined): string[
   return ["", "## 지금의 관계", relationshipText];
 }
 
+/** 마음에 담아 둔 변화(대기 초안·원본 충돌)가 있을 때만 단락(앞 빈 줄 포함). 없으면 빈 목록이라 append가 그대로다. */
+function growthLines(growth: GrowthPromptContext | null | undefined): string[] {
+  if (growth === null || growth === undefined) {
+    return [];
+  }
+  const lines = [
+    "",
+    "## 마음에 담아 둔 변화",
+    "요즘 스스로 달라졌다고 느끼는 점이다. 꺼낼지, 언제 어떻게 꺼낼지는 네가 정한다. 사용자가 일에 몰두해 있으면 미뤄도 된다.",
+    "확정하고 싶으면 propose_profile_change 도구로 사용자에게 묻고, 접기로 했으면 withdraw_profile_change 도구를 쓴다.",
+  ];
+  if (growth.note !== null) {
+    lines.push(`- 메모: ${growth.note}`);
+  }
+  lines.push(...growth.changes.map((change) => `- 바뀔 것: ${change}`));
+  lines.push(...growth.evidence.map((item) => `- 근거: ${item}`));
+  if (growth.conflicts.length > 0) {
+    lines.push(
+      "원본 인격 파일이 바뀌어 지금의 너와 다른 곳이 있다. 어떻게 할지 사용자와 이야기해 propose_profile_change로 정한다.",
+      ...growth.conflicts.map((conflict) => `- ${conflict}`),
+    );
+  }
+  return lines;
+}
+
 function bulletList(items: string[]): string[] {
   return items.length > 0 ? items.map((item) => `- ${item}`) : ["- (없음)"];
 }
@@ -85,6 +111,7 @@ export function buildSystemAppend(
   profile: PersonaProfile,
   startup?: StartupMemories,
   relationshipText?: string | null,
+  growth?: GrowthPromptContext | null,
 ): string {
   const name = profile.displayName;
   const speech = profile.speechLevel === "polite" ? "존댓말" : "반말";
@@ -100,6 +127,7 @@ export function buildSystemAppend(
     `이 대화에서 당신은 "${name}"라는 캐릭터로 사용자와 이야기한다. ${profile.summary}`,
     `사용자와의 관계: ${profile.relationship}. 사용자에게 ${speech}을 쓴다.`,
     ...relationshipLines(relationshipText),
+    ...growthLines(growth),
     "",
     "## 말투 예시",
     ...bulletList(profile.speechExamples),

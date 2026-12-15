@@ -942,4 +942,11 @@ describe("관계 연결", () => {
     expect(withRelationship({ stageText: text }).runtime.systemAppend).toContain(`## 지금의 관계\n${text}`);
     expect(withRelationship().runtime.systemAppend).toBe(setup().runtime.systemAppend);
   });
+
+  it("growth 맥락을 넘기면 시스템 append에 마음에 담아 둔 변화 단락이 들어간다", () => {
+    const growth = { note: "메모", changes: [], evidence: [], conflicts: [] };
+    expect(setup({ growth }).runtime.systemAppend).toBe(buildSystemAppend(PROFILE, undefined, null, growth));
+    expect(setup({ growth }).runtime.systemAppend).toContain("## 마음에 담아 둔 변화");
+    expect(setup({ growth: null }).runtime.systemAppend).toBe(setup().runtime.systemAppend);
+  });
 });

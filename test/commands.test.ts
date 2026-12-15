@@ -1,6 +1,7 @@
 import type { ModelInfo, PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { HELP_TEXT, parseInput, runCommand } from "../src/commands.js";
+import { NO_PERSONA_MESSAGE } from "../src/persona/condition/report.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { CommandContext, ParsedInput } from "../src/commands.js";
 import type { SessionListItem } from "../src/sessionList.js";
@@ -566,5 +567,66 @@ describe("/relationship", () => {
     const { context, printed } = relationshipContext();
     await runCommand(command("relationship", "foo"), context);
     expect(printed).toEqual(["사용법: /relationship [review|recompute]"]);
+  });
+});
+
+describe("/growth", () => {
+  function growthContext(overrides: Partial<CommandContext> = {}, busy = false) {
+    const created = createContext({ isBusy: busy });
+    const growth = {
+      report: vi.fn(() => "성장 보고"),
+      undo: vi.fn(async (_id: string, _io: PersonaCreateIo) => {}),
+    };
+    const askQuestions = vi.fn(async () => undefined);
+    const context: CommandContext = { ...created.context, growth, askQuestions, ...overrides };
+    return { ...created, context, growth, askQuestions };
+  }
+
+  it("parseInput은 growth 명령으로 읽고 HELP_TEXT에 한 줄이 있되 undo는 없다", () => {
+    expect(parseInput("/growth")).toEqual({ kind: "command", name: "growth", argument: "" });
+    expect(HELP_TEXT).toContain("  /growth         인격이 자라 온 기록 (인격을 켰을 때)");
+    expect(HELP_TEXT).not.toContain("undo");
+  });
+
+  it("인자 없으면 report를 출력한다", async () => {
+    const { context, printed } = growthContext();
+    await runCommand(command("growth"), context);
+    expect(printed).toEqual(["성장 보고"]);
+  });
+
+  it("인격이 없으면 안내한다", async () => {
+    const { context, printed } = growthContext({ growth: undefined });
+    await runCommand(command("growth"), context);
+    expect(printed).toEqual([NO_PERSONA_MESSAGE]);
+  });
+
+  it("그 밖의 인자와 id 없는 undo는 사용법만 보이고 undo를 드러내지 않는다", async () => {
+    for (const argument of ["아무거나", "undo", "undo   ", "undo g-1 foo"]) {
+      const { context, printed, growth } = growthContext();
+      await runCommand(command("growth", argument), context);
+      expect(printed).toEqual(["사용법: /growth"]);
+      expect(growth.undo).not.toHaveBeenCalled();
+    }
+  });
+
+  it("undo <id>는 id와 io를 넘긴다", async () => {
+    const controller = new AbortController();
+    const { context, growth, askQuestions } = growthContext({ commandSignal: controller.signal });
+    await runCommand(command("growth", "undo g-1"), context);
+    expect(growth.undo).toHaveBeenCalledWith("g-1", { ask: askQuestions, print: context.print, signal: controller.signal });
+  });
+
+  it("턴 중이면 undo하지 않는다", async () => {
+    const { context, printed, growth } = growthContext({}, true);
+    await runCommand(command("growth", "undo g-1"), context);
+    expect(printed).toEqual(["턴이 끝난 뒤 다시 입력해 주세요"]);
+    expect(growth.undo).not.toHaveBeenCalled();
+  });
+
+  it("질문 창이 없으면 undo하지 않는다", async () => {
+    const { context, printed, growth } = growthContext({ askQuestions: undefined });
+    await runCommand(command("growth", "undo g-1"), context);
+    expect(printed).toHaveLength(1);
+    expect(growth.undo).not.toHaveBeenCalled();
   });
 });

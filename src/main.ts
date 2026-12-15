@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs as parseNodeArgs } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
 import { buildBaseOptions } from "./config.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
@@ -11,6 +12,9 @@ import { setActionLineStyling } from "./markdown.js";
 import { openPersona } from "./persona/bootstrap.js";
 import { createConditionSheet } from "./persona/condition/create.js";
 import { createPersona } from "./persona/create.js";
+import type { PersonaGrowth } from "./persona/growth/commands.js";
+import { GROWTH_SERVER_NAME } from "./persona/growth/tools.js";
+import type { GrowthTools } from "./persona/growth/tools.js";
 import { validatePersonaFile } from "./persona/validateFile.js";
 import type { PersonaRelationship } from "./persona/relationship/review.js";
 import type { PersonaRuntime } from "./persona/runtime.js";
@@ -20,6 +24,7 @@ import { loadHistoryLines } from "./sessionHistory.js";
 import { loadSessionList } from "./sessionList.js";
 import { createInkUi } from "./ui/ink/index.js";
 import { createPlainUi } from "./ui/plain.js";
+import type { UserQuestionPrompter } from "./types.js";
 import type { ChatUi } from "./ui/runOptions.js";
 import { addUsage, configDir, readUsage, recordUsageInBackground } from "./usageStore.js";
 import { readUserConfig, resolvePermissionMode } from "./userConfig.js";
@@ -133,6 +138,16 @@ export function chooseStartupCommand(input: {
   return input.pendingProposal && input.interactive ? "/relationship review" : undefined;
 }
 
+/** 성장 도구의 승인 질문 창. stdin이 TTY가 아니면 답할 사람이 없으니 묶지 않는다(도구가 승인을 받지 못했다고 답한다). */
+export function growthAskerFor(interactive: boolean, asker: UserQuestionPrompter): UserQuestionPrompter | undefined {
+  return interactive ? asker : undefined;
+}
+
+/** 연결마다 성장 도구 서버를 새로 만들어 넣는 Session의 connectOptions. */
+export function growthConnectOptions(tools: Pick<GrowthTools, "createServer">): () => Partial<Options> {
+  return () => ({ mcpServers: { [GROWTH_SERVER_NAME]: tools.createServer() } });
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   let args: CliArgs;
   try {
@@ -180,6 +195,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const env = { ...process.env, ANTHROPIC_API_KEY: apiKey };
   let persona: PersonaRuntime | undefined;
   let relationship: PersonaRelationship | undefined;
+  let growth: PersonaGrowth | undefined;
+  let growthTools: GrowthTools | undefined;
   if (args.persona !== undefined) {
     const opened = await openPersona(args.persona, {
       queryFn: query,
@@ -194,6 +211,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     persona = opened.runtime;
     relationship = opened.relationship;
+    growth = opened.growth;
+    growthTools = opened.growthTools;
     setActionLineStyling(true);
   }
 
@@ -202,7 +221,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     apiKey,
     model: args.model,
     permissionMode: resolvePermissionMode(args.permissionMode, userConfig),
-    ...(persona === undefined ? {} : { persona: { systemAppend: persona.systemAppend, hooks: persona.hooks } }),
+    ...(persona === undefined
+      ? {}
+      : {
+          persona: {
+            systemAppend: persona.systemAppend,
+            hooks: persona.hooks,
+            ...(growthTools === undefined ? {} : { allowedTools: [...growthTools.allowedTools] }),
+          },
+        }),
   });
   const historyFile = join(configDir(), "history");
   const ui: ChatUi =
@@ -213,6 +240,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     })
       ? createPlainUi({ input: process.stdin, output: process.stdout, historyFile })
       : createInkUi({ stdin: process.stdin, stdout: process.stdout, historyFile });
+  growthTools?.bindAsker(growthAskerFor(process.stdin.isTTY === true, ui.asker));
   const session = new Session({
     queryFn: query,
     baseOptions,
@@ -220,6 +248,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     askUser: ui.asker,
     resume: args.resume,
     loadHistory: (sessionId) => loadHistoryLines(sessionId),
+    // SDK MCP 서버 인스턴스는 transport 하나에만 연결되므로 연결마다 새로 만든다.
+    ...(growthTools === undefined ? {} : { connectOptions: growthConnectOptions(growthTools) }),
   });
   const startupCommand = chooseStartupCommand({
     pickResume: args.pickResume === true,
@@ -235,6 +265,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         ? {}
         : { showCondition: () => persona.conditionReport(), currentPersonaName: persona.snapshot().profile.name }),
       ...(relationship === undefined ? {} : { relationship }),
+      ...(growth === undefined ? {} : { growth }),
       createConditionSheet: (name, io) =>
         createConditionSheet(name, io, {
           queryFn: query,

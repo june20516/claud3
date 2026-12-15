@@ -16,9 +16,9 @@ import {
 } from "../tuning.js";
 import type { ApprovedStage, RelationshipFile, StageProposal } from "./ledger.js";
 
-const PROPOSAL_MODEL = "claude-haiku-5-5";
+export const PROPOSAL_MODEL = "claude-haiku-5-5";
 /** 구조화 출력은 내부 도구 호출로 끝나므로 1턴으로는 모자랄 수 있다(기억 기록기와 같다). */
-const PROPOSAL_MAX_TURNS = 3;
+export const PROPOSAL_MAX_TURNS = 3;
 
 // ---- 단계 상태 도우미 (순수) ----
 

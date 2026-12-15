@@ -17,6 +17,11 @@ import { emptyRelationshipFile } from "../src/persona/relationship/ledger.js";
 import type { RelationshipFile } from "../src/persona/relationship/ledger.js";
 import { DEFAULT_RELATIONSHIP_RULES } from "../src/persona/relationship/rules.js";
 import { relationshipPath, relationshipRulesPath } from "../src/persona/relationship/store.js";
+import { emptyGrowthFile } from "../src/persona/growth/ledger.js";
+import type { GrowthFile } from "../src/persona/growth/ledger.js";
+import { currentProfilePath, growthPath, growthRulesPath } from "../src/persona/growth/store.js";
+import { GROWTH_ALLOWED_TOOLS } from "../src/persona/growth/tools.js";
+import { buildSystemAppend } from "../src/persona/prompt.js";
 
 const unusedQuery: OneShotQueryFn = () => {
   throw new Error("query should not be called");
@@ -32,6 +37,7 @@ function deps(dir: string) {
     readMessages: async () => [],
     // 테스트가 실제 ~/.config/claud3의 전역 규칙을 읽지 않게 한다.
     globalRulesPath: join(dir, "relationship-rules.json"),
+    globalGrowthRulesPath: join(dir, "growth-rules.json"),
   };
 }
 
@@ -593,6 +599,221 @@ describe("openPersona", () => {
       await sendPrompt(result.runtime, "안녕");
       await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
       expect((await readRelationship()).togetherDays).toEqual([localDateKey(now)]);
+    });
+  });
+  describe("성장", () => {
+    const now = new Date(2026, 11, 14, 10, 0);
+    const grownSummary = "요즘은 칭찬을 들으면 고맙다고 말하는 후배 엔지니어";
+
+    async function saveFixture(): Promise<PersonaProfile> {
+      const profile = JSON.parse(await readFile(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8")) as PersonaProfile;
+      await saveProfile(profile, dir);
+      return profile;
+    }
+
+    function approvedSummaryFile(original: string): GrowthFile {
+      return {
+        ...emptyGrowthFile(),
+        revision: 1,
+        changes: [
+          {
+            id: "g-1",
+            message: "칭찬을 받아들이게 됐어요",
+            ops: [{ op: "set", path: "summary", before: original, base: original, after: grownSummary }],
+            evidence: [],
+            userReply: null,
+            approvedAt: "2026-12-10T00:00:00.000Z",
+          },
+        ],
+        lastDecisionAt: "2026-12-10T00:00:00.000Z",
+      };
+    }
+
+    async function writeGrowth(file: GrowthFile): Promise<void> {
+      await writeFile(growthPath("rapi", dir), JSON.stringify(file), "utf8");
+    }
+
+    async function waitForUnlocked(filePath: string): Promise<void> {
+      await vi.waitFor(async () => {
+        await expect(readdir(`${filePath}.lock`)).rejects.toThrow();
+      });
+    }
+
+    const trackedSession = {
+      sessionId: "old",
+      cwd: "/other/project",
+      cursor: null,
+      failures: 0,
+      // 주입 시계와 같은 시각이어야 저장 병합에서 커서가 밀리지 않는다.
+      lastSeenAt: now.toISOString(),
+      lastReadAt: null,
+      recordedUntil: now.toISOString(),
+    };
+
+    const message = (type: "user" | "assistant", uuid: string, text: string): SessionMessage => ({
+      type,
+      uuid,
+      session_id: "old",
+      message: { role: type, content: type === "user" ? text : [{ type: "text", text }] },
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+    });
+
+    function resultMessage(output: unknown): SDKMessage {
+      return { type: "result", subtype: "success", structured_output: output, total_cost_usd: 0.001 } as unknown as SDKMessage;
+    }
+
+    it("growth 파일이 없으면 원본으로 열고 append가 그대로이며 current만 만든다", async () => {
+      const profile = await saveFixture();
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(result.runtime.snapshot().profile).toEqual(profile);
+      expect(result.runtime.systemAppend).toBe(buildSystemAppend(profile, { memories: [] }, null, null));
+      expect(JSON.parse(await readFile(currentProfilePath("rapi", dir), "utf8"))).toEqual(profile);
+      await expect(readFile(growthPath("rapi", dir), "utf8")).rejects.toThrow();
+      expect(result.growthTools?.allowedTools).toEqual(GROWTH_ALLOWED_TOOLS);
+      expect(result.growth.report()).not.toMatch(/^성장 기능이 꺼져 있어요/);
+    });
+
+    it("승인된 summary 변경이 있으면 런타임과 append가 성장 값을 쓴다", async () => {
+      const profile = await saveFixture();
+      await writeGrowth(approvedSummaryFile(profile.summary));
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(result.runtime.snapshot().profile.summary).toBe(grownSummary);
+      expect(result.runtime.systemAppend).toContain(grownSummary);
+      expect(result.runtime.systemAppend).not.toContain(profile.summary);
+      await waitForUnlocked(growthPath("rapi", dir));
+    });
+
+    it("기억 기록기와 관계 추적기도 성장한 프로필을 받는다", async () => {
+      const profile = await saveFixture();
+      await writeGrowth(approvedSummaryFile(profile.summary));
+      await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [trackedSession] }, dir);
+      // 1단계에 확정 서술이 없어 시작 때 단계 서술 제안을 만든다.
+      const base = emptyRelationshipFile(DEFAULT_RELATIONSHIP_RULES);
+      await writeFile(
+        relationshipPath("rapi", dir),
+        JSON.stringify({ ...base, snapshot: { ...base.snapshot, intimacy: 25, trust: 20, stage: 1 } }),
+        "utf8",
+      );
+      const prompts: string[] = [];
+      const queryFn: OneShotQueryFn = ({ prompt }) => {
+        prompts.push(prompt);
+        const output = prompt.includes("일기를 대신 정리한다")
+          ? { experiences: [{ summary: "칭찬을 들었다", feeling: "…흥.", importance: 1, intimacy: 0, trust: 0 }] }
+          : { text: "조금 가까워진 사이.", evidence: [] };
+        return (async function* () {
+          yield resultMessage(output);
+        })();
+      };
+      const readMessages = async () => [message("user", "m1", "잘했어"), message("assistant", "m2", "…네.")];
+      await openPersona("rapi", { ...deps(dir), queryFn, readMessages, clock: () => now });
+      await vi.waitFor(async () => {
+        const record = prompts.find((prompt) => prompt.includes("일기를 대신 정리한다"));
+        const stage = prompts.find((prompt) => prompt.includes("지금 관계를 서술해 주세요"));
+        expect(record).toContain(`라피: ${grownSummary}.`);
+        expect(stage).toContain(`인격: 라피 — ${grownSummary}`);
+        expect((await readRelationshipFile(dir, "rapi")).stages.pending?.text).toBe("조금 가까워진 사이.");
+        const { file } = await loadMemories("rapi", dir);
+        expect(file.sessions[0]?.cursor).toBe("m2");
+      });
+      await waitForRelationshipUnlocked(dir, "rapi");
+      await waitForUnlocked(memoriesPath("rapi", dir));
+      await waitForUnlocked(growthPath("rapi", dir));
+    });
+
+    it("대기 초안이 있으면 append에 마음에 담아 둔 변화를 넣는다", async () => {
+      await saveFixture();
+      await writeGrowth({
+        ...emptyGrowthFile(),
+        draft: {
+          id: "d-1",
+          createdAt: "2026-12-13T00:00:00.000Z",
+          note: "요즘 조금 부드러워진 것 같아요",
+          ops: [{ op: "add", path: "catchphrases", item: "…괜찮아요." }],
+          evidence: [],
+        },
+      });
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(result.runtime.systemAppend).toContain("## 마음에 담아 둔 변화");
+      expect(result.runtime.systemAppend).toContain("- 메모: 요즘 조금 부드러워진 것 같아요");
+      await waitForUnlocked(growthPath("rapi", dir));
+    });
+
+    it("growth 파일이 깨졌으면 경고하고 원본으로 열며 파일·도구를 건드리지 않는다", async () => {
+      const profile = await saveFixture();
+      await writeFile(growthPath("rapi", dir), "{", "utf8");
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, onWarning: (text) => warnings.push(text) });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(warnings).toEqual(["성장 파일을 읽지 못해 이번 실행은 원본 인격으로 시작합니다: 성장 파일이 깨졌습니다"]);
+      expect(await readFile(growthPath("rapi", dir), "utf8")).toBe("{");
+      expect(result.growthTools).toBeUndefined();
+      expect(result.growth.report()).toBe("성장 기능이 꺼져 있어요: 성장 파일이 깨졌습니다");
+      expect(result.runtime.snapshot().profile).toEqual(profile);
+      await expect(readFile(currentProfilePath("rapi", dir), "utf8")).rejects.toThrow();
+    });
+
+    it("growth 파일을 읽지 못하면 오류 메시지로 경고하고 원본으로 연다", async () => {
+      const profile = await saveFixture();
+      await mkdir(growthPath("rapi", dir));
+      const warnings: string[] = [];
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now, onWarning: (text) => warnings.push(text) });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/^성장 파일을 읽지 못해 이번 실행은 원본 인격으로 시작합니다: .*EISDIR/);
+      expect(result.growthTools).toBeUndefined();
+      expect(result.growth.report()).toMatch(/^성장 기능이 꺼져 있어요: .*EISDIR/);
+      expect(result.runtime.snapshot().profile).toEqual(profile);
+    });
+
+    it("기억 파일을 읽지 못해 기억 없이 여는 경로에서도 성장을 투사한다", async () => {
+      const profile = await saveFixture();
+      await writeGrowth(approvedSummaryFile(profile.summary));
+      await mkdir(memoriesPath("rapi", dir));
+      const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
+      if (!result.ok) throw new Error("열려야 합니다");
+      expect(result.runtime.snapshot().profile.summary).toBe(grownSummary);
+      expect(result.growthTools).toBeDefined();
+      await waitForUnlocked(growthPath("rapi", dir));
+    });
+
+    it("기록한 기억이 관계와 성장 추적기 둘 다에 전달된다", async () => {
+      await saveFixture();
+      await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [trackedSession] }, dir);
+      await writeFile(growthRulesPath("rapi", dir), JSON.stringify({ minWeight: 2 }), "utf8");
+      const prompts: string[] = [];
+      const queryFn: OneShotQueryFn = ({ prompt }) => {
+        prompts.push(prompt);
+        const output = prompt.includes("일기를 대신 정리한다")
+          ? { experiences: [{ summary: "밤새 같이 버그를 잡았다", feeling: "…피곤해요.", importance: 2, intimacy: 1, trust: 0 }] }
+          : {
+              change: true,
+              note: "조금 달라졌어요",
+              ops: [{ op: "add", path: "catchphrases", item: "…괜찮아요." }],
+              evidence: [],
+            };
+        return (async function* () {
+          yield resultMessage(output);
+        })();
+      };
+      const readMessages = async () => [message("user", "m1", "버그 잡자"), message("assistant", "m2", "…네.")];
+      await openPersona("rapi", { ...deps(dir), queryFn, readMessages, clock: () => now, newId: () => "g-test" });
+      await vi.waitFor(async () => {
+        const { file: memories } = await loadMemories("rapi", dir);
+        const recorded = memories.experiences[0];
+        expect(recorded?.summary).toBe("밤새 같이 버그를 잡았다");
+        expect((await readRelationshipFile(dir, "rapi")).entries.map((entry) => entry.id)).toEqual([recorded?.id]);
+        const growth = JSON.parse(await readFile(growthPath("rapi", dir), "utf8")) as GrowthFile;
+        expect(growth.draft?.id).toBe("g-test");
+      });
+      const drafts = prompts.filter((prompt) => prompt.includes("함께한 경험으로 조금 달라졌는지"));
+      expect(drafts).toHaveLength(1);
+      expect(drafts[0]).toContain("밤새 같이 버그를 잡았다");
+      await waitForRelationshipUnlocked(dir, "rapi");
+      await waitForUnlocked(growthPath("rapi", dir));
     });
   });
 });

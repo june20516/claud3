@@ -16,6 +16,9 @@ const COMPANION_SUFFIXES = [
   ".condition-state.json",
   ".relationship.json",
   ".relationship-rules.json",
+  ".growth.json",
+  ".current.json",
+  ".growth-rules.json",
 ];
 const BROKEN_MOOD_WARNING = "기분 파일이 깨져 새로 시작합니다";
 

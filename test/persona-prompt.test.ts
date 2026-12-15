@@ -5,6 +5,7 @@ import type { MoodReason, MoodState } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import type { Experience } from "../src/persona/memory/experience.js";
 import { buildSystemAppend, buildTurnContext, formatMemoryDate } from "../src/persona/prompt.js";
+import type { GrowthPromptContext } from "../src/persona/growth/context.js";
 import type { TurnReport } from "../src/persona/prompt.js";
 
 const PROFILE = JSON.parse(
@@ -204,5 +205,57 @@ describe("지금의 관계", () => {
     const append = buildSystemAppend(PROFILE, { memories: [memory()] }, STAGE_TEXT);
     expect(append).toContain(`## 지금의 관계\n${STAGE_TEXT}\n`);
     expect(append).toContain("## 기억\n");
+  });
+});
+
+describe("buildSystemAppend 성장 맥락", () => {
+  const FULL: GrowthPromptContext = {
+    note: "요즘 말이 짧아졌다",
+    changes: ["말버릇 추가: 하나", "소개: 가 → 나"],
+    evidence: ["12/3 요약 (소감)"],
+    conflicts: ['소개: 원본은 "가", 지금은 "나"'],
+  };
+  const PARAGRAPH = [
+    "",
+    "## 마음에 담아 둔 변화",
+    "요즘 스스로 달라졌다고 느끼는 점이다. 꺼낼지, 언제 어떻게 꺼낼지는 네가 정한다. 사용자가 일에 몰두해 있으면 미뤄도 된다.",
+    "확정하고 싶으면 propose_profile_change 도구로 사용자에게 묻고, 접기로 했으면 withdraw_profile_change 도구를 쓴다.",
+    "- 메모: 요즘 말이 짧아졌다",
+    "- 바뀔 것: 말버릇 추가: 하나",
+    "- 바뀔 것: 소개: 가 → 나",
+    "- 근거: 12/3 요약 (소감)",
+    "원본 인격 파일이 바뀌어 지금의 너와 다른 곳이 있다. 어떻게 할지 사용자와 이야기해 propose_profile_change로 정한다.",
+    '- 소개: 원본은 "가", 지금은 "나"',
+  ].join("\n");
+
+  it("growth가 없거나 null이면 지금과 같은 문자열이다", () => {
+    const base = buildSystemAppend(PROFILE);
+    expect(buildSystemAppend(PROFILE, undefined, null, null)).toBe(base);
+    expect(buildSystemAppend(PROFILE, undefined, undefined, undefined)).toBe(base);
+  });
+
+  it("말투 예시 앞에 단락이 그대로 들어간다", () => {
+    expect(buildSystemAppend(PROFILE, undefined, null, FULL)).toContain(`${PARAGRAPH}\n\n## 말투 예시`);
+  });
+
+  it("관계 단락 뒤에 온다", () => {
+    const text = buildSystemAppend(PROFILE, undefined, "관계 서술", FULL);
+    expect(text.indexOf("## 지금의 관계")).toBeLessThan(text.indexOf("## 마음에 담아 둔 변화"));
+    expect(text.indexOf("## 마음에 담아 둔 변화")).toBeLessThan(text.indexOf("## 말투 예시"));
+  });
+
+  it("초안이 없으면 메모·바뀔 것·근거 줄이 없다", () => {
+    const text = buildSystemAppend(PROFILE, undefined, null, { note: null, changes: [], evidence: [], conflicts: ["소개: x"] });
+    expect(text).toContain("원본 인격 파일이 바뀌어");
+    expect(text).toContain("- 소개: x");
+    for (const label of ["- 메모:", "- 바뀔 것:", "- 근거:"]) {
+      expect(text).not.toContain(label);
+    }
+  });
+
+  it("충돌이 없으면 충돌 안내가 없고, 단락에 undo·되돌이 없다", () => {
+    const text = buildSystemAppend(PROFILE, undefined, null, { ...FULL, conflicts: [] });
+    expect(text).not.toContain("원본 인격 파일이 바뀌어");
+    expect(PARAGRAPH).not.toMatch(/undo|되돌/);
   });
 });
