@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -56,6 +56,22 @@ describe("기록 쓰기와 열기", () => {
     expect(record?.title).toBe("나중 제목");
     expect(record?.runnerState).toEqual({ sdkSessionId: "b" });
     expect(warnings).toEqual([]);
+  });
+
+  it("reopen은 머리를 다시 쓰지 않고 있는 기록 뒤에 이어 쓴다", async () => {
+    const store = makeStore();
+    const writer = store.create(headerOf("s1"));
+    writer.append(userEntry("1", "처음"));
+    await writer.flush();
+
+    const again = store.reopen(headerOf("s1"));
+    again.append(userEntry("2", "이어서"));
+    await again.flush();
+
+    const raw = await readFile(pathOf("s1"), "utf8");
+    expect(raw.split("\n").filter((line) => line.includes('"type":"header"'))).toHaveLength(1);
+    const record = await store.open("s1", CWD);
+    expect(record?.entries).toEqual([userEntry("1", "처음"), userEntry("2", "이어서")]);
   });
 
   it("없는 세션은 undefined", async () => {

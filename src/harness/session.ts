@@ -1,0 +1,518 @@
+/**
+ * 하네스 세션 (spec 11절). 화면은 이것만 본다.
+ * 실행기를 열고 이벤트를 받아 기록을 쓰고, 비용을 계산하고, `HarnessEvent`로 내보낸다. SDK·인격을 import하지 않는다.
+ */
+import { randomUUID } from "node:crypto";
+import type { HarnessEvent, PermissionMode, RunnerEvent } from "./events.js";
+import { createHookDispatcher, type HookDispatcher, type HookHandlers } from "./hooks.js";
+import { createPermissionGate, PLAN_BLOCKED_TOOLS, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "./permissions.js";
+import { estimateCostUsd } from "./pricing.js";
+import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
+import type { RecordStore, RecordWriter, SessionRecord } from "./record/store.js";
+import type { RecordEntry, RecordHeader } from "./record/types.js";
+import type { ModelOption, Runner, RunnerConfig, RunnerSession, RunnerState } from "./runner.js";
+import { createAskUserTool, createSubmitPlanTool, createUpdateTodosTool, type HarnessTool } from "./tools.js";
+
+export interface HarnessSessionDeps {
+  runner: Runner;
+  cwd: string;
+  records: RecordStore;
+  prompter: PermissionPrompter;
+  /** 없으면 `ask_user`는 답하지 않음으로 돌려준다 */
+  askUser?: UserQuestionPrompter;
+  /** 등록 순서대로 부른다. 하네스 자체 처리기(계획 모드)가 맨 앞이다 */
+  hookHandlers: HookHandlers[];
+  /** 연결마다 불러 하네스 도구 뒤에 붙인다(성장 도구 등) */
+  extraTools: () => HarnessTool[];
+  systemAppend: string;
+  /** 기록 머리에 남길 인격 이름 */
+  persona?: string;
+  model?: string;
+  initialMode: PermissionMode;
+  /** 첫 세션의 누적 비용 시작값. 교체하면 0부터 */
+  initialTotalUsd: number;
+  newSessionId?: () => string;
+  onWarning: (message: string) => void;
+}
+
+export const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
+export const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
+export const OTHER_RUNNER_MESSAGE = "이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요";
+export const RECORD_NOT_FOUND_MESSAGE = "이전 대화를 찾지 못했어요";
+
+/** 하네스 도구가 대신하는 실행기 내장 도구 */
+const REPLACED_BUILTIN_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite"];
+const TOOL_RESULT_MAX_CHARS = 4000;
+const TITLE_MAX_CHARS = 50;
+/** 소속 없는(본 대화) 글을 모으는 열쇠 */
+const MAIN_AGENT = "";
+
+function sliceChars(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join("");
+}
+
+function titleOf(text: string): string {
+  return sliceChars(text.trim().replace(/\s+/g, " "), TITLE_MAX_CHARS);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function withAgent<T extends object>(entry: T, agentId: string | undefined): T & { agentId?: string } {
+  return agentId === undefined ? entry : { ...entry, agentId };
+}
+
+/** 지금 연결 하나의 상태. 교체하면 통째로 새로 만든다 */
+interface Connection {
+  runnerSession: RunnerSession;
+  /** 이 연결의 훅 처리기에 넘기는 signal. 교체·닫기 때 abort한다 */
+  hooksAbort: AbortController;
+}
+
+/** 아직 만들지 않은 기록. 첫 항목을 쓸 때 만든다(입력 없이 끝난 세션은 파일을 남기지 않는다) */
+interface RecordTarget {
+  header: RecordHeader;
+  /** 이어가기면 이미 있는 파일 뒤에 붙인다 */
+  reopen: boolean;
+}
+
+export class HarnessSession {
+  private readonly listeners: ((event: HarnessEvent) => void)[] = [];
+  private readonly hooks: HookDispatcher;
+  private readonly permissionGate: ReturnType<typeof createPermissionGate>;
+  private readonly newSessionId: () => string;
+
+  private currentSessionId: string;
+  private mode: PermissionMode;
+  private model: string | undefined;
+  private accumulatedCostUsd: number;
+  private connection: Connection | undefined;
+  private recordTarget: RecordTarget;
+  private writer: RecordWriter | undefined;
+  private recordWarned = false;
+  private hasTitle = false;
+  private busy = false;
+  private closed = false;
+  private readonly pendingInputs: string[] = [];
+  /** 소속(agentId, 본 대화는 "")별로 모으는 중인 글 */
+  private readonly textBuffers = new Map<string, string>();
+
+  constructor(private readonly deps: HarnessSessionDeps) {
+    this.newSessionId = deps.newSessionId ?? randomUUID;
+    this.currentSessionId = this.newSessionId();
+    this.mode = deps.initialMode;
+    this.model = deps.model;
+    this.accumulatedCostUsd = deps.initialTotalUsd;
+    this.recordTarget = { header: this.newHeader(this.currentSessionId), reopen: false };
+
+    // 실행기는 open 때 시간 제한을 한 번 읽으므로 처리기 등록은 여기서 끝낸다.
+    this.hooks = createHookDispatcher(deps.onWarning);
+    this.hooks.add(this.planModeHooks());
+    for (const handlers of deps.hookHandlers) this.hooks.add(handlers);
+
+    this.permissionGate = createPermissionGate({ mode: () => this.mode, prompter: deps.prompter });
+  }
+
+  get sessionId(): string {
+    return this.currentSessionId;
+  }
+
+  get currentPermissionMode(): PermissionMode {
+    return this.mode;
+  }
+
+  get currentModel(): string | undefined {
+    return this.model;
+  }
+
+  get totalCostUsd(): number {
+    return this.accumulatedCostUsd;
+  }
+
+  get isBusy(): boolean {
+    return this.busy;
+  }
+
+  onEvent(listener: (event: HarnessEvent) => void): void {
+    this.listeners.push(listener);
+  }
+
+  /** resume이 있으면 그 기록으로 열고, 이어갈 수 없으면 error를 내고 새 대화로 연다 */
+  async start(resume?: string): Promise<void> {
+    if (this.closed || this.connection !== undefined) return;
+    if (resume !== undefined) {
+      const record = await this.openResumable(resume);
+      if (record !== undefined) {
+        this.connectResumed(record);
+        return;
+      }
+    }
+    this.connect(undefined);
+  }
+
+  send(text: string): void {
+    if (this.closed || text.trim() === "") return;
+    if (this.busy) {
+      this.pendingInputs.push(text);
+      return;
+    }
+    this.deliver(text);
+  }
+
+  async interrupt(): Promise<void> {
+    const runnerSession = this.connection?.runnerSession;
+    if (!this.busy || runnerSession === undefined) return;
+    this.pendingInputs.length = 0;
+    try {
+      await runnerSession.interrupt();
+    } catch (error) {
+      this.emit({ type: "error", message: `중단 요청 실패: ${errorText(error)}` });
+    }
+  }
+
+  async setModel(model: string): Promise<void> {
+    const runnerSession = this.requireIdleConnection();
+    await runnerSession.setModel(model);
+    this.model = model;
+  }
+
+  async listModels(): Promise<ModelOption[]> {
+    return this.requireConnection().listModels();
+  }
+
+  /** 상태를 바꾸고 알린 뒤 실행기가 다시 읽게 한다. 같은 모드면 아무것도 하지 않는다 */
+  async setPermissionMode(mode: PermissionMode): Promise<void> {
+    if (this.closed) throw new Error(CLOSED_MESSAGE);
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.emit({ type: "permission_mode", mode });
+    this.connection?.runnerSession.permissionModeChanged();
+  }
+
+  /** 압축도 한 턴이다. turn_end까지 입력을 보관한다 */
+  async compact(instruction?: string): Promise<void> {
+    const runnerSession = this.requireIdleConnection();
+    this.busy = true;
+    await runnerSession.compact(instruction);
+  }
+
+  /** resume이 없으면 새 대화, 있으면 그 기록으로 옮긴다. 이어갈 수 없으면 error를 내고 지금 세션을 둔다 */
+  async replace(resume?: string): Promise<void> {
+    if (this.closed) throw new Error(CLOSED_MESSAGE);
+    if (this.busy) throw new Error(BUSY_MESSAGE);
+    let record: SessionRecord | undefined;
+    if (resume !== undefined) {
+      record = await this.openResumable(resume);
+      if (record === undefined) return;
+    }
+    await this.disconnect();
+    this.accumulatedCostUsd = 0;
+    if (record === undefined) {
+      this.currentSessionId = this.newSessionId();
+      this.recordTarget = { header: this.newHeader(this.currentSessionId), reopen: false };
+      this.hasTitle = false;
+      this.connect(undefined);
+    } else {
+      this.connectResumed(record);
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.pendingInputs.length = 0;
+    this.busy = false;
+    await this.disconnect();
+    this.emit({ type: "session_closed", sessionId: this.currentSessionId, totalCostUsd: this.accumulatedCostUsd });
+  }
+
+  private newHeader(sessionId: string): RecordHeader {
+    const header: RecordHeader = {
+      type: "header",
+      version: 1,
+      sessionId,
+      cwd: this.deps.cwd,
+      createdAt: new Date().toISOString(),
+      runner: { id: this.deps.runner.id },
+    };
+    if (this.deps.persona !== undefined) header.persona = this.deps.persona;
+    return header;
+  }
+
+  private requireConnection(): RunnerSession {
+    if (this.closed) throw new Error(CLOSED_MESSAGE);
+    if (this.connection === undefined) throw new Error("세션이 시작되지 않았습니다");
+    return this.connection.runnerSession;
+  }
+
+  private requireIdleConnection(): RunnerSession {
+    const runnerSession = this.requireConnection();
+    if (this.busy) throw new Error(BUSY_MESSAGE);
+    return runnerSession;
+  }
+
+  /** 이어갈 수 있는 기록이면 돌려주고, 아니면 error를 내고 undefined */
+  private async openResumable(sessionId: string): Promise<SessionRecord | undefined> {
+    let record: SessionRecord | undefined;
+    try {
+      record = await this.deps.records.open(sessionId, this.deps.cwd);
+    } catch (error) {
+      this.emit({ type: "error", message: `이전 대화를 불러오지 못했어요: ${errorText(error)}` });
+      return undefined;
+    }
+    if (record === undefined) {
+      this.emit({ type: "error", message: RECORD_NOT_FOUND_MESSAGE });
+      return undefined;
+    }
+    if (record.header.runner.id !== this.deps.runner.id || record.runnerState === undefined) {
+      this.emit({ type: "error", message: OTHER_RUNNER_MESSAGE });
+      return undefined;
+    }
+    return record;
+  }
+
+  private connectResumed(record: SessionRecord): void {
+    this.currentSessionId = record.header.sessionId;
+    this.recordTarget = { header: record.header, reopen: true };
+    this.hasTitle = record.title !== undefined || record.entries.some((entry) => entry.type === "user");
+    this.emit({ type: "history", entries: record.entries });
+    this.connect({ runnerId: this.deps.runner.id, value: record.runnerState });
+  }
+
+  private connect(resume: RunnerState | undefined): void {
+    this.emit({
+      type: "session_start",
+      sessionId: this.currentSessionId,
+      runner: this.deps.runner.id,
+      model: this.model ?? "",
+    });
+    const hooksAbort = new AbortController();
+    const runnerSession = this.deps.runner.open({
+      sessionId: this.currentSessionId,
+      cwd: this.deps.cwd,
+      ...(this.model === undefined ? {} : { model: this.model }),
+      config: this.buildConfig(),
+      permissionMode: () => this.mode,
+      ...(resume === undefined ? {} : { resume }),
+      callbacks: {
+        canUseTool: (request) => this.permissionGate.decide(request),
+        hook: (_point, input) => this.hooks.run(input, hooksAbort.signal),
+        hookTimeoutMs: (point) => this.hooks.timeoutMs(point),
+      },
+    });
+    const connection: Connection = { runnerSession, hooksAbort };
+    this.connection = connection;
+    void this.consume(connection);
+  }
+
+  /** 지금 연결을 닫고 기록 쓰기를 마친다. 이 연결의 늦은 이벤트는 consume이 버린다 */
+  private async disconnect(): Promise<void> {
+    const connection = this.connection;
+    this.connection = undefined;
+    this.pendingInputs.length = 0;
+    this.textBuffers.clear();
+    const writer = this.writer;
+    this.writer = undefined;
+    if (connection !== undefined) {
+      connection.hooksAbort.abort();
+      try {
+        await connection.runnerSession.close();
+      } catch (error) {
+        this.deps.onWarning(`실행기를 닫지 못했어요: ${errorText(error)}`);
+      }
+    }
+    await writer?.flush();
+  }
+
+  private buildConfig(): RunnerConfig {
+    const askUser: UserQuestionPrompter = this.deps.askUser ?? (async () => undefined);
+    return {
+      systemAppend: this.deps.systemAppend,
+      tools: [
+        createAskUserTool(askUser),
+        createSubmitPlanTool({ prompter: this.deps.prompter, setMode: (mode) => this.setPermissionMode(mode) }),
+        createUpdateTodosTool((items) => this.emit({ type: "todo_update", items })),
+        ...this.deps.extraTools(),
+      ],
+      mcpServers: {},
+      disabledBuiltinTools: [...REPLACED_BUILTIN_TOOLS],
+      loadExternalSettings: true,
+    };
+  }
+
+  /**
+   * 계획 모드 처리기. 사용자 설정의 allow 규칙으로 자동 허용되는 호출은 canUseTool을 거치지 않지만
+   * PreToolUse는 거치므로 여기서도 막는다.
+   */
+  private planModeHooks(): HookHandlers {
+    return {
+      UserPromptSubmit: {
+        run: async () => (this.mode === "plan" ? { additionalContext: PLAN_MODE_CONTEXT } : {}),
+      },
+      PreToolUse: {
+        run: async (input) => {
+          if (this.mode !== "plan" || input.point !== "PreToolUse") return {};
+          return PLAN_BLOCKED_TOOLS.includes(input.toolName) ? { block: { reason: PLAN_MODE_DENIED_MESSAGE } } : {};
+        },
+      },
+    };
+  }
+
+  private deliver(text: string): void {
+    const runnerSession = this.connection?.runnerSession;
+    if (runnerSession === undefined) return;
+    this.busy = true;
+    const entryId = randomUUID();
+    this.record({ type: "user", id: entryId, at: now(), text, source: "human" });
+    if (!this.hasTitle) {
+      this.hasTitle = true;
+      this.record({ type: "title", title: titleOf(text) });
+    }
+    this.emit({ type: "input", entryId, text, source: "human" });
+    runnerSession.send({ text, source: "human" });
+  }
+
+  private async consume(connection: Connection): Promise<void> {
+    try {
+      for await (const event of connection.runnerSession.events) {
+        if (this.connection !== connection) return;
+        this.handleRunnerEvent(event);
+      }
+    } catch (error) {
+      if (this.connection === connection) this.emit({ type: "error", message: errorText(error) });
+    }
+    // 실행기가 스스로 끝냈으면(다시 연결하지 못함) 세션을 닫는다.
+    if (this.connection === connection && !this.closed) await this.close();
+  }
+
+  private handleRunnerEvent(event: RunnerEvent): void {
+    switch (event.type) {
+      case "text_delta":
+        this.appendText(event.agentId, event.text);
+        this.emit(event);
+        return;
+      case "tool_start":
+        this.flushText(event.agentId);
+        this.record(
+          withAgent(
+            { type: "tool_call", id: randomUUID(), at: now(), toolUseId: event.toolUseId, name: event.name, input: event.input },
+            event.agentId,
+          ),
+        );
+        this.emit(event);
+        return;
+      case "tool_end":
+        this.record(
+          withAgent(
+            {
+              type: "tool_result",
+              id: randomUUID(),
+              at: now(),
+              toolUseId: event.toolUseId,
+              isError: event.isError,
+              text: sliceChars(event.summary, TOOL_RESULT_MAX_CHARS),
+            },
+            event.agentId,
+          ),
+        );
+        this.emit(event);
+        return;
+      case "agent_end":
+        this.flushText(event.agentId);
+        this.emit(event);
+        return;
+      case "compact_done":
+        this.record({
+          type: "compact",
+          id: randomUUID(),
+          at: now(),
+          trigger: event.trigger,
+          preTokens: event.preTokens,
+          ...(event.postTokens === undefined ? {} : { postTokens: event.postTokens }),
+        });
+        this.emit(event);
+        return;
+      case "turn_end":
+        this.finishTurn(event);
+        return;
+      case "runner_state": {
+        const state = this.connection?.runnerSession.state();
+        if (state !== undefined) this.record({ type: "runner_state", state: state.value });
+        return;
+      }
+      default:
+        this.emit(event);
+    }
+  }
+
+  /** 끊김 때 실행기가 내는 isError turn_end도 여기로 온다(usage 0이라 비용도 0) */
+  private finishTurn(event: Extract<RunnerEvent, { type: "turn_end" }>): void {
+    this.flushAllText();
+    const costUsd = estimateCostUsd(event.model, event.usage);
+    this.accumulatedCostUsd += costUsd;
+    this.record({
+      type: "turn_end",
+      id: randomUUID(),
+      at: now(),
+      model: event.model,
+      usage: event.usage,
+      costUsd,
+      isError: event.isError,
+    });
+    this.busy = false;
+    this.emit({
+      type: "turn_result",
+      usage: event.usage,
+      model: event.model,
+      costUsd,
+      totalCostUsd: this.accumulatedCostUsd,
+      isError: event.isError,
+      ...(event.errorMessage === undefined ? {} : { errorMessage: event.errorMessage }),
+    });
+    const next = this.pendingInputs.shift();
+    if (next !== undefined) this.deliver(next);
+  }
+
+  private appendText(agentId: string | undefined, text: string): void {
+    const key = agentId ?? MAIN_AGENT;
+    this.textBuffers.set(key, (this.textBuffers.get(key) ?? "") + text);
+  }
+
+  /** 그 소속의 모은 글을 assistant 항목 하나로 쓴다 */
+  private flushText(agentId: string | undefined): void {
+    const key = agentId ?? MAIN_AGENT;
+    const text = this.textBuffers.get(key);
+    this.textBuffers.delete(key);
+    if (text === undefined || text === "") return;
+    this.record(withAgent({ type: "assistant", id: randomUUID(), at: now(), text }, agentId));
+  }
+
+  private flushAllText(): void {
+    for (const key of [...this.textBuffers.keys()]) {
+      this.flushText(key === MAIN_AGENT ? undefined : key);
+    }
+  }
+
+  /** 기록 쓰기 실패는 턴을 멈추지 않는다. 경고는 세션 동안 한 번 */
+  private record(entry: RecordEntry): void {
+    try {
+      this.writer ??= this.recordTarget.reopen
+        ? this.deps.records.reopen(this.recordTarget.header)
+        : this.deps.records.create(this.recordTarget.header);
+      this.writer.append(entry);
+    } catch (error) {
+      if (this.recordWarned) return;
+      this.recordWarned = true;
+      this.deps.onWarning(`세션 기록을 쓰지 못했어요: ${errorText(error)}`);
+    }
+  }
+
+  private emit(event: HarnessEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
+function now(): string {
+  return new Date().toISOString();
+}

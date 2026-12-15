@@ -1,0 +1,709 @@
+import { describe, expect, it, vi } from "vitest";
+import { AsyncQueue } from "../src/asyncQueue.js";
+import type { HarnessEvent, RunnerEvent, TokenUsage } from "../src/harness/events.js";
+import type { HookHandlers, HookInput } from "../src/harness/hooks.js";
+import { PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "../src/harness/permissions.js";
+import { estimateCostUsd } from "../src/harness/pricing.js";
+import type { PermissionPrompter } from "../src/harness/prompts.js";
+import type { RecordEntry, RecordHeader } from "../src/harness/record/types.js";
+import type { RecordStore, RecordWriter, SessionRecord } from "../src/harness/record/store.js";
+import type {
+  ModelOption,
+  Runner,
+  RunnerOpenParams,
+  RunnerSession,
+  RunnerState,
+  UserInput,
+} from "../src/harness/runner.js";
+import { HarnessSession, type HarnessSessionDeps } from "../src/harness/session.js";
+import type { HarnessTool } from "../src/harness/tools.js";
+
+const CWD = "/work/app";
+const RUNNER_ID = "fake-runner";
+const ZERO: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+const USAGE: TokenUsage = { input: 1000, cacheRead: 2000, cacheWrite: 300, output: 400 };
+
+class FakeRunnerSession implements RunnerSession {
+  private readonly queue = new AsyncQueue<RunnerEvent>();
+  readonly events: AsyncIterable<RunnerEvent> = this.queue;
+  readonly sent: UserInput[] = [];
+  readonly interrupt = vi.fn(async () => {});
+  readonly permissionModeChanged = vi.fn(() => {});
+  readonly compact = vi.fn(async (_instruction?: string) => {});
+  readonly setModel = vi.fn(async (_model: string) => {});
+  readonly listModels = vi.fn(async (): Promise<ModelOption[]> => [{ id: "opus", label: "Opus" }]);
+  readonly close = vi.fn(async () => {
+    this.queue.close();
+  });
+  stateValue: RunnerState | undefined;
+
+  constructor(readonly params: RunnerOpenParams) {}
+
+  send(input: UserInput): void {
+    this.sent.push(input);
+  }
+
+  state(): RunnerState | undefined {
+    return this.stateValue;
+  }
+
+  emit(...events: RunnerEvent[]): void {
+    for (const event of events) this.queue.push(event);
+  }
+
+  /** 실행기가 연결을 포기해 이벤트를 끝낸다 */
+  end(): void {
+    this.queue.close();
+  }
+}
+
+class FakeRunner implements Runner {
+  readonly id = RUNNER_ID;
+  readonly limits = [];
+  readonly sessions: FakeRunnerSession[] = [];
+
+  open(params: RunnerOpenParams): RunnerSession {
+    const session = new FakeRunnerSession(params);
+    this.sessions.push(session);
+    return session;
+  }
+
+  get last(): FakeRunnerSession {
+    const session = this.sessions.at(-1);
+    if (!session) throw new Error("실행기가 열리지 않았습니다");
+    return session;
+  }
+}
+
+interface WrittenRecord {
+  header: RecordHeader;
+  reopened: boolean;
+  entries: RecordEntry[];
+}
+
+class FakeRecordStore implements RecordStore {
+  readonly written: WrittenRecord[] = [];
+  readonly saved = new Map<string, SessionRecord>();
+  failAppend = false;
+
+  create(header: RecordHeader): RecordWriter {
+    return this.writer(header, false);
+  }
+
+  reopen(header: RecordHeader): RecordWriter {
+    return this.writer(header, true);
+  }
+
+  async open(sessionId: string): Promise<SessionRecord | undefined> {
+    return this.saved.get(sessionId);
+  }
+
+  async list() {
+    return [];
+  }
+
+  async findBySdkSessionId() {
+    return new Set<string>();
+  }
+
+  get last(): WrittenRecord {
+    const record = this.written.at(-1);
+    if (!record) throw new Error("기록이 만들어지지 않았습니다");
+    return record;
+  }
+
+  private writer(header: RecordHeader, reopened: boolean): RecordWriter {
+    const record: WrittenRecord = { header, reopened, entries: [] };
+    this.written.push(record);
+    return {
+      append: (entry) => {
+        if (this.failAppend) throw new Error("디스크가 가득 찼어요");
+        record.entries.push(entry);
+      },
+      flush: async () => {},
+    };
+  }
+}
+
+function tick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function setup(overrides: Partial<HarnessSessionDeps> = {}) {
+  const runner = new FakeRunner();
+  const records = new FakeRecordStore();
+  const events: HarnessEvent[] = [];
+  const warnings: string[] = [];
+  const prompter = vi.fn<PermissionPrompter>(async () => "allow");
+  let nextId = 0;
+  const session = new HarnessSession({
+    runner,
+    cwd: CWD,
+    records,
+    prompter,
+    hookHandlers: [],
+    extraTools: () => [],
+    systemAppend: "",
+    initialMode: "default",
+    initialTotalUsd: 0,
+    newSessionId: () => `h${++nextId}`,
+    onWarning: (message) => warnings.push(message),
+    ...overrides,
+  });
+  session.onEvent((event) => events.push(event));
+  return { runner, records, events, warnings, prompter, session };
+}
+
+function ofType<T extends HarnessEvent["type"]>(events: HarnessEvent[], type: T): Extract<HarnessEvent, { type: T }>[] {
+  return events.filter((event): event is Extract<HarnessEvent, { type: T }> => event.type === type);
+}
+
+function entriesOf<T extends RecordEntry["type"]>(entries: RecordEntry[], type: T): Extract<RecordEntry, { type: T }>[] {
+  return entries.filter((entry): entry is Extract<RecordEntry, { type: T }> => entry.type === type);
+}
+
+function turnEnd(model = "claude-opus-5-5", usage: TokenUsage = USAGE): RunnerEvent {
+  return { type: "turn_end", usage, model, isError: false };
+}
+
+function hookInput(partial: Partial<HookInput> & Pick<HookInput, "point">): HookInput {
+  return { sessionId: "h1", cwd: CWD, ...partial } as HookInput;
+}
+
+function toolNamed(tools: HarnessTool[], name: string): HarnessTool {
+  const tool = tools.find((item) => item.name === name);
+  if (!tool) throw new Error(`${name} 도구가 없습니다`);
+  return tool;
+}
+
+describe("시작", () => {
+  it("session_start를 내고 하네스 세션 id·cwd·모드로 실행기를 연다", async () => {
+    const { runner, events, session } = setup({ model: "claude-opus-5-5", initialMode: "acceptEdits" });
+    await session.start();
+
+    expect(session.sessionId).toBe("h1");
+    expect(events[0]).toEqual({ type: "session_start", sessionId: "h1", runner: RUNNER_ID, model: "claude-opus-5-5" });
+    const params = runner.last.params;
+    expect(params.sessionId).toBe("h1");
+    expect(params.cwd).toBe(CWD);
+    expect(params.model).toBe("claude-opus-5-5");
+    expect(params.permissionMode()).toBe("acceptEdits");
+    expect(params.resume).toBeUndefined();
+  });
+
+  it("첫 입력 때 기록 머리(실행기 id·인격·cwd)를 만든다. 입력 전에는 파일을 만들지 않는다", async () => {
+    const { records, session } = setup({ persona: "유리" });
+    await session.start();
+    expect(records.written).toHaveLength(0);
+
+    session.send("안녕");
+    expect(records.last.header).toMatchObject({
+      type: "header",
+      version: 1,
+      sessionId: "h1",
+      cwd: CWD,
+      persona: "유리",
+      runner: { id: RUNNER_ID },
+    });
+    expect(records.last.reopened).toBe(false);
+  });
+
+  it("구성: 하네스 도구 세 개와 extraTools, 세 내장 도구 끄기, systemAppend, 외부 설정 읽기", async () => {
+    const extra: HarnessTool = {
+      name: "propose_profile_change",
+      description: "d",
+      inputSchema: {},
+      handler: async () => ({ text: "ok" }),
+    };
+    const { runner, session } = setup({ extraTools: () => [extra], systemAppend: "인격 소개" });
+    await session.start();
+
+    const { config } = runner.last.params;
+    expect(config.tools.map((tool) => tool.name)).toEqual(["ask_user", "submit_plan", "update_todos", "propose_profile_change"]);
+    expect(config.disabledBuiltinTools).toEqual(["AskUserQuestion", "ExitPlanMode", "TodoWrite"]);
+    expect(config.systemAppend).toBe("인격 소개");
+    expect(config.mcpServers).toEqual({});
+    expect(config.loadExternalSettings).toBe(true);
+  });
+});
+
+describe("입력과 턴", () => {
+  it("send → user 항목(human)·input 이벤트, 첫 입력이면 title", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("첫 질문\n둘째 줄");
+
+    const [user] = entriesOf(records.last.entries, "user");
+    expect(user).toMatchObject({ type: "user", text: "첫 질문\n둘째 줄", source: "human" });
+    expect(ofType(events, "input")).toEqual([{ type: "input", entryId: user?.id, text: "첫 질문\n둘째 줄", source: "human" }]);
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "첫 질문 둘째 줄" }]);
+    expect(runner.last.sent).toEqual([{ text: "첫 질문\n둘째 줄", source: "human" }]);
+
+    runner.last.emit(turnEnd());
+    await tick();
+    session.send("두 번째");
+    expect(entriesOf(records.last.entries, "title")).toHaveLength(1);
+  });
+
+  it("빈 입력은 보내지 않는다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    session.send("   ");
+    expect(runner.last.sent).toEqual([]);
+  });
+
+  it("text_delta 여러 개 + turn_end → assistant 항목 하나, turn_end 항목, turn_result 비용과 누적", async () => {
+    const { runner, records, events, session } = setup({ initialTotalUsd: 0.5 });
+    await session.start();
+    session.send("질문");
+    runner.last.emit({ type: "text_delta", text: "안녕" }, { type: "text_delta", text: "하세요" }, turnEnd());
+    await tick();
+
+    const cost = estimateCostUsd("claude-opus-5-5", USAGE);
+    expect(cost).toBeGreaterThan(0);
+    expect(entriesOf(records.last.entries, "assistant")).toEqual([
+      expect.objectContaining({ type: "assistant", text: "안녕하세요" }),
+    ]);
+    expect(entriesOf(records.last.entries, "turn_end")).toEqual([
+      expect.objectContaining({ model: "claude-opus-5-5", usage: USAGE, costUsd: cost, isError: false }),
+    ]);
+    expect(ofType(events, "turn_result")).toEqual([
+      { type: "turn_result", usage: USAGE, model: "claude-opus-5-5", costUsd: cost, totalCostUsd: 0.5 + cost, isError: false },
+    ]);
+    expect(ofType(events, "text_delta").map((event) => event.text)).toEqual(["안녕", "하세요"]);
+
+    session.send("또");
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(ofType(events, "turn_result")[1]?.totalCostUsd).toBeCloseTo(0.5 + 2 * cost);
+    expect(session.totalCostUsd).toBeCloseTo(0.5 + 2 * cost);
+  });
+
+  it("thinking_delta는 화면에만 내고 기록하지 않는다", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("질문");
+    runner.last.emit({ type: "thinking_delta", text: "음" }, turnEnd());
+    await tick();
+    expect(ofType(events, "thinking_delta")).toHaveLength(1);
+    expect(records.last.entries.map((entry) => entry.type)).toEqual(["user", "title", "turn_end"]);
+  });
+
+  it("agentId 있는 글은 소속별로 따로 모아 agentId를 붙여 기록한다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    session.send("질문");
+    runner.last.emit(
+      { type: "text_delta", text: "본" },
+      { type: "agent_start", agentId: "a1", description: "조사", agentType: "Explore" },
+      { type: "text_delta", text: "서브", agentId: "a1" },
+      { type: "agent_end", agentId: "a1", isError: false },
+      { type: "text_delta", text: "문" },
+      turnEnd(),
+    );
+    await tick();
+
+    const assistants = entriesOf(records.last.entries, "assistant");
+    expect(assistants.map((entry) => [entry.text, entry.agentId])).toEqual([
+      ["서브", "a1"],
+      ["본문", undefined],
+    ]);
+    expect(assistants[1]).not.toHaveProperty("agentId");
+  });
+
+  it("tool_start/tool_end → tool_call/tool_result(결과 앞 4,000자), 앞의 글을 먼저 기록", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    session.send("질문");
+    const longResult = "가".repeat(4500);
+    runner.last.emit(
+      { type: "text_delta", text: "읽어 볼게요" },
+      { type: "tool_start", toolUseId: "t1", name: "Read", summary: "a.ts", input: { file_path: "a.ts" } },
+      { type: "tool_end", toolUseId: "t1", isError: false, summary: longResult },
+      { type: "tool_start", toolUseId: "t2", name: "Bash", summary: "ls", input: { command: "ls" }, agentId: "a1" },
+      { type: "tool_end", toolUseId: "t2", isError: true, summary: "실패", agentId: "a1" },
+      turnEnd(),
+    );
+    await tick();
+
+    const types = records.last.entries.map((entry) => entry.type);
+    expect(types).toEqual(["user", "title", "assistant", "tool_call", "tool_result", "tool_call", "tool_result", "turn_end"]);
+    const calls = entriesOf(records.last.entries, "tool_call");
+    expect(calls[0]).toMatchObject({ toolUseId: "t1", name: "Read", input: { file_path: "a.ts" } });
+    expect(calls[0]).not.toHaveProperty("agentId");
+    expect(calls[1]).toMatchObject({ toolUseId: "t2", name: "Bash", agentId: "a1" });
+    const results = entriesOf(records.last.entries, "tool_result");
+    expect(results[0]).toMatchObject({ toolUseId: "t1", isError: false });
+    expect(results[0]?.text).toBe("가".repeat(4000));
+    expect(results[1]).toMatchObject({ toolUseId: "t2", isError: true, text: "실패", agentId: "a1" });
+  });
+
+  it("턴 중 send는 보관했다가 turn_end 뒤 보낸다", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    session.send("하나");
+    session.send("둘");
+    session.send("셋");
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나"]);
+    expect(session.isBusy).toBe(true);
+
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나", "둘"]);
+    expect(ofType(events, "input").map((event) => event.text)).toEqual(["하나", "둘"]);
+
+    runner.last.emit(turnEnd());
+    await tick();
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나", "둘", "셋"]);
+    expect(session.isBusy).toBe(false);
+  });
+
+  it("끊김의 error + isError turn_end도 턴을 닫고 비용 0으로 보관한 입력을 보낸다", async () => {
+    const { runner, events, session } = setup({ initialTotalUsd: 0.25 });
+    await session.start();
+    session.send("하나");
+    session.send("둘");
+    runner.last.emit({ type: "error", message: "SDK 연결이 종료되었습니다" }, { type: "turn_end", usage: ZERO, model: "", isError: true });
+    await tick();
+
+    expect(ofType(events, "error")).toEqual([{ type: "error", message: "SDK 연결이 종료되었습니다" }]);
+    expect(ofType(events, "turn_result")).toEqual([
+      { type: "turn_result", usage: ZERO, model: "", costUsd: 0, totalCostUsd: 0.25, isError: true },
+    ]);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나", "둘"]);
+  });
+
+  it("turn_end의 errorMessage를 turn_result에 넘긴다", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    session.send("하나");
+    runner.last.emit({ type: "turn_end", usage: ZERO, model: "m", isError: true, errorMessage: "한도 초과" });
+    await tick();
+    expect(ofType(events, "turn_result")[0]).toMatchObject({ isError: true, errorMessage: "한도 초과" });
+  });
+
+  it("interrupt는 턴 중일 때만 실행기에 보내고 보관한 입력을 버린다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    await session.interrupt();
+    expect(runner.last.interrupt).not.toHaveBeenCalled();
+
+    session.send("하나");
+    session.send("둘");
+    await session.interrupt();
+    expect(runner.last.interrupt).toHaveBeenCalledTimes(1);
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나"]);
+  });
+
+  it("기록 쓰기가 던지면 경고를 한 번 내고 턴은 계속한다", async () => {
+    const { runner, records, events, warnings, session } = setup();
+    await session.start();
+    records.failAppend = true;
+    session.send("하나");
+    runner.last.emit({ type: "text_delta", text: "답" }, turnEnd());
+    await tick();
+
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나"]);
+    expect(ofType(events, "turn_result")).toHaveLength(1);
+    expect(warnings).toEqual(["세션 기록을 쓰지 못했어요: 디스크가 가득 찼어요"]);
+  });
+
+  it("compact_done → compact 항목", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("하나");
+    runner.last.emit({ type: "compact_done", trigger: "auto", preTokens: 1000, postTokens: 200 }, turnEnd());
+    await tick();
+    expect(entriesOf(records.last.entries, "compact")).toEqual([
+      expect.objectContaining({ trigger: "auto", preTokens: 1000, postTokens: 200 }),
+    ]);
+    expect(ofType(events, "compact_done")).toHaveLength(1);
+  });
+
+  it("runner_state → runner_state 항목(실행기 상태의 값), 화면에는 내지 않는다", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("하나");
+    runner.last.stateValue = { runnerId: RUNNER_ID, value: { sdkSessionId: "sdk-1" } };
+    runner.last.emit({ type: "runner_state" });
+    await tick();
+    expect(entriesOf(records.last.entries, "runner_state")).toEqual([{ type: "runner_state", state: { sdkSessionId: "sdk-1" } }]);
+    expect(events.some((event) => (event.type as string) === "runner_state")).toBe(false);
+  });
+
+  it("실행기가 이벤트를 끝내면 세션을 닫는다", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    runner.last.end();
+    await tick();
+    expect(ofType(events, "session_closed")).toEqual([{ type: "session_closed", sessionId: "h1", totalCostUsd: 0 }]);
+  });
+});
+
+describe("권한 모드와 훅", () => {
+  it("setPermissionMode → 상태·permission_mode 이벤트, 실행기에 알림", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    await session.setPermissionMode("plan");
+
+    expect(session.currentPermissionMode).toBe("plan");
+    expect(ofType(events, "permission_mode")).toEqual([{ type: "permission_mode", mode: "plan" }]);
+    expect(runner.last.params.permissionMode()).toBe("plan");
+    expect(runner.last.permissionModeChanged).toHaveBeenCalledTimes(1);
+
+    await session.setPermissionMode("plan");
+    expect(runner.last.permissionModeChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("계획 모드면 UserPromptSubmit 결과에 PLAN_MODE_CONTEXT, 다른 처리기 맥락과 이어진다", async () => {
+    const persona: HookHandlers = { UserPromptSubmit: { run: async () => ({ additionalContext: "[유리 상태]" }) } };
+    const { runner, session } = setup({ hookHandlers: [persona] });
+    await session.start();
+    const { callbacks } = runner.last.params;
+    const input = hookInput({ point: "UserPromptSubmit", prompt: "x", source: "human" });
+
+    expect(await callbacks.hook("UserPromptSubmit", input)).toEqual({ additionalContext: "[유리 상태]" });
+    await session.setPermissionMode("plan");
+    expect(await callbacks.hook("UserPromptSubmit", input)).toEqual({
+      additionalContext: `${PLAN_MODE_CONTEXT}\n\n[유리 상태]`,
+    });
+  });
+
+  it("계획 모드면 PreToolUse에서 편집 도구·Bash를 막는다(설정 allow 규칙으로 canUseTool을 건너뛰는 경우)", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    const { callbacks } = runner.last.params;
+    const bash = hookInput({ point: "PreToolUse", toolName: "Bash", toolInput: { command: "rm x" }, toolUseId: "t1" });
+    const read = hookInput({ point: "PreToolUse", toolName: "Read", toolInput: {}, toolUseId: "t2" });
+
+    expect(await callbacks.hook("PreToolUse", bash)).toEqual({});
+    await session.setPermissionMode("plan");
+    expect(await callbacks.hook("PreToolUse", bash)).toEqual({ block: { reason: PLAN_MODE_DENIED_MESSAGE } });
+    expect(await callbacks.hook("PreToolUse", read)).toEqual({});
+  });
+
+  it("canUseTool은 권한 판단을 따른다: 계획 모드 거절, 기본 모드는 사용자에게 묻기", async () => {
+    const { runner, prompter, session } = setup();
+    await session.start();
+    const { callbacks } = runner.last.params;
+    const request = { toolName: "Edit", toolUseId: "t1", input: {}, summary: "a.ts" };
+
+    expect(await callbacks.canUseTool(request)).toEqual({ behavior: "allow" });
+    expect(prompter).toHaveBeenCalledTimes(1);
+    await session.setPermissionMode("plan");
+    expect(await callbacks.canUseTool(request)).toEqual({ behavior: "deny", message: PLAN_MODE_DENIED_MESSAGE });
+  });
+
+  it("hookTimeoutMs는 등록한 처리기의 시간 제한을 잇는다", async () => {
+    const memory: HookHandlers = { PreCompact: { run: async () => ({}), timeoutMs: 20_000 } };
+    const { runner, session } = setup({ hookHandlers: [memory] });
+    await session.start();
+    const { callbacks } = runner.last.params;
+    expect(callbacks.hookTimeoutMs?.("PreCompact")).toBe(20_000);
+    expect(callbacks.hookTimeoutMs?.("Stop")).toBeUndefined();
+  });
+
+  it("훅 처리기가 던지면 경고하고 나머지 결과를 돌려준다", async () => {
+    const broken: HookHandlers = { Stop: { run: async () => { throw new Error("고장"); } } };
+    const { runner, warnings, session } = setup({ hookHandlers: [broken] });
+    await session.start();
+    expect(await runner.last.params.callbacks.hook("Stop", hookInput({ point: "Stop" }))).toEqual({});
+    expect(warnings).toEqual(["훅 처리기 실패(Stop): 고장"]);
+  });
+});
+
+describe("하네스 도구", () => {
+  it("update_todos 처리 → todo_update 이벤트", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    const tool = toolNamed(runner.last.params.config.tools, "update_todos");
+    const items = [{ text: "테스트 쓰기", status: "in_progress" }];
+    await tool.handler({ items }, new AbortController().signal);
+    expect(ofType(events, "todo_update")).toEqual([{ type: "todo_update", items }]);
+  });
+
+  it("submit_plan 승인 → 모드가 바뀐다", async () => {
+    const prompter = vi.fn<PermissionPrompter>(async () => "allowAcceptEdits");
+    const { runner, session } = setup({ prompter, initialMode: "plan" });
+    await session.start();
+    const tool = toolNamed(runner.last.params.config.tools, "submit_plan");
+    await tool.handler({ plan: "1. 고친다" }, new AbortController().signal);
+    expect(session.currentPermissionMode).toBe("acceptEdits");
+  });
+
+  it("ask_user는 askUser로 묻는다", async () => {
+    const askUser = vi.fn(async () => ({ "어느 쪽?": "왼쪽" }));
+    const { runner, session } = setup({ askUser });
+    await session.start();
+    const tool = toolNamed(runner.last.params.config.tools, "ask_user");
+    const questions = [{ question: "어느 쪽?", header: "방향", options: [{ label: "왼쪽", description: "" }, { label: "오른쪽", description: "" }], multiSelect: false }];
+    const result = await tool.handler({ questions }, new AbortController().signal);
+    expect(askUser).toHaveBeenCalledTimes(1);
+    expect(result.text).toContain("답: 왼쪽");
+  });
+
+  it("askUser가 없으면 ask_user는 답하지 않음으로 돌려준다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    const tool = toolNamed(runner.last.params.config.tools, "ask_user");
+    const questions = [{ question: "어느 쪽?", header: "방향", options: [{ label: "왼쪽", description: "" }, { label: "오른쪽", description: "" }], multiSelect: false }];
+    const result = await tool.handler({ questions }, new AbortController().signal);
+    expect(result.isError).toBe(true);
+  });
+});
+
+describe("모델·압축", () => {
+  it("setModel은 실행기에 보내고 다음 연결에 쓴다. 턴 중이면 던진다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    await session.setModel("claude-sonnet-5-5");
+    expect(runner.last.setModel).toHaveBeenCalledWith("claude-sonnet-5-5");
+    expect(session.currentModel).toBe("claude-sonnet-5-5");
+
+    session.send("하나");
+    await expect(session.setModel("x")).rejects.toThrow("턴이 끝난 뒤 다시 입력해 주세요");
+
+    runner.last.emit(turnEnd());
+    await tick();
+    await session.replace();
+    expect(runner.last.params.model).toBe("claude-sonnet-5-5");
+  });
+
+  it("listModels는 실행기 목록을 돌려준다", async () => {
+    const { session } = setup();
+    await session.start();
+    expect(await session.listModels()).toEqual([{ id: "opus", label: "Opus" }]);
+  });
+
+  it("compact() → 실행기 compact, turn_end까지 턴 중", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    await session.compact("요약 위주로");
+    expect(runner.last.compact).toHaveBeenCalledWith("요약 위주로");
+    expect(session.isBusy).toBe(true);
+
+    session.send("다음");
+    expect(runner.last.sent).toEqual([]);
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["다음"]);
+  });
+});
+
+describe("교체와 닫기", () => {
+  function savedRecord(runnerId: string, state: unknown): SessionRecord {
+    const entries: RecordEntry[] = [
+      { type: "user", id: "e1", at: "t", text: "예전 질문", source: "human" },
+      { type: "assistant", id: "e2", at: "t", text: "예전 답" },
+    ];
+    const record: SessionRecord = {
+      header: { type: "header", version: 1, sessionId: "s1", cwd: CWD, createdAt: "c", persona: "유리", runner: { id: runnerId } },
+      entries,
+      title: "예전 질문",
+    };
+    if (state !== undefined) record.runnerState = state;
+    return record;
+  }
+
+  it("replace() → 새 세션 id, 옛 실행기 세션 닫기, 누적 비용 0부터", async () => {
+    const { runner, events, session } = setup({ initialTotalUsd: 1 });
+    await session.start();
+    const first = runner.last;
+    await session.replace();
+
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(runner.sessions).toHaveLength(2);
+    expect(session.sessionId).toBe("h2");
+    expect(runner.last.params.sessionId).toBe("h2");
+    expect(ofType(events, "session_start").map((event) => event.sessionId)).toEqual(["h1", "h2"]);
+    expect(session.totalCostUsd).toBe(0);
+    expect(ofType(events, "session_closed")).toEqual([]);
+  });
+
+  it("replace(\"s1\") → history 이벤트와 resume 상태로 open, 같은 기록에 이어 쓴다", async () => {
+    const { runner, records, events, session } = setup();
+    records.saved.set("s1", savedRecord(RUNNER_ID, { sdkSessionId: "sdk-1" }));
+    await session.start();
+    await session.replace("s1");
+
+    expect(session.sessionId).toBe("s1");
+    expect(ofType(events, "history")).toEqual([{ type: "history", entries: savedRecord(RUNNER_ID, undefined).entries }]);
+    expect(runner.last.params.resume).toEqual({ runnerId: RUNNER_ID, value: { sdkSessionId: "sdk-1" } });
+    expect(runner.last.params.sessionId).toBe("s1");
+
+    session.send("이어서");
+    expect(records.last.reopened).toBe(true);
+    expect(records.last.header.sessionId).toBe("s1");
+    expect(entriesOf(records.last.entries, "title")).toEqual([]);
+  });
+
+  it("다른 실행기의 기록이면 error를 내고 지금 세션을 그대로 둔다", async () => {
+    const { runner, records, events, session } = setup();
+    records.saved.set("s1", savedRecord("other-runner", { x: 1 }));
+    await session.start();
+    await session.replace("s1");
+
+    expect(ofType(events, "error")).toEqual([{ type: "error", message: "이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요" }]);
+    expect(runner.sessions).toHaveLength(1);
+    expect(session.sessionId).toBe("h1");
+  });
+
+  it("실행기 상태가 없는 기록도 이어갈 수 없다", async () => {
+    const { runner, records, events, session } = setup();
+    records.saved.set("s1", savedRecord(RUNNER_ID, undefined));
+    await session.start();
+    await session.replace("s1");
+    expect(ofType(events, "error")[0]?.message).toBe("이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요");
+    expect(runner.sessions).toHaveLength(1);
+  });
+
+  it("없는 기록이면 error", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    await session.replace("none");
+    expect(ofType(events, "error")[0]?.message).toBe("이전 대화를 찾지 못했어요");
+    expect(runner.sessions).toHaveLength(1);
+  });
+
+  it("start(resume)는 처음부터 그 기록으로 연다", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s1", savedRecord(RUNNER_ID, { sdkSessionId: "sdk-1" }));
+    await session.start("s1");
+    expect(runner.sessions).toHaveLength(1);
+    expect(runner.last.params.resume).toEqual({ runnerId: RUNNER_ID, value: { sdkSessionId: "sdk-1" } });
+  });
+
+  it("턴 중 replace는 던진다", async () => {
+    const { session } = setup();
+    await session.start();
+    session.send("하나");
+    await expect(session.replace()).rejects.toThrow("턴이 끝난 뒤 다시 입력해 주세요");
+  });
+
+  it("교체된 옛 실행기 세션의 이벤트는 버린다", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    const first = runner.last;
+    await session.replace();
+    first.emit({ type: "text_delta", text: "늦은 글" });
+    await tick();
+    expect(ofType(events, "text_delta")).toEqual([]);
+  });
+
+  it("close → 실행기 닫기, session_closed 한 번, 이후 입력 무시", async () => {
+    const { runner, events, session } = setup({ initialTotalUsd: 0.5 });
+    await session.start();
+    await session.close();
+    await session.close();
+    session.send("무시");
+    await tick();
+
+    expect(runner.last.close).toHaveBeenCalledTimes(1);
+    expect(ofType(events, "session_closed")).toEqual([{ type: "session_closed", sessionId: "h1", totalCostUsd: 0.5 }]);
+    expect(runner.last.sent).toEqual([]);
+  });
+});

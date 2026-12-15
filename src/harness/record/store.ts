@@ -37,6 +37,8 @@ export interface RecordWriter {
 
 export interface RecordStore {
   create(header: RecordHeader): RecordWriter;
+  /** 이미 있는 기록(이어가기)에 이어 쓴다. 머리는 다시 쓰지 않는다. */
+  reopen(header: RecordHeader): RecordWriter;
   open(sessionId: string, cwd: string): Promise<SessionRecord | undefined>;
   list(cwd: string, limit: number): Promise<RecordSummary[]>;
   /** 모든 프로젝트의 기록 머리·`runner_state`에 적힌 SDK 세션 id 집합 */
@@ -134,40 +136,50 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
     }
   }
 
+  function writerFor(header: RecordHeader, writeHeader: boolean): RecordWriter {
+    const filePath = filePathOf(header.sessionId, header.cwd);
+    let queue: Promise<void> = Promise.resolve();
+    let warned = false;
+    let folderReady = false;
+
+    function enqueue(line: string): void {
+      queue = queue.then(async () => {
+        try {
+          if (!folderReady) {
+            await mkdir(join(sessionsDir, projectKey(header.cwd)), { recursive: true });
+            folderReady = true;
+          }
+          await appendFile(filePath, `${line}\n`, "utf8");
+        } catch (error) {
+          if (!warned) {
+            warned = true;
+            const reason = error instanceof Error ? error.message : String(error);
+            deps.onWarning(`세션 기록을 쓰지 못했어요: ${reason}`);
+          }
+        }
+      });
+    }
+
+    if (writeHeader) {
+      enqueue(JSON.stringify(header));
+    }
+    return {
+      append(entry) {
+        enqueue(JSON.stringify(entry));
+      },
+      flush() {
+        return queue;
+      },
+    };
+  }
+
   return {
     create(header) {
-      const filePath = filePathOf(header.sessionId, header.cwd);
-      let queue: Promise<void> = Promise.resolve();
-      let warned = false;
-      let folderReady = false;
+      return writerFor(header, true);
+    },
 
-      function enqueue(line: string): void {
-        queue = queue.then(async () => {
-          try {
-            if (!folderReady) {
-              await mkdir(join(sessionsDir, projectKey(header.cwd)), { recursive: true });
-              folderReady = true;
-            }
-            await appendFile(filePath, `${line}\n`, "utf8");
-          } catch (error) {
-            if (!warned) {
-              warned = true;
-              const reason = error instanceof Error ? error.message : String(error);
-              deps.onWarning(`세션 기록을 쓰지 못했어요: ${reason}`);
-            }
-          }
-        });
-      }
-
-      enqueue(JSON.stringify(header));
-      return {
-        append(entry) {
-          enqueue(JSON.stringify(entry));
-        },
-        flush() {
-          return queue;
-        },
-      };
+    reopen(header) {
+      return writerFor(header, false);
     },
 
     async open(sessionId, cwd) {
