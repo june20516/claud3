@@ -51,6 +51,7 @@
 | 공통 위치 | — | `~/.agents/skills/` | — | — |
 
 - 훅은 앱의 훅 규약과 같은 Claude Code에서만 가져온다.
+- 세션: Claude Code CLI 세션(`~/.claude/projects/<프로젝트>/*.jsonl` 중 `entrypoint`가 `cli`)을 골라 하네스 세션 기록으로 들여올 수 있다. 앱이 예전에 SDK로 만든 세션은 처음 켤 때 자동으로 옮긴다(`docs/architecture/layers.md`).
 - 플러그인은 통째로 가져오지 않고, 안에 든 스킬과 MCP만 가져온다.
 - 소스마다 읽기 전용 어댑터가 그 CLI의 파일을 읽어 앱 형식 항목으로 바꾼다. 이번 단계에 만드는 어댑터는 Claude Code이고, 나머지는 같은 자리에 더한다.
 
