@@ -21,6 +21,8 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 | `src/harness/prompts.ts` | 사용자에게 묻는 권한·질문 계약 타입(`PermissionRequest`·`PermissionDecision`·`PermissionPrompter`, `UserQuestion*`). SDK를 import하지 않는다 (타입만) |
 | `src/harness/permissions.ts` | `createPermissionGate`: 모드별 도구 권한 판단(plan은 편집·Bash 거절, acceptEdits는 편집 자동 허용, 그 밖은 prompter로 묻고 "항상 허용"은 도구+요약 키로 게이트 수명 동안 기억), 거절·계획 모드 문구 상수 |
 | `src/harness/pricing.ts` | 모델별 가격표와 `estimateCostUsd`(같은 키 → 가장 긴 접두어 → Opus 5.5 가격) (I/O 없음) |
+| `src/harness/record/types.ts` | 세션 기록 항목 타입(`RecordHeader`·`RecordEntry`, spec 8절), `parseRecordLine`(`unknown`에서 좁혀 검증, 깨진 줄은 undefined), `projectKey`(영숫자가 아닌 글자를 `-`로). `runner.state`·`runner_state.state`는 `unknown`으로 둔다 (I/O 없음) |
+| `src/harness/record/store.ts` | `createRecordStore`: `<configDir>/sessions/<프로젝트 키>/<세션 id>.jsonl` 쓰기(`create`의 `RecordWriter.append`는 동기 호출·내부 직렬화·실패는 writer당 경고 한 번)·`open`·`list`(최신순, 제목은 `title` → 첫 user 앞 50자, 머리가 깨진 파일은 뺌)·`findBySdkSessionId`(모든 프로젝트 훑기). 깨진 줄은 건너뛰고 파일당 한 번 경고 |
 | `src/permissionModes.ts` | 권한 모드 목록·순환·파싱과 설명 문구 |
 | `src/session.ts` | `query()` 수명, 한 번에 한 턴씩 입력, 중단, 재연결, 모델 변경·목록, 세션 교체, 권한 위임, 권한 모드 반영·변경, plan 계획 승인, resume 시 이전 대화 불러오기(`history` 이벤트), AskUserQuestion 답 위임(`askUser`), 연결(시작·replace·재연결)마다 불러 옵션에 얹는 `connectOptions`(연결마다 새 인스턴스가 필요한 MCP 서버용). 화면을 모른다 |
 | `src/userQuestions.ts` | AskUserQuestion 입력 검증, 답(번호·직접 입력) 해석, 질문·답 요약 문구 |

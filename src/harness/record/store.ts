@@ -1,0 +1,232 @@
+import { appendFile, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { isRecord } from "../../persona/guards.js";
+import { parseRecordLine, projectKey } from "./types.js";
+import type { RecordEntry, RecordHeader } from "./types.js";
+
+const TITLE_FALLBACK_CHARS = 50;
+
+export interface RecordStoreDeps {
+  configDir: string;
+  onWarning: (message: string) => void;
+  clock: () => Date;
+}
+
+export interface SessionRecord {
+  header: RecordHeader;
+  entries: RecordEntry[];
+  /** 마지막 `runner_state`의 값 (없으면 머리의 상태) */
+  runnerState?: unknown;
+  title?: string;
+}
+
+export interface RecordSummary {
+  sessionId: string;
+  title: string;
+  lastModified: number;
+  persona?: string;
+  runnerId: string;
+}
+
+export interface RecordWriter {
+  /** 동기로 부르고 쓰기는 안에서 순서대로 한다. 실패는 던지지 않고 경고만 한다. */
+  append(entry: RecordEntry): void;
+  /** 지금까지 맡긴 쓰기가 끝날 때까지 기다린다. */
+  flush(): Promise<void>;
+}
+
+export interface RecordStore {
+  create(header: RecordHeader): RecordWriter;
+  open(sessionId: string, cwd: string): Promise<SessionRecord | undefined>;
+  list(cwd: string, limit: number): Promise<RecordSummary[]>;
+  /** 모든 프로젝트의 기록 머리·`runner_state`에 적힌 SDK 세션 id 집합 */
+  findBySdkSessionId(): Promise<Set<string>>;
+}
+
+interface ParsedFile {
+  header: RecordHeader;
+  entries: RecordEntry[];
+}
+
+function sdkSessionIdOf(state: unknown): string | undefined {
+  return isRecord(state) && typeof state.sdkSessionId === "string" ? state.sdkSessionId : undefined;
+}
+
+function lastRunnerState(parsed: ParsedFile): unknown {
+  for (let i = parsed.entries.length - 1; i >= 0; i--) {
+    const entry = parsed.entries[i];
+    if (entry?.type === "runner_state") {
+      return entry.state;
+    }
+  }
+  return parsed.header.runner.state;
+}
+
+function lastTitle(entries: RecordEntry[]): string | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry?.type === "title") {
+      return entry.title;
+    }
+  }
+  return undefined;
+}
+
+function titleOf(entries: RecordEntry[]): string {
+  const explicit = lastTitle(entries);
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  const firstUser = entries.find((entry) => entry.type === "user");
+  return firstUser?.type === "user" ? Array.from(firstUser.text).slice(0, TITLE_FALLBACK_CHARS).join("") : "";
+}
+
+export function createRecordStore(deps: RecordStoreDeps): RecordStore {
+  const sessionsDir = join(deps.configDir, "sessions");
+  const warnedFiles = new Set<string>();
+
+  function filePathOf(sessionId: string, cwd: string): string {
+    return join(sessionsDir, projectKey(cwd), `${sessionId}.jsonl`);
+  }
+
+  /** 머리가 없거나 읽을 수 없으면 undefined. 깨진 항목 줄은 건너뛰고 파일당 한 번 경고한다. */
+  async function readParsed(filePath: string): Promise<ParsedFile | undefined> {
+    let raw: string;
+    try {
+      raw = await readFile(filePath, "utf8");
+    } catch {
+      return undefined;
+    }
+    let header: RecordHeader | undefined;
+    const entries: RecordEntry[] = [];
+    let skipped = false;
+    for (const line of raw.split("\n")) {
+      if (line.trim() === "") {
+        continue;
+      }
+      const parsed = parseRecordLine(line);
+      if (parsed === undefined) {
+        skipped = true;
+      } else if (parsed.type === "header") {
+        header ??= parsed;
+      } else if (header !== undefined) {
+        entries.push(parsed);
+      }
+    }
+    if (header === undefined) {
+      return undefined;
+    }
+    if (skipped && !warnedFiles.has(filePath)) {
+      warnedFiles.add(filePath);
+      deps.onWarning(`세션 기록의 일부 줄을 읽지 못했어요: ${filePath}`);
+    }
+    return { header, entries };
+  }
+
+  async function jsonlFilesIn(dir: string): Promise<string[]> {
+    try {
+      const names = await readdir(dir);
+      return names.filter((name) => name.endsWith(".jsonl")).map((name) => join(dir, name));
+    } catch {
+      return [];
+    }
+  }
+
+  return {
+    create(header) {
+      const filePath = filePathOf(header.sessionId, header.cwd);
+      let queue: Promise<void> = Promise.resolve();
+      let warned = false;
+
+      function enqueue(line: string): void {
+        queue = queue.then(async () => {
+          try {
+            await mkdir(join(sessionsDir, projectKey(header.cwd)), { recursive: true });
+            await appendFile(filePath, `${line}\n`, "utf8");
+          } catch (error) {
+            if (!warned) {
+              warned = true;
+              const reason = error instanceof Error ? error.message : String(error);
+              deps.onWarning(`세션 기록을 쓰지 못했어요: ${reason}`);
+            }
+          }
+        });
+      }
+
+      enqueue(JSON.stringify(header));
+      return {
+        append(entry) {
+          enqueue(JSON.stringify(entry));
+        },
+        flush() {
+          return queue;
+        },
+      };
+    },
+
+    async open(sessionId, cwd) {
+      const parsed = await readParsed(filePathOf(sessionId, cwd));
+      if (parsed === undefined) {
+        return undefined;
+      }
+      const record: SessionRecord = { header: parsed.header, entries: parsed.entries };
+      const state = lastRunnerState(parsed);
+      if (state !== undefined) {
+        record.runnerState = state;
+      }
+      const title = lastTitle(parsed.entries);
+      if (title !== undefined) {
+        record.title = title;
+      }
+      return record;
+    },
+
+    async list(cwd, limit) {
+      const files = await jsonlFilesIn(join(sessionsDir, projectKey(cwd)));
+      const summaries: RecordSummary[] = [];
+      for (const filePath of files) {
+        const parsed = await readParsed(filePath);
+        if (parsed === undefined) {
+          continue;
+        }
+        const { mtimeMs } = await stat(filePath);
+        const summary: RecordSummary = {
+          sessionId: parsed.header.sessionId,
+          title: titleOf(parsed.entries),
+          lastModified: mtimeMs,
+          runnerId: parsed.header.runner.id,
+        };
+        if (parsed.header.persona !== undefined) {
+          summary.persona = parsed.header.persona;
+        }
+        summaries.push(summary);
+      }
+      return summaries.sort((a, b) => b.lastModified - a.lastModified).slice(0, limit);
+    },
+
+    async findBySdkSessionId() {
+      const found = new Set<string>();
+      let projects: string[];
+      try {
+        projects = await readdir(sessionsDir);
+      } catch {
+        return found;
+      }
+      for (const project of projects) {
+        for (const filePath of await jsonlFilesIn(join(sessionsDir, project))) {
+          const parsed = await readParsed(filePath);
+          if (parsed === undefined) {
+            continue;
+          }
+          for (const state of [parsed.header.runner.state, lastRunnerState(parsed)]) {
+            const id = sdkSessionIdOf(state);
+            if (id !== undefined) {
+              found.add(id);
+            }
+          }
+        }
+      }
+      return found;
+    },
+  };
+}

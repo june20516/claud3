@@ -1,5 +1,7 @@
 /** 하네스 이벤트 타입 (spec 4절). SDK 타입을 import하지 않는다. */
 
+import type { RecordEntry } from "./record/types.js";
+
 /** 하네스의 권한 모드. 문구·순환은 `permissionModes.ts`를 따른다. */
 export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto";
 
@@ -29,7 +31,7 @@ export type RunnerEvent =
   /** 실행기 상태(이어가기용)가 바뀌었음을 알린다 */
   | { type: "runner_state" };
 
-/** 화면이 받는 이벤트. `history`는 기록 항목 타입이 생기는 Task 5에서 더한다. */
+/** 화면이 받는 이벤트 */
 export type HarnessEvent =
   | { type: "session_start"; sessionId: string; runner: string; model: string }
   | { type: "input"; entryId: string; text: string; source: "human" | "injected" }
@@ -45,4 +47,5 @@ export type HarnessEvent =
       errorMessage?: string;
     }
   | { type: "permission_mode"; mode: PermissionMode }
+  | { type: "history"; entries: RecordEntry[] }
   | { type: "session_closed"; sessionId: string; totalCostUsd: number };
