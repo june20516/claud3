@@ -72,6 +72,24 @@ describe("변경 함수", () => {
     expect(withDraft(file, { ...draft(), id: "d-2" })).toBe(file);
   });
 
+  it("withDraft: 초안을 넣으면 실패 횟수가 0이 된다", () => {
+    const file = withDraft({ ...emptyGrowthFile(), draftFailures: 2 }, draft());
+    expect(file.draftFailures).toBe(0);
+  });
+
+  it("withDraftFailure: 최대 횟수로 0이 될 때 초안과 이력은 그대로", () => {
+    const base: GrowthFile = {
+      ...emptyGrowthFile(),
+      draftFailures: 2,
+      draft: draft(),
+      history: [{ kind: "nothing", at: "t" }],
+    };
+    const file = withDraftFailure(base, T3);
+    expect(file.draftFailures).toBe(0);
+    expect(file.draft).toEqual(base.draft);
+    expect(file.history).toEqual(base.history);
+  });
+
   it("withApprovedSet: 묶음을 붙이고 초안·시각·이력을 정리한다", () => {
     const base = withDraft(emptyGrowthFile(), draft());
     const file = withApprovedSet(base, changeSet("g-1"), T2);
