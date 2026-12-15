@@ -59,7 +59,7 @@
   - `applyOps(profile: PersonaProfile, ops: readonly ChangeOp[]): PersonaProfile` — 새 객체(입력 불변). `add`는 같은 항목이 있으면, `remove`는 없으면 건너뜀
   - `describeOp(op: ChangeOp): string`, `pathLabel(path: TextPath | ListPath): string`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `pathLabel`: `summary` → `소개`, `directions.calm.normal.tendency` → `평온 성향`, `directions.hot.extreme.tendency` → `뜨거움 극단 성향`(방향 이름은 `DIRECTION_LABELS`, 세기는 `보통`·`극단`), `speechExamples` → `말투 예시`, `catchphrases` → `말버릇`, `avoid` → `피할 표현`, `reactions` → `반응`, `directions.sunken.normal.examples` → `가라앉음 보통 예시`.
   - `describeOp`: `set summary A→B` → `소개: "A" → "B"`. `add catchphrases "…그러니까요."` → `말버릇 추가: "…그러니까요."`. `remove avoid "욕설"` → `피할 표현 삭제: "욕설"`. 예시 항목 `{ line: "네.", action: "(끄덕)" }` → `… 추가: "(끄덕) 네."`. 반응 항목 → `반응 추가: [츄르, 간식] stress −20, dopamine +25 — 말은 안 해도 좋아함`(`signed` 사용).
   - `validateProposedOps` 거부(Review Focus 2) — 각각 오류 문구 하나, 그 연산은 `ops`에 없음: `path: "name"` → `ops[0].path: 바꿀 수 없는 경로입니다`; `"directions.calm.extreme.tendency"`·`"__proto__"`도 같은 문구; `op: "move"` → `ops[0].op: set·add·remove 중 하나여야 합니다`; `set`의 `after`가 문자열 아님·빈 문자열(공백만 포함) → `ops[0].after: 비어 있지 않은 문자열이어야 합니다`; `summary` 201자 → `ops[0].after: 200자를 넘습니다`; `tendency` 101자 → `100자를 넘습니다`; `catchphrases`에 객체 → `ops[0].item: 문자열이어야 합니다`; 예시에 `line` 없음 → `ops[0].item: { line, action } 형식이어야 합니다`; 반응 `stress: 999` → `ops[0].item: 반응 형식이 맞지 않습니다`; `add` 항목이 이미 있음 → `ops[0].item: 이미 있는 항목입니다`; `remove` 항목이 없음 → `ops[0].item: 없는 항목입니다`; `set`의 `after`가 지금 값과 같음 → `ops[0].after: 지금 값과 같습니다`; 연산이 객체가 아님 → `ops[0]: 객체여야 합니다`; 같은 경로의 `set` 두 개 → 두 번째가 `ops[1].path: 같은 경로를 두 번 바꿀 수 없습니다`.
@@ -68,13 +68,13 @@
   - 항목 같음: `{ action: "x", line: "y" }`와 `{ line: "y", action: "x" }`는 같다. `remove`는 키 순서가 다른 항목도 찾는다.
   - `applyOps`: 입력 프로필이 바뀌지 않는다. 결과가 `validateProfile`을 통과한다. `add` 중복·`remove` 없음은 건너뛴다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-changes.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-changes.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 경로는 허용 목록과의 문자열 일치로만 판단하고(`split(".")`로 아무 키나 따라가지 않는다), 읽기·쓰기는 `TextPath`·`ListPath`별 분기로 한다. 반응 항목 검사는 `profile.ts`의 반응 규칙(키워드 비어 있지 않은 문자열 배열, `stress`·`dopamine` `±REACTION_LIMIT` 정수, `note` 문자열)에 글자 수(`GROWTH_ITEM_MAX`)를 더한다.
+- [x] **Step 3: 구현** — 경로는 허용 목록과의 문자열 일치로만 판단하고(`split(".")`로 아무 키나 따라가지 않는다), 읽기·쓰기는 `TextPath`·`ListPath`별 분기로 한다. 반응 항목 검사는 `profile.ts`의 반응 규칙(키워드 비어 있지 않은 문자열 배열, `stress`·`dopamine` `±REACTION_LIMIT` 정수, `note` 문자열)에 글자 수(`GROWTH_ITEM_MAX`)를 더한다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 성장 연산 검증·적용"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 성장 연산 검증·적용"`
 
 ---
 
@@ -98,7 +98,7 @@
   - `projectProfile(original: PersonaProfile, file: GrowthFile): { profile: PersonaProfile; conflicts: Conflict[]; valid: boolean }` — 검증 실패면 `profile`은 원본, `conflicts` 빈 배열, `valid: false`
   - `needsProjectionWrite(original: PersonaProfile, file: GrowthFile): boolean`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `parseGrowthFile`: `emptyGrowthFile()` 왕복. 허용 밖 경로가 든 묶음 → `undefined`. `version` 2 → `undefined`. 모르는 이력 `kind` → `undefined`.
   - 변경 함수 각각 위 계약대로(같은 객체 반환 경우 포함). `withDraftFailure` 세 번 → `draftFailures` 0, `lastCheckedAt` = 셋째 now.
   - `projectProfile`: 묶음 두 개를 승인 순으로 적용. `revertedAt` 있는 묶음 제외. Review Focus 1: 원본에 이미 있는 말버릇 `add` → 한 번만, 원본에 없는 반응 `remove` → 건너뜀, 둘 다 충돌 없음.
@@ -107,13 +107,13 @@
   - `profileFingerprint`: 키 순서만 다른 두 프로필은 같다. 값 하나 다르면 다르다.
   - `needsProjectionWrite`: `projection` null → true. 지문·`revision` 같으면 false. 하나라도 다르면 true.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-ledger.test.ts test/persona-growth-project.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-ledger.test.ts test/persona-growth-project.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — `profileFingerprint`는 `node:crypto`의 `createHash("sha256")`.
+- [x] **Step 3: 구현** — `profileFingerprint`는 `node:crypto`의 `createHash("sha256")`.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — 같은 명령 PASS, `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 성장 파일과 원본 투사"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 성장 파일과 원본 투사"`
 
 ---
 
@@ -135,7 +135,7 @@
   - `writeCurrentProfile(name: string, profile: PersonaProfile, dir?: string): Promise<void>`
   - `loadGrowthRules(name: string, paths: { globalPath: string; dir: string }): Promise<{ rules: GrowthRules; warnings: string[] }>` — 경고 문구: `성장 규칙 파일을 무시해요 (<경로>): <이유>`, `성장 규칙 항목을 무시해요 (<경로>): <항목> — <이유>`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (임시 디렉터리)
+- [x] **Step 1: 실패하는 테스트 작성** (임시 디렉터리)
   - 규칙: 기본값. 전역 `{ "minDays": 3 }` + 인격별 `{ "maxOps": 2, "minWeight": 0 }` → `{ 12, 3, 2 }`, 경고 하나(`minWeight — 1~200 정수여야 합니다`). 전역이 JSON 아님 → 경고 하나, 인격별은 적용.
   - `loadGrowth`: 없음 → `missing`. 깨진 JSON → `broken`이고 파일이 그 자리에 그대로(`.broken` 없음).
   - `updateGrowth`: 없는 파일에 `withNothing` → 파일 생성. 변경 함수가 같은 객체 → 파일을 만들지 않는다. 깨진 파일 → 던지고 파일 내용 그대로. 두 번의 `updateGrowth`를 동시에 → 둘 다 반영(잠금).
@@ -143,13 +143,13 @@
   - `listPersonas`: `yuri.json`, `yuri.growth.json`, `yuri.current.json`, `yuri.growth-rules.json` → `["yuri"]`.
   - `--validate-persona`: `yuri.current.json`(name `yuri`) → 종료 코드 0. `yuri.current.json`(name `rapi`) → 1, 이름 불일치 줄.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-store.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-store.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 파일 읽기 구조는 `relationship/store.ts`를 따르되 깨진 파일은 옮기지 않는다.
+- [x] **Step 3: 구현** — 파일 읽기 구조는 `relationship/store.ts`를 따르되 깨진 파일은 옮기지 않는다.
 
-- [ ] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 성장 규칙·파일 읽기와 쓰기"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 성장 규칙·파일 읽기와 쓰기"`
 
 ---
 
@@ -173,20 +173,20 @@
   - `type GrowthDraftModel = (input: GrowthDraftInput, signal?: AbortSignal) => Promise<GrowthDraftOutput>` — 실패하면 던진다
   - `createGrowthDraftModel(queryFn: OneShotQueryFn, env: Record<string, string | undefined>, onCost: (usd: number) => void): GrowthDraftModel`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `shouldDraft`: 중요도 3짜리 넷(12) → true, 셋(9) → false. `lastCheckedAt` 이전 기억은 세지 않는다. `lastDecisionAt`이 6일 23시간 전 → false, 7일 전 → true. 초안이 있으면 false.
   - `selectDraftMemories`: `since` 이후만, 정렬, 20개 제한.
   - 프롬프트에 들어가는 것: `displayName`, 바꿀 수 있는 필드 전부(소개, 각 성향, 말투 예시, 말버릇, 피할 표현, 반응, 예시 — `pathLabel`과 경로 이름을 함께), 기억 줄 `- [<id>] 12/18 요약 (소감)`, `stageText`가 있을 때만 `지금의 관계: …`, `최근 이력` 줄, 지침(`바꿀 것이 없으면 change를 false로`, `기억이 분명히 보여 주는 변화만`, `최근에 거절·철회된 방향은 다시 내지 않는다`, `연산은 최대 <maxOps>개`, `note는 <displayName>의 시점에서 200자 이내`, `evidence에는 위 기억의 id만`, 허용 경로 목록, `set`은 `after`만·`add`/`remove`는 `item`).
   - `parseGrowthDraft`: `note` 앞뒤 공백 제거·200자 자르기, `ops`가 배열이 아니면 `[]`, `evidence`는 문자열만 앞 3개, `change`가 불리언이 아니면 `undefined`.
   - 모델: 옵션이 Global Constraints와 같다. 성공·`OneShotQueryError` 비용 모두 `onCost`. 해석 실패 → `"성장 초안 형식이 맞지 않습니다"`로 던진다. 시간 제한으로 abort.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-draft.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-draft.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 모델 생성 구조는 `createStageProposalModel`(`relationship/proposal.ts`)을 따른다.
+- [x] **Step 3: 구현** — 모델 생성 구조는 `createStageProposalModel`(`relationship/proposal.ts`)을 따른다.
 
-- [ ] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 성장 초안 조건과 Haiku 초안"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 성장 초안 조건과 Haiku 초안"`
 
 ---
 
@@ -216,7 +216,7 @@
     - `decline(detail: string): Promise<CommitResult>`, `withdraw(reason: string): Promise<CommitResult>`
     - `undo(changeId: string): Promise<UndoResult>`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (가짜 디스크 `let disk; update = async (m) => (disk = m(disk))`, 실패 모드 전환, 가짜 모델·시계·id)
+- [x] **Step 1: 실패하는 테스트 작성** (가짜 디스크 `let disk; update = async (m) => (disk = m(disk))`, 실패 모드 전환, 가짜 모델·시계·id)
   - 시작: growth 파일이 없음(`initialFile`이 `emptyGrowthFile()`) → `sessionProfile()`은 원본, `start()` 뒤 `writeCurrent` 한 번, `update`는 부르지 않는다(growth 파일을 만들지 않음, spec 5절). 묶음이 하나 있는 파일에서 `start()` → `writeCurrent` 한 번, 디스크 `projection`이 원본 지문·`revision 1`. 그 디스크로 다시 만든 추적기의 `start()`는 `writeCurrent`를 부르지 않는다.
   - Review Focus 4: 대기 초안 `set summary`의 `before`가 지금 값과 다르고 다른 연산 하나는 유효 → `start()` 뒤 디스크 초안 연산 하나. 둘 다 무효 → 초안 null. 이미 승인된 `set`의 `base`가 원본과 다르면 `sessionConflicts()`에 그 경로.
   - 초안: 가중치 12를 채운 `experiences`에서 `addExperiences` → 모델 한 번(입력 `profile`은 `latestProfile`, `stageText`는 주입값, `maxOps`는 규칙), 출력 연산을 `validateProposedOps`로 거른 초안이 디스크에(`id = newId()`, `createdAt`, `note`, 입력에 없던 기억 id는 `evidence`에서 빠짐). 출력 `change: false` 또는 남은 연산 없음 → `withNothing`. 모델 실패 → `draftFailures` 1, 세 번째 실패 뒤 `lastCheckedAt` = now라 같은 기억으로는 더 부르지 않는다. 동시 `ensureDraft` 두 번 → 모델 한 번. 생성 중 다른 창이 초안을 넣으면 디스크 초안이 남는다.
@@ -225,13 +225,13 @@
   - `undo`: 있는 id → `revertedAt`, `latestProfile()`에서 빠짐, `writeCurrent` 호출. 없는 id·이미 되돌린 id → `{ ok: false, kind: "missing" }`. 저장 실패 → `failed`. `lastDecisionAt`은 그대로.
   - Review Focus 5: 디스크에 다른 창이 넣은 묶음 `g-other`가 있는 채로 `approve` → 디스크에 둘 다, 순서는 `g-other` 다음.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-tracker.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-tracker.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 모든 저장은 내부 `serialize` 큐 하나. 저장 성공 결과를 메모리 상태로 삼고, `revision`이 바뀌면 `latestProfile`을 다시 투사해 `writeCurrent`(실패는 경고만, 결과는 `{ ok: true }` 그대로)와 `withProjection`을 한다. 저장 실패는 메모리 상태를 바꾸지 않는다(관계 추적기의 "메모리에 적용 후 재시도"와 다르다: 승인·결정은 사용자에게 실패를 알리고 다시 시도하게 한다). 초안 결과 저장 실패는 경고 `인격 성장 초안을 저장하지 못했습니다: <이유>`.
+- [x] **Step 3: 구현** — 모든 저장은 내부 `serialize` 큐 하나. 저장 성공 결과를 메모리 상태로 삼고, `revision`이 바뀌면 `latestProfile`을 다시 투사해 `writeCurrent`(실패는 경고만, 결과는 `{ ok: true }` 그대로)와 `withProjection`을 한다. 저장 실패는 메모리 상태를 바꾸지 않는다(관계 추적기의 "메모리에 적용 후 재시도"와 다르다: 승인·결정은 사용자에게 실패를 알리고 다시 시도하게 한다). 초안 결과 저장 실패는 경고 `인격 성장 초안을 저장하지 못했습니다: <이유>`.
 
-- [ ] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 성장 추적기(초안·승인·결정)"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 성장 추적기(초안·승인·결정)"`
 
 ---
 
@@ -249,7 +249,7 @@
   - `buildGrowthPromptContext(file: GrowthFile, conflicts: readonly Conflict[], experiences: readonly Experience[]): GrowthPromptContext | null` — 초안도 충돌도 없으면 null. `changes`는 `describeOp`, `evidence`는 초안 `evidence` id로 찾은 기억 `<M/D> 요약 (소감)`(못 찾은 id는 뺌), `conflicts`는 `<라벨>: 원본은 "<original>", 지금은 "<grown>"`
   - `buildSystemAppend(profile, startup?, relationshipText?, growth?: GrowthPromptContext | null): string`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `buildGrowthPromptContext`: 초안·충돌 없음 → null. 충돌만 → `note` null, `changes` 빈 배열.
   - `buildSystemAppend`: `growth` 없음·null → 지금과 같은 문자열(기존 스냅샷 단언 그대로 통과). 있으면 `## 지금의 관계` 단락 뒤(없으면 인격 소개 단락 뒤), `## 말투 예시` 앞에 아래 단락이 그대로:
     ```
@@ -266,13 +266,13 @@
   - 단락에 `undo`·`되돌` 글자가 없다.
   - 런타임: `growth` deps를 넘기면 `runtime.systemAppend`에 단락이 있다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-context.test.ts test/persona-prompt.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-context.test.ts test/persona-prompt.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
 
-- [ ] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 성장 초안·충돌을 시스템 append에"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 성장 초안·충돌을 시스템 append에"`
 
 ---
 
@@ -293,7 +293,7 @@
   - `createGrowthMcpServer(deps: GrowthToolsDeps): McpSdkServerConfigWithInstance` — `tool()` 두 개, 결과는 `{ content: [{ type: "text", text }] }`
   - `interface GrowthTools { server: McpSdkServerConfigWithInstance; allowedTools: readonly string[]; bindAsker(ask: UserQuestionPrompter | undefined): void }`, `createGrowthTools(deps: Omit<GrowthToolsDeps, "ask">): GrowthTools`
 
-- [ ] **Step 1: 실패하는 테스트 작성** (가짜 추적기는 실제 `createGrowthTracker` + 가짜 디스크로, 가짜 질문 창은 받은 요청을 기록하고 정해 둔 답을 돌려준다)
+- [x] **Step 1: 실패하는 테스트 작성** (가짜 추적기는 실제 `createGrowthTracker` + 가짜 디스크로, 가짜 질문 창은 받은 요청을 기록하고 정해 둔 답을 돌려준다)
   - 검증 실패: 무효 연산 하나라도 → 질문 창을 띄우지 않고 결과 `변경을 확인하지 못했어요:\n- ops[0].path: 바꿀 수 없는 경로입니다`. 연산이 비어 있음 → `변경을 확인하지 못했어요:\n- ops: 바꿀 것이 없습니다`. `message`가 비었거나 400자 초과 → `- message: 1~400자여야 합니다`.
   - 질문 창 내용: header `성장`, 선택지 label `승인`(description `다음 세션부터 반영돼요`)·`거절`(description `이번 제안을 받지 않아요`), `multiSelect: false`, question은
     ```
@@ -314,16 +314,16 @@
   - 철회 → `접어 두었어요.`, 이력 `withdrawn`·`detail` 이유. 저장 실패 → `저장하지 못했어요: <이유>`.
   - `createGrowthMcpServer`: 도구 이름 두 개, 각 설명에 `undo`·`되돌` 글자가 없다. `bindAsker` 전에는 `지금은 승인을 받을 수 없어요.`, 묶은 뒤에는 질문 창이 뜬다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-tools.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-tools.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
   - 도구 입력 schema(zod): `message: z.string()`, `ops: z.array(z.object({ op: z.string(), path: z.string(), after: z.string().optional(), item: z.unknown().optional() }))`, `evidence: z.array(z.string())`, `reason: z.string()`. 형식 검사는 처리기의 `validateProposedOps`가 맡는다.
   - 도구 설명(모델이 읽는 글, 그대로): propose — `네 성격 서술을 바꾸자고 사용자에게 승인을 묻는다. message는 네 말투로 왜 달라졌는지 말하는 글이다. ops는 set(path, after) 또는 add/remove(path, item). 사용자가 승인해야만 반영되며 다음 세션부터 적용된다. 사용자가 직접 쓴 답은 그대로 돌려주니, 그 말에 맞게 다시 제안하거나 접으면 된다.` 뒤에 허용 경로 목록. withdraw — `마음에 담아 둔 변화를 이번에는 접는다. reason에 이유를 적는다.`
   - 직접 쓴 글은 처리기 클로저의 `pendingReply`에 두고 다음 `approve`의 `userReply`로 넘긴 뒤 비운다.
 
-- [ ] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 성장 제안 도구와 승인 창"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 성장 제안 도구와 승인 창"`
 
 ---
 
@@ -342,19 +342,19 @@
   - `interface PersonaGrowth { report(): string; undo(changeId: string, io: PersonaCreateIo): Promise<void> }`
   - `createGrowthCommands(deps: { tracker: GrowthTracker; displayName: string }): PersonaGrowth`, `disabledGrowthCommands(reason: string): PersonaGrowth`
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
   - `formatGrowthReport`: 첫 줄 `성장`. 되돌리지 않은 묶음마다 `  <MM-DD> "<message 앞 20자, 넘으면 …>" — <요약>`. 요약은 연산을 경로 라벨별로 묶어 `set` → `<라벨> 바뀜`, `add` n개 → `<라벨> n개 추가`, `remove` n개 → `<라벨> n개 삭제`, `, `로 잇는다(처음 나온 순서). 묶음이 없으면 `  아직 달라진 곳이 없어요.`. 충돌이 있으면 마지막 줄 `  원본과 다른 곳: <라벨들 ", "> — <displayName>에게 전해 두었어요`. 대기 초안 내용(note·연산)은 나오지 않는다. 출력에 묶음 id·`undo`·`되돌`이 없다.
   - `/growth` → `report()` 출력. 인격 없음 → `NO_PERSONA_MESSAGE`. 꺼짐 → `성장 기능이 꺼져 있어요: <이유>`. `/growth 아무거나` → `사용법: /growth`.
   - 숨은 `/growth undo g-1`: 질문 창 header `성장`, question `이 변경을 되돌릴까요? <날짜> "<message 앞 20자>"`, 선택지 `되돌리기`/`취소`. `되돌리기` → `되돌렸어요. 다음 세션부터 반영돼요.`, 없는 id → 질문 없이 `그런 변경이 없어요.`, 저장 실패 → `되돌리지 못했어요: <이유>`, `취소`·답 없음 → `취소했어요.`. 턴 중이면 `턴이 끝난 뒤 다시 입력해 주세요`.
   - `HELP_TEXT`에 `/growth` 줄(`  /growth         인격이 자라 온 기록 (인격을 켰을 때)`)이 있고 `undo`가 없다.
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-report.test.ts test/commands.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-growth-report.test.ts test/commands.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현** — 날짜는 로컬 `MM-DD`. `undo` 분기에는 "숨은 비상구(spec 4.6), 도움말·사용법에 내지 않는다" 주석을 단다.
+- [x] **Step 3: 구현** — 날짜는 로컬 `MM-DD`. `undo` 분기에는 "숨은 비상구(spec 4.6), 도움말·사용법에 내지 않는다" 주석을 단다.
 
-- [ ] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
+- [x] **Step 4: 통과 확인** — `npm test`·`npm run typecheck` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): /growth 기록 보기"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): /growth 기록 보기"`
 
 ---
 
@@ -371,7 +371,7 @@
   - `OpenPersonaResult`의 성공 쪽에 `growth: PersonaGrowth`, `growthTools?: GrowthTools`
   - `BaseOptionsParams.persona`에 `mcpServers?: Options["mcpServers"]`, `allowedTools?: string[]` → 옵션에 그대로(없으면 키 없음)
 
-- [ ] **Step 1: 실패하는 테스트 작성** (임시 디렉터리, 가짜 `queryFn`)
+- [x] **Step 1: 실패하는 테스트 작성** (임시 디렉터리, 가짜 `queryFn`)
   - growth 파일 없음 → 런타임 프로필은 원본, `systemAppend`가 성장 전과 같고, `<이름>.current.json`이 생기며 growth 파일은 생기지 않는다.
   - 승인된 `summary` 변경이 든 growth 파일 → 런타임 `snapshot().profile.summary`가 성장 값, `systemAppend`에 성장 값, 기억 기록기·관계 추적기가 받는 프로필도 성장 값.
   - 대기 초안이 있으면 `systemAppend`에 `## 마음에 담아 둔 변화`.
@@ -380,16 +380,16 @@
   - `buildBaseOptions`: `persona.mcpServers`·`allowedTools`가 있으면 옵션에 들어가고, `persona`가 없으면 두 키가 없다.
   - main: `growthTools.bindAsker`가 stdin이 TTY일 때 `ui.asker`로, 아니면 `undefined`로 불린다(main의 조립 함수를 테스트할 수 있는 형태가 이미 있으면 거기에, 없으면 `chooseStartupCommand`처럼 작은 순수 함수 `growthAskerFor(interactive: boolean, asker: UserQuestionPrompter): UserQuestionPrompter | undefined`로 떼어 테스트).
 
-- [ ] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-bootstrap.test.ts test/config.test.ts` / Expected: FAIL
+- [x] **Step 2: 실패 확인** — Run: `npx vitest run test/persona-bootstrap.test.ts test/config.test.ts` / Expected: FAIL
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
   - `openGrowth`를 `openRelationship`처럼 둔다: 규칙 → `loadGrowth` → `broken`이거나 읽기 오류면 경고 후 원본 프로필 + `disabledGrowthCommands`. 아니면 추적기 생성(`stageText`는 관계가 열린 뒤 읽도록 지연 함수), `await tracker.start()`.
   - 순서: 원본 읽기 → 기분 → 기억 → 성장(프로필 확정) → 관계(성장 프로필로) → 기록기·런타임(성장 프로필, `growth` 맥락은 `start()` 뒤의 `current()`로 만든다).
   - main: `buildBaseOptions`의 `persona`에 `mcpServers: { [GROWTH_SERVER_NAME]: growthTools.server }`, `allowedTools: [...growthTools.allowedTools]`. UI를 만든 뒤 `bindAsker`. `commandContext`에 `growth`.
 
-- [ ] **Step 4: 통과 확인** — `npm test`·`npm run typecheck`·`npm run build` 통과
+- [x] **Step 4: 통과 확인** — `npm test`·`npm run typecheck`·`npm run build` 통과
 
-- [ ] **Step 5: Commit** — `git commit -m "feat(persona): 성장을 인격 시작에 연결"`
+- [x] **Step 5: Commit** — `git commit -m "feat(persona): 성장을 인격 시작에 연결"`
 
 ---
 
@@ -398,7 +398,7 @@
 **Files:**
 - Modify: `CLAUDE.md`(구조 표에 `src/persona/growth/*` 행, `prompt.ts`·`runtime.ts`·`bootstrap.ts`·`store.ts`·`validateFile.ts`·`commands.ts`·`config.ts`·`main.ts` 설명), `README.md`(명령·설정 절이 있으면 `/growth`와 `growth-rules.json` 위치. `undo`는 쓰지 않는다), spec(구현 중 바뀐 점), `docs/roadmap.md`(0단계 3 완료 표시), 이 plan 체크박스, 홈 메모리 `claud3-persona-growth.md`
 
-- [ ] **Step 1: 문서 갱신**
+- [x] **Step 1: 문서 갱신**
 - [ ] **Step 2: 실제 확인 (사용자/controller 몫)** — `npm run dev -- --persona yuri`에서 `/growth`(`아직 달라진 곳이 없어요.`) → `yuri.current.json` 생성 확인 → 인격별 규칙 `{"minWeight": 1, "minDays": 0}`을 넣고 몇 턴 대화해 기억이 기록되면 초안이 생기는지(`yuri.growth.json`의 `draft`, 실제 Haiku 한 번) → 다시 시작해 유리가 꺼내는지, 직접 쓴 답에 반응하는지, 도구 승인 창에서 `승인` 뒤 다음 세션에 반영되는지 확인한다. 확인 뒤 테스트용 규칙 파일은 지운다. 결과를 사용자에게 보고한다.
-- [ ] **Step 3: 최종 확인** — `npm test`, `npm run typecheck`, `npm run build` 모두 통과
-- [ ] **Step 4: Commit** — `git commit -m "docs(persona): 성장 구현 반영"`
+- [x] **Step 3: 최종 확인** — `npm test`, `npm run typecheck`, `npm run build` 모두 통과
+- [x] **Step 4: Commit** — `git commit -m "docs(persona): 성장 구현 반영"`

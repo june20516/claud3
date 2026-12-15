@@ -53,6 +53,7 @@ Max 요금제로 받은 프로모션 API 크레딧을 쓰기 위한 개인용 �
 | `/relationship` | 인격과의 관계 수치(친밀도·신뢰·단계)와 최근 관계를 움직인 기억 (인격을 켰을 때) |
 | `/relationship review` | 단계가 오른 뒤 대기 중인 태도 서술을 승인 / 다시 쓰기 / 나중에 중에서 고름 |
 | `/relationship recompute` | 지금 규칙으로 관계를 처음부터 다시 계산 (미리보기를 보고 확인) |
+| `/growth` | 인격이 승인을 거쳐 달라져 온 기록 (인격을 켰을 때) |
 | `/help` | 도움말 |
 | `/mode` | 현재 권한 모드와 선택지 |
 | `/mode <이름>` | 권한 모드 바꾸기 (default, acceptEdits, plan, auto) |
@@ -170,6 +171,16 @@ Claude가 선택지를 주고 물으면 질문 창이 뜹니다. 질문이 여�
 3. `~/.config/claud3/personas/<이름>.relationship-rules.json` (인격별)
 
 예: `{"dailyTogether": {"intimacy": 2}, "stages": [12, 45, 75]}`. 규칙을 바꿔도 지나간 관계는 다시 쓰지 않고 그때부터만 새 규칙으로 쌓이며, 처음부터 다시 계산하고 싶을 때만 `/relationship recompute`를 씁니다. 관계는 `~/.config/claud3/personas/<이름>.relationship.json`(`CLAUD3_CONFIG_DIR`로 위치 변경)에 저장됩니다. 설계는 `docs/suberpowers/specs/2026-12-14-persona-relationship-design.md`에 있습니다.
+
+기억이 쌓이면 Haiku가 "이렇게 달라진 것 같다"는 변경 초안을 백그라운드로 만들어 두고, 다음 세션에서 인격이 적당한 때 직접 꺼냅니다. 인격이 도구로 확정을 요청하면 승인 창이 뜨고, `승인`한 변경만 반영됩니다(권한 모드와 무관). 원본 인격 파일(`<이름>.json`)은 건드리지 않습니다. 승인된 변경은 `<이름>.growth.json`에 쌓이고, 원본에 그 변경을 얹은 결과가 `<이름>.current.json`으로 만들어져 다음 세션부터 이 인격으로 열립니다(원본이 바뀌어 지금과 달라진 곳은 인격이 사용자와 이야기해 정합니다). `/growth`로 지금까지 달라진 곳을 봅니다. 대기 중인 초안은 인격이 꺼낼 몫이라 보이지 않습니다.
+
+성장 규칙(`minWeight`: 초안을 만들 기억 중요도 합, `minDays`: 결정 뒤 다시 확인하기까지 일수, `maxOps`: 초안 하나의 변경 수)은 코드의 기본값(12·7·3) 위에 아래 파일을 순서대로 덮어씁니다. 적은 항목만 바뀌고 범위 밖 값은 그 항목만 경고하고 무시합니다. 실행할 때 한 번 읽습니다.
+
+1. 기본값 (코드)
+2. `~/.config/claud3/growth-rules.json` (전역, `CLAUD3_CONFIG_DIR`로 위치 변경)
+3. `~/.config/claud3/personas/<이름>.growth-rules.json` (인격별)
+
+예: `{"minWeight": 6, "minDays": 3}`. 설계는 `docs/suberpowers/specs/2026-12-15-persona-growth-design.md`에 있습니다.
 
 ## 모델
 
