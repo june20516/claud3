@@ -49,7 +49,7 @@ describe("createAnthropicModelClient", () => {
       max_tokens: 500,
       system: "시스템",
       messages: [{ role: "user", content: "질문" }],
-      output_config: { format: { type: "json_schema", schema } },
+      output_config: { format: { type: "json_schema", schema: { ...schema, additionalProperties: false } } },
     });
   });
 
@@ -138,7 +138,7 @@ describe("stripUnsupportedSchemaKeywords", () => {
     });
     expect(stripped).toEqual({
       type: "array",
-      items: { type: "object", properties: { n: { type: "integer" }, s: { type: "string" } } },
+      items: { type: "object", additionalProperties: false, properties: { n: { type: "integer" }, s: { type: "string" } } },
     });
   });
 
@@ -149,6 +149,44 @@ describe("stripUnsupportedSchemaKeywords", () => {
 
   it("속성 이름이 키워드와 같아도 지우지 않는다", () => {
     const schema = { type: "object", properties: { maximum: { type: "integer", maximum: 3 } } };
-    expect(stripUnsupportedSchemaKeywords(schema)).toEqual({ type: "object", properties: { maximum: { type: "integer" } } });
+    expect(stripUnsupportedSchemaKeywords(schema)).toEqual({
+      type: "object",
+      additionalProperties: false,
+      properties: { maximum: { type: "integer" } },
+    });
+  });
+
+  it("object에 additionalProperties가 없으면 false로 채우고 기존 값은 그대로 둔다", () => {
+    const original = {
+      type: "object",
+      properties: {
+        list: { type: "array", items: { type: "object", properties: { a: { type: "string" } } } },
+        open: { type: "object", additionalProperties: true },
+        inferred: { properties: { b: { type: "string" } } },
+      },
+    };
+    const snapshot = structuredClone(original);
+    expect(stripUnsupportedSchemaKeywords(original)).toEqual({
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        list: {
+          type: "array",
+          items: { type: "object", additionalProperties: false, properties: { a: { type: "string" } } },
+        },
+        open: { type: "object", additionalProperties: true },
+        inferred: { additionalProperties: false, properties: { b: { type: "string" } } },
+      },
+    });
+    expect(original).toEqual(snapshot);
+  });
+
+  it("속성 이름이 properties여도 object로 보지 않는다", () => {
+    const schema = { type: "object", properties: { properties: { type: "string" } } };
+    expect(stripUnsupportedSchemaKeywords(schema)).toEqual({
+      type: "object",
+      additionalProperties: false,
+      properties: { properties: { type: "string" } },
+    });
   });
 });

@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import type { TokenUsage } from "../events.js";
+import { isRecord } from "../guards.js";
 import { estimateCostUsd } from "../pricing.js";
 import { ModelCallError, type ModelClient, type StructuredRequest, type StructuredResult } from "./client.js";
 
@@ -15,6 +16,7 @@ export type MessagesCreate = (
  * (https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
  * — 숫자 제약(`minimum`·`maximum`·`multipleOf`), 문자열 제약(`minLength`·`maxLength`),
  * "minItems 0·1을 넘는 배열 제약". `maxItems`는 probe에서 400으로 확인했다.
+ * 같은 문서에 따라 object에 `additionalProperties`가 없으면 false로 채운다(이미 있는 값은 그대로).
  * 문서에 이름이 없는 `exclusiveMinimum`·`exclusiveMaximum`은 숫자 제약의 같은 갈래라 함께 뺀다.
  */
 const UNSUPPORTED_KEYWORDS = new Set([
@@ -28,12 +30,11 @@ const UNSUPPORTED_KEYWORDS = new Set([
   "maxItems",
 ]);
 
+/** 값이 schema가 아니라 데이터라서 손대지 않는 키워드 */
+const DATA_KEYWORDS = new Set(["enum", "const", "default", "examples"]);
+
 /** 값이 schema 하나가 아니라 "이름 → schema" 표인 키워드 */
 const SCHEMA_MAP_KEYWORDS = new Set(["properties", "patternProperties", "$defs", "definitions"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function stripNode(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(stripNode);
@@ -42,8 +43,12 @@ function stripNode(node: unknown): unknown {
   for (const [key, value] of Object.entries(node)) {
     if (UNSUPPORTED_KEYWORDS.has(key)) continue;
     if (key === "minItems" && typeof value === "number" && value > 1) continue;
-    result[key] = SCHEMA_MAP_KEYWORDS.has(key) && isRecord(value) ? stripSchemaMap(value) : stripNode(value);
+    if (DATA_KEYWORDS.has(key)) result[key] = value;
+    else result[key] = SCHEMA_MAP_KEYWORDS.has(key) && isRecord(value) ? stripSchemaMap(value) : stripNode(value);
   }
+  // 문서: object는 additionalProperties가 false여야 한다(SDK 헬퍼는 채워 주지만 raw create는 아님)
+  const isObjectSchema = node.type === "object" || "properties" in node;
+  if (isObjectSchema && !("additionalProperties" in result)) result.additionalProperties = false;
   return result;
 }
 
