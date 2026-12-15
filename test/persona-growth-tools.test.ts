@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { describeOp } from "../src/persona/growth/changes.js";
 import { emptyGrowthFile } from "../src/persona/growth/ledger.js";
 import type { GrowthFile } from "../src/persona/growth/ledger.js";
 import { DEFAULT_GROWTH_RULES } from "../src/persona/growth/rules.js";
@@ -12,7 +13,6 @@ import {
   createWithdrawHandler,
 } from "../src/persona/growth/tools.js";
 import type { GrowthTools, GrowthToolsDeps } from "../src/persona/growth/tools.js";
-import { isRecord } from "../src/persona/guards.js";
 import type { Experience } from "../src/persona/memory/experience.js";
 import { formatMemoryDate } from "../src/persona/prompt.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
@@ -125,8 +125,19 @@ describe("propose 질문 창", () => {
       { label: "승인", description: "다음 세션부터 반영돼요" },
       { label: "거절", description: "이번 제안을 받지 않아요" },
     ]);
-    expect(question?.question.startsWith("요즘 좀 달라졌어요\n\n바뀌는 것\n- ")).toBe(true);
-    expect(question?.question.endsWith(`\n근거\n- ${formatMemoryDate(MEMORY.at)} 함께 버그를 잡았다 (뿌듯했다)`)).toBe(true);
+    const summaryOp = { op: "set", path: "summary", before: PROFILE.summary, after: "새 소개", base: PROFILE.summary } as const;
+    const phraseOp = { op: "add", path: "catchphrases", item: "새 말버릇" } as const;
+    expect(question?.question).toBe(
+      [
+        "요즘 좀 달라졌어요",
+        "",
+        "바뀌는 것",
+        `- ${describeOp(summaryOp)}`,
+        `- ${describeOp(phraseOp)}`,
+        "근거",
+        `- ${formatMemoryDate(MEMORY.at)} 함께 버그를 잡았다 (뿌듯했다)`,
+      ].join("\n"),
+    );
     expect(question?.question).not.toContain("없는-id");
   });
 
@@ -174,8 +185,9 @@ describe("propose 응답", () => {
     expect(disk().changes).toEqual([]);
     const entry = disk().history.at(-1);
     expect(entry?.kind).toBe("declined");
-    expect(entry?.detail.startsWith(`${"가".repeat(100)} · `)).toBe(true);
-    expect(entry?.detail).toContain(" / ");
+    const summaryOp = { op: "set", path: "summary", before: PROFILE.summary, after: "새 소개", base: PROFILE.summary } as const;
+    const phraseOp = { op: "add", path: "catchphrases", item: "새 말버릇" } as const;
+    expect(entry?.detail).toBe(`${"가".repeat(100)} · ${describeOp(summaryOp)} / ${describeOp(phraseOp)}`);
   });
 
   it("직접 쓴 글은 반영하지 않고 돌려주며, 다음 승인에 한 번만 붙는다", async () => {
@@ -233,6 +245,16 @@ describe("propose 응답", () => {
     const { deps, disk } = setup(ask);
     expect(await createProposeHandler(deps)(base, controller.signal)).toBe("사용자가 답하지 않았어요.");
     expect(disk().changes).toEqual([]);
+  });
+
+  it("질문 창이 예외를 던지면 답하지 않았다고 알린다", async () => {
+    const ask: UserQuestionPrompter = async () => {
+      throw new Error("화면 오류");
+    };
+    const { deps, disk } = setup(ask);
+    expect(await createProposeHandler(deps)(base)).toBe("사용자가 답하지 않았어요.");
+    expect(disk().changes).toEqual([]);
+    expect(disk().history).toEqual([]);
   });
 
   it("질문 창이 없으면 승인을 받을 수 없다고 알린다", async () => {
@@ -305,14 +327,12 @@ describe("도구 묶음", () => {
   });
 });
 
-/** 등록된 도구를 서버 인스턴스에서 찾아 처리기를 부른다(SDK 내부 구조 `_registeredTools`에 기댄다). */
+/** 묶음이 내놓은 정의의 처리기를 부른다(bindAsker 상태를 서버와 공유한다). */
 async function callTool(tools: GrowthTools, name: string, args: Record<string, unknown>): Promise<string> {
-  const registered: unknown = Reflect.get(tools.server.instance, "_registeredTools");
-  const entry = isRecord(registered) ? registered[name] : undefined;
-  const handler = isRecord(entry) ? entry.handler : undefined;
-  if (typeof handler !== "function") throw new Error(`도구를 찾지 못했어요: ${name}`);
-  const result: unknown = await handler(args, {});
-  const content = isRecord(result) && Array.isArray(result.content) ? result.content[0] : undefined;
-  if (!isRecord(content) || typeof content.text !== "string") throw new Error("결과 형식이 달라요");
+  const definition = tools.definitions.find((item) => item.name === name);
+  if (definition === undefined) throw new Error(`도구를 찾지 못했어요: ${name}`);
+  const result = await definition.handler(args as never, {});
+  const content = result.content[0];
+  if (content?.type !== "text") throw new Error("결과 형식이 달라요");
   return content.text;
 }

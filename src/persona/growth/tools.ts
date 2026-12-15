@@ -1,7 +1,7 @@
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
-import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
+import type { McpSdkServerConfigWithInstance, SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import type { UserQuestion, UserQuestionPrompter } from "../../types.js";
+import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../../types.js";
 import { isRecord } from "../guards.js";
 import type { Experience } from "../memory/experience.js";
 import type { PersonaProfile } from "../profile.js";
@@ -24,6 +24,24 @@ const APPROVE = "승인";
 const DECLINE = "거절";
 const NO_ANSWER = "사용자가 답하지 않았어요.";
 const DECLINE_DETAIL_MESSAGE_CHARS = 100;
+
+const PROPOSE_SHAPE = {
+  message: z.string(),
+  ops: z.array(
+    z.object({
+      op: z.string(),
+      path: z.string(),
+      after: z.string().optional(),
+      item: z.unknown().optional(),
+    }),
+  ),
+  evidence: z.array(z.string()),
+};
+const WITHDRAW_SHAPE = { reason: z.string() };
+
+export type GrowthToolDefinition =
+  | SdkMcpToolDefinition<typeof PROPOSE_SHAPE>
+  | SdkMcpToolDefinition<typeof WITHDRAW_SHAPE>;
 
 export interface GrowthToolsDeps {
   tracker: GrowthTracker;
@@ -102,7 +120,13 @@ export function createProposeHandler(
     const evidence = evidenceLines(args.evidence, deps.experiences());
     const question = buildQuestion(args.message, checked.ops, evidence.lines);
     if (isAborted(signal)) return NO_ANSWER;
-    const answers = await ask({ questions: [question], signal });
+    let answers: UserQuestionAnswers | undefined;
+    try {
+      answers = await ask({ questions: [question], signal });
+    } catch {
+      // 화면 쪽 예외가 인격의 턴을 깨지 않게 답 없음으로 본다.
+      return NO_ANSWER;
+    }
     const answer = answers?.[question.question];
     if (answer === undefined || answer === "" || isAborted(signal)) return NO_ANSWER;
 
@@ -152,8 +176,8 @@ const PROPOSE_DESCRIPTION =
 
 const WITHDRAW_DESCRIPTION = "마음에 담아 둔 변화를 이번에는 접는다. reason에 이유를 적는다.";
 
-/** 도구 정의(테스트에서 이름·설명을 확인하려고 따로 둔다). */
-export function createGrowthToolDefinitions(deps: GrowthToolsDeps) {
+/** 서버에 등록할 도구 정의. 서버 조립(`createGrowthTools`)과 테스트(이름·설명·처리기 직접 호출)에서 쓴다. */
+export function createGrowthToolDefinitions(deps: GrowthToolsDeps): GrowthToolDefinition[] {
   const propose = createProposeHandler(deps);
   const withdraw = createWithdrawHandler(deps);
   const allowed = `\n문자열 경로(set): ${TEXT_PATHS.join(", ")}\n목록 경로(add/remove): ${LIST_PATHS.join(", ")}`;
@@ -161,41 +185,38 @@ export function createGrowthToolDefinitions(deps: GrowthToolsDeps) {
     tool(
       "propose_profile_change",
       PROPOSE_DESCRIPTION + allowed,
-      {
-        message: z.string(),
-        ops: z.array(
-          z.object({
-            op: z.string(),
-            path: z.string(),
-            after: z.string().optional(),
-            item: z.unknown().optional(),
-          }),
-        ),
-        evidence: z.array(z.string()),
-      },
+      PROPOSE_SHAPE,
       async (args, extra) => textResult(await propose(args, signalOf(extra))),
     ),
-    tool("withdraw_profile_change", WITHDRAW_DESCRIPTION, { reason: z.string() }, async (args) =>
+    tool("withdraw_profile_change", WITHDRAW_DESCRIPTION, WITHDRAW_SHAPE, async (args) =>
       textResult(await withdraw(args)),
     ),
   ];
 }
 
+function serverOf(definitions: GrowthToolDefinition[]): McpSdkServerConfigWithInstance {
+  return createSdkMcpServer({ name: GROWTH_SERVER_NAME, tools: definitions });
+}
+
 export function createGrowthMcpServer(deps: GrowthToolsDeps): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({ name: GROWTH_SERVER_NAME, tools: createGrowthToolDefinitions(deps) });
+  return serverOf(createGrowthToolDefinitions(deps));
 }
 
 export interface GrowthTools {
   server: McpSdkServerConfigWithInstance;
   allowedTools: readonly string[];
+  /** 서버에 등록한 것과 같은 정의(같은 bindAsker 상태). 테스트가 처리기를 직접 부른다. */
+  definitions: GrowthToolDefinition[];
   /** 화면의 질문 창을 묶는다. 묶기 전·해제 뒤에는 승인을 받을 수 없다. */
   bindAsker(ask: UserQuestionPrompter | undefined): void;
 }
 
 export function createGrowthTools(deps: Omit<GrowthToolsDeps, "ask">): GrowthTools {
   let asker: UserQuestionPrompter | undefined;
+  const definitions = createGrowthToolDefinitions({ ...deps, ask: () => asker });
   return {
-    server: createGrowthMcpServer({ ...deps, ask: () => asker }),
+    server: serverOf(definitions),
+    definitions,
     allowedTools: GROWTH_ALLOWED_TOOLS,
     bindAsker: (ask) => {
       asker = ask;
