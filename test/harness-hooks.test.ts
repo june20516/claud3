@@ -59,6 +59,29 @@ describe("createHookDispatcher", () => {
     expect(warnings).toEqual(["훅 처리기 실패(UserPromptSubmit): 망가짐"]);
   });
 
+  it("빈 문자열 additionalContext는 건너뜁니다", async () => {
+    const dispatcher = createHookDispatcher(() => {});
+    dispatcher.add({ UserPromptSubmit: handler({ additionalContext: "A" }) });
+    dispatcher.add({ UserPromptSubmit: handler({ additionalContext: "" }) });
+    expect(await dispatcher.run(input, signal)).toEqual({ additionalContext: "A" });
+  });
+
+  it("block이 둘이면 첫 사유만 남깁니다", async () => {
+    const dispatcher = createHookDispatcher(() => {});
+    dispatcher.add({ UserPromptSubmit: handler({ block: { reason: "첫째" } }) });
+    dispatcher.add({ UserPromptSubmit: handler({ block: { reason: "둘째" } }) });
+    expect(await dispatcher.run(input, signal)).toEqual({ block: { reason: "첫째" } });
+  });
+
+  it("던지는 처리기 뒤의 block 처리기도 불려 block이 남고 경고가 납니다", async () => {
+    const warnings: string[] = [];
+    const dispatcher = createHookDispatcher((m) => warnings.push(m));
+    dispatcher.add({ UserPromptSubmit: handler(new Error("망가짐")) });
+    dispatcher.add({ UserPromptSubmit: handler({ block: { reason: "막음" } }) });
+    expect(await dispatcher.run(input, signal)).toEqual({ block: { reason: "막음" } });
+    expect(warnings).toHaveLength(1);
+  });
+
   it("timeoutMs는 그 지점 처리기들 중 가장 큰 값입니다", () => {
     const dispatcher = createHookDispatcher(() => {});
     dispatcher.add({ UserPromptSubmit: handler({}, 1000) });
