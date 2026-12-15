@@ -12,6 +12,7 @@ export interface PersonaFileCheck {
 }
 
 const PROFILE_SUFFIX = ".json";
+const CURRENT_SUFFIX = ".current.json";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -27,7 +28,9 @@ function singleLine(text: string): string {
 
 /** --persona <name>은 <name>.json을 찾으므로 파일 이름과 name이 같아야 그 이름으로 열린다. */
 function nameMismatchError(filePath: string, name: unknown): string | undefined {
-  const fileName = basename(filePath, PROFILE_SUFFIX);
+  const fileName = filePath.endsWith(CURRENT_SUFFIX)
+    ? basename(filePath, CURRENT_SUFFIX)
+    : basename(filePath, PROFILE_SUFFIX);
   if (typeof name !== "string" || name === fileName) {
     return undefined;
   }

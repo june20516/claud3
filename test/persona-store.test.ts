@@ -73,6 +73,14 @@ describe("persona store", () => {
     expect(await listPersonas(dir)).toEqual(["rapi"]);
   });
 
+  it("성장 파일·현재 프로필·성장 규칙 파일은 인격 목록에 들어가지 않는다", async () => {
+    await saveProfile(await fixtureProfile(), dir);
+    await writeFile(join(dir, "rapi.growth.json"), "{}", "utf8");
+    await writeFile(join(dir, "rapi.current.json"), "{}", "utf8");
+    await writeFile(join(dir, "rapi.growth-rules.json"), "{}", "utf8");
+    expect(await listPersonas(dir)).toEqual(["rapi"]);
+  });
+
   it("없는 인격은 missing", async () => {
     expect(await loadProfile("ghost", dir)).toEqual({ ok: false, reason: "missing" });
   });

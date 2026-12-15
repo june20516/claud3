@@ -45,6 +45,19 @@ describe("validatePersonaFile", () => {
     ]);
   });
 
+  it(".current.json은 접미사를 뺀 이름과 name을 비교한다", async () => {
+    const filePath = await writeJson("rapi.current.json", fixture);
+    expect(await validatePersonaFile(filePath)).toEqual({ exitCode: 0, errors: [] });
+  });
+
+  it(".current.json의 이름이 다르면 종료 코드 1, 이름 불일치 줄", async () => {
+    const filePath = await writeJson("yuri.current.json", fixture);
+    expect(await validatePersonaFile(filePath)).toEqual({
+      exitCode: 1,
+      errors: ["name: 파일 이름(yuri)과 name(rapi)이 다릅니다. --persona는 <name>.json을 찾습니다"],
+    });
+  });
+
   it("스키마 문제와 이름 불일치를 함께 보고한다", async () => {
     const filePath = await writeJson("other.json", { ...fixture, version: 2 });
     expect((await validatePersonaFile(filePath)).errors).toEqual([
