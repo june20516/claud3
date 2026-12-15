@@ -80,4 +80,24 @@ describe("권한 판단", () => {
     await gate.decide({ ...request("Bash", "ls"), signal });
     expect(prompter).toHaveBeenCalledWith({ toolName: "Bash", summary: "ls", signal });
   });
+
+  it("NotebookEdit은 acceptEdits에서 자동 허용하고 plan에서 거절한다", async () => {
+    const accept = setup("acceptEdits");
+    expect(await accept.gate.decide(request("NotebookEdit"))).toEqual({ behavior: "allow" });
+    expect(accept.prompter).not.toHaveBeenCalled();
+
+    const plan = setup("plan");
+    expect(await plan.gate.decide(request("NotebookEdit"))).toEqual({
+      behavior: "deny",
+      message: PLAN_MODE_DENIED_MESSAGE,
+    });
+    expect(plan.prompter).not.toHaveBeenCalled();
+  });
+
+  it("거부한 요청은 기억하지 않아 다시 묻는다", async () => {
+    const { gate, prompter } = setup("default", "deny");
+    await gate.decide(request("Bash", "ls"));
+    await gate.decide(request("Bash", "ls"));
+    expect(prompter).toHaveBeenCalledTimes(2);
+  });
 });

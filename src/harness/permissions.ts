@@ -3,8 +3,8 @@ import type { PermissionMode } from "./events.js";
 import type { PermissionPrompter } from "./prompts.js";
 import type { ToolPermissionDecision, ToolPermissionRequest } from "./runner.js";
 
-export const EDIT_TOOLS = ["Edit", "Write", "NotebookEdit"];
-export const PLAN_BLOCKED_TOOLS = [...EDIT_TOOLS, "Bash"];
+export const EDIT_TOOLS: readonly string[] = ["Edit", "Write", "NotebookEdit"];
+export const PLAN_BLOCKED_TOOLS: readonly string[] = [...EDIT_TOOLS, "Bash"];
 
 export const PLAN_MODE_DENIED_MESSAGE = "계획 모드에서는 계획만 세웁니다. submit_plan으로 계획을 내 주세요";
 export const PLAN_MODE_CONTEXT = "지금은 계획 모드입니다. 파일을 고치지 말고 계획을 세운 뒤 submit_plan으로 내세요";
