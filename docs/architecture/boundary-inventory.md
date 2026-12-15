@@ -15,3 +15,14 @@
 | 9 | `src/persona/oneShot.ts` | 인격 판단·기록·생성용 짧은 호출 | SDK `query()`에 도구를 막고 `structured_output` | 루프가 필요 없는 호출. 아래 질문 |
 | 10 | 모델 목록 | `/model` | SDK `supportedModels()` | 실행기가 알려 주고 하네스가 고름 |
 | 11 | 세션 목록·이전 대화 | `listSessions`·`getSessionMessages` | SDK 기록 | 하네스 세션 기록(결정됨) |
+
+## 옮긴 결과 (spec 1 구현, 2026-12-15)
+
+- 1·3·4: 화면은 `HarnessSession`(`src/harness/session.ts`)과 `HarnessEvent`(`src/harness/events.ts`)만 본다. SDK 메시지 변환은 `src/runner/claudeSdk/events.ts`로, 루프 수명·재연결은 SDK 실행기(`src/runner/claudeSdk/runner.ts`)로 옮겼다. `src/types.ts`·`src/events.ts`·`src/session.ts`는 지웠다. `/compact`는 `session.compact(지시)`로 부른다.
+- 2: 생각, 서브에이전트 소속(`agentId`·`parentAgentId`), 할 일(`todo_update`)이 하네스 이벤트에 들어갔다.
+- 5·6: 계획 승인과 사용자 질문은 하네스 도구(`submit_plan`·`ask_user`)이고, SDK 내장 도구는 끈다.
+- 7: 인격 런타임은 하네스 훅 처리기(`hookHandlers`)만 낸다. SDK hooks 어댑터는 지웠다.
+- 8·11: 기억 기록기, `/resume` 목록, 이전 대화는 하네스 기록(`src/harness/record/`)을 읽는다. 예전 SDK 세션은 시작 때 백그라운드로 한 번 옮긴다(`migrateSdkSessions`).
+- 9: one-shot은 하네스 모델 호출 인터페이스(`src/harness/model/`)로 바로 간다.
+- 성장 도구는 SDK MCP 서버 대신 하네스 도구로 실행기에 들어간다.
+- SDK import가 남은 곳은 `src/runner/claudeSdk/**`, 실행기를 만드는 `src/main.ts`, 기본 옵션 `src/config.ts`뿐이다.
