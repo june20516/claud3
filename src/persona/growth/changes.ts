@@ -230,7 +230,7 @@ function isReaction(item: ListItem): item is PersonaReaction {
   return typeof item === "object" && "keywords" in item;
 }
 
-function describeItem(item: ListItem): string {
+export function describeItem(item: ListItem): string {
   if (typeof item === "string") {
     return `"${item}"`;
   }
