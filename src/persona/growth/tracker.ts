@@ -1,0 +1,322 @@
+import type { Experience } from "../memory/experience.js";
+import type { PersonaProfile } from "../profile.js";
+import { canonicalJson, readText, validateProposedOps } from "./changes.js";
+import type { ChangeOp } from "./changes.js";
+import { recentHistoryLines, selectDraftMemories, shouldDraft } from "./draft.js";
+import type { GrowthDraftModel, GrowthDraftOutput } from "./draft.js";
+import {
+  emptyGrowthFile,
+  withApprovedSet,
+  withDecision,
+  withDraft,
+  withDraftFailure,
+  withDraftOps,
+  withNothing,
+  withProjection,
+  withUndone,
+} from "./ledger.js";
+import type { ChangeSet, GrowthDraft, GrowthFile } from "./ledger.js";
+import { needsProjectionWrite, profileFingerprint, projectProfile } from "./project.js";
+import type { Conflict } from "./project.js";
+import type { GrowthRules } from "./rules.js";
+
+// 되돌리기(undo)는 숨은 비상구다. 사용자에게 보이는 문구에는 쓰지 않는다.
+
+type Mutate = (file: GrowthFile) => GrowthFile;
+type Projection = ReturnType<typeof projectProfile>;
+
+export interface GrowthTrackerDeps {
+  original: PersonaProfile;
+  initialFile: GrowthFile;
+  rules: GrowthRules;
+  /** 잠금 안에서 디스크를 읽어 mutate를 적용해 쓰고 결과를 돌려준다. 같은 객체면 쓰지 않는다. */
+  update: (mutate: Mutate) => Promise<GrowthFile>;
+  writeCurrent: (profile: PersonaProfile) => Promise<void>;
+  model: GrowthDraftModel;
+  experiences: () => readonly Experience[];
+  /** 확정된 관계 단계 서술. 없으면 null. */
+  stageText: () => string | null;
+  clock: () => Date;
+  newId: () => string;
+  onWarning: (message: string) => void;
+}
+
+export type CommitResult = { ok: true } | { ok: false; reason: string };
+
+export type UndoResult = { ok: true } | { ok: false; kind: "missing" } | { ok: false; kind: "failed"; reason: string };
+
+export interface ApproveInput {
+  message: string;
+  ops: ChangeOp[];
+  evidence: string[];
+  userReply: string | null;
+}
+
+export interface GrowthTracker {
+  current(): GrowthFile;
+  /** 시작 때 정한 투사. 세션 동안 바뀌지 않는다. */
+  sessionProfile(): PersonaProfile;
+  sessionConflicts(): Conflict[];
+  projectionValid(): boolean;
+  /** 승인·되돌리기를 반영한 최신 투사(연산 검증 기준). */
+  latestProfile(): PersonaProfile;
+  /** current 쓰기, 대기 초안 재검증, 초안 확인. reject하지 않는다. */
+  start(): Promise<void>;
+  /** reject하지 않는다. 기억 목록은 experiences()로 읽는다. */
+  addExperiences(added: readonly Experience[]): Promise<void>;
+  /** 만드는 중이면 그 Promise. reject하지 않는다. */
+  ensureDraft(): Promise<void>;
+  approve(input: ApproveInput): Promise<CommitResult>;
+  decline(detail: string): Promise<CommitResult>;
+  withdraw(reason: string): Promise<CommitResult>;
+  undo(changeId: string): Promise<UndoResult>;
+}
+
+type WarningKind = "invalid" | "current" | "record" | "draft";
+
+const INVALID_PROJECTION_WARNING = "성장을 얹은 인격이 형식에 맞지 않아 원본으로 엽니다";
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isEmptyFile(file: GrowthFile): boolean {
+  return canonicalJson(file) === canonicalJson(emptyGrowthFile());
+}
+
+/** 저장된 연산을 모델·도구 입력 형식으로 되돌린다(before·base는 검증이 다시 채운다). */
+function toRawOp(op: ChangeOp): Record<string, unknown> {
+  return op.op === "set" ? { op: op.op, path: op.path, after: op.after } : { op: op.op, path: op.path, item: op.item };
+}
+
+export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
+  const { original, rules, update, model, clock } = deps;
+
+  const session: Projection = projectProfile(original, deps.initialFile);
+  let state = deps.initialFile;
+  let latest: Projection = session;
+  let drafting: Promise<void> | null = null;
+  let queue: Promise<void> = Promise.resolve();
+  const warned = new Set<WarningKind>();
+
+  function serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = queue.then(task);
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  function warnOnce(kind: WarningKind, message: string): void {
+    if (warned.has(kind)) return;
+    warned.add(kind);
+    deps.onWarning(message);
+  }
+
+  /** 저장 결과를 메모리 상태로 삼는다. revision이 바뀌었으면 최신 투사를 다시 계산하고 true. */
+  function adopt(saved: GrowthFile): boolean {
+    const revisionChanged = saved.revision !== state.revision;
+    state = saved;
+    if (revisionChanged) latest = projectProfile(original, saved);
+    return revisionChanged;
+  }
+
+  /** 최신 투사를 current에 쓰고 projection을 남긴다. 실패는 경고만 하고 던지지 않는다. 큐 안에서 부른다. */
+  async function syncCurrent(): Promise<void> {
+    if (!latest.valid) {
+      warnOnce("invalid", INVALID_PROJECTION_WARNING);
+      return;
+    }
+    if (!needsProjectionWrite(original, state)) return;
+    try {
+      await deps.writeCurrent(latest.profile);
+    } catch (error) {
+      warnOnce("current", `현재 인격 파일을 쓰지 못했습니다: ${errorMessage(error)}`);
+      return;
+    }
+    // growth 파일이 없던 경우에는 파일을 새로 만들지 않는다.
+    if (isEmptyFile(state)) return;
+    const meta = { baseFingerprint: profileFingerprint(original), revision: state.revision };
+    try {
+      // 그사이 다른 창이 revision을 올렸으면 그 창이 current를 쓴다.
+      adopt(await update((file) => (file.revision === meta.revision ? withProjection(file, meta) : file)));
+    } catch (error) {
+      warnOnce("record", `인격 성장 기록을 저장하지 못했습니다: ${errorMessage(error)}`);
+    }
+  }
+
+  /** 저장하고 revision이 바뀌었으면 current를 맞춘다. 저장 실패는 메모리를 바꾸지 않고 던진다. 큐 안에서 부른다. */
+  async function save(mutate: Mutate): Promise<void> {
+    if (adopt(await update(mutate))) await syncCurrent();
+  }
+
+  function commit(mutate: Mutate): Promise<CommitResult> {
+    return serialize(async () => {
+      try {
+        await save(mutate);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, reason: errorMessage(error) };
+      }
+    });
+  }
+
+  /** 대기 초안의 연산을 최신 투사로 다시 검증한다. set은 before가 지금 값과 같아야 남는다. */
+  function revalidateDraft(file: GrowthFile): GrowthFile {
+    if (file.draft === null) return file;
+    const profile = latest.profile;
+    const raw = file.draft.ops
+      .filter((op) => op.op !== "set" || op.before === readText(profile, op.path))
+      .map(toRawOp);
+    return withDraftOps(file, validateProposedOps(raw, profile, original, Number.MAX_SAFE_INTEGER).ops);
+  }
+
+  async function saveRevalidatedDraft(): Promise<void> {
+    if (revalidateDraft(state) === state) return;
+    try {
+      adopt(await update(revalidateDraft));
+    } catch (error) {
+      warnOnce("record", `인격 성장 기록을 저장하지 못했습니다: ${errorMessage(error)}`);
+    }
+  }
+
+  /** 초안 결과. 그사이 다른 창이 초안을 넣었으면 덮어쓰지 않는다. */
+  function draftResult(
+    output: GrowthDraftOutput,
+    profile: PersonaProfile,
+    memories: readonly Experience[],
+    now: Date,
+  ): Mutate {
+    const { ops } = validateProposedOps(output.ops, profile, original, rules.maxOps);
+    if (!output.change || ops.length === 0) {
+      return (file) => (file.draft === null ? withNothing(file, now) : file);
+    }
+    const memoryIds = new Set(memories.map((item) => item.id));
+    const draft: GrowthDraft = {
+      id: deps.newId(),
+      createdAt: now.toISOString(),
+      note: output.note,
+      ops,
+      evidence: output.evidence.filter((id) => memoryIds.has(id)),
+    };
+    return (file) => withDraft(file, draft);
+  }
+
+  /** 초안 결과 저장. 저장 뒤에 초안을 다시 확인하지 않는다(실패 직후 재호출 방지). */
+  function saveDraftResult(change: Mutate): Promise<void> {
+    return serialize(async () => {
+      try {
+        await save(change);
+      } catch (error) {
+        warnOnce("draft", `인격 성장 초안을 저장하지 못했습니다: ${errorMessage(error)}`);
+      }
+    });
+  }
+
+  /** 모델 호출은 큐 밖에서 기다리고(저장을 막지 않게), 결과 저장만 큐에 넣는다. */
+  async function generateDraft(): Promise<void> {
+    const profile = latest.profile;
+    const memories = selectDraftMemories(deps.experiences(), state.lastCheckedAt);
+    let change: Mutate;
+    try {
+      const output = await model({
+        profile,
+        memories,
+        stageText: deps.stageText(),
+        recent: recentHistoryLines(state),
+        maxOps: rules.maxOps,
+      });
+      change = draftResult(output, profile, memories, clock());
+    } catch {
+      const now = clock();
+      change = (file) => (file.draft === null ? withDraftFailure(file, now) : file);
+    }
+    await saveDraftResult(change);
+  }
+
+  function needsDraft(): boolean {
+    try {
+      return shouldDraft(state, rules, deps.experiences(), clock());
+    } catch {
+      return false;
+    }
+  }
+
+  function ensureDraft(): Promise<void> {
+    if (drafting !== null) return drafting;
+    if (!needsDraft()) return Promise.resolve();
+    drafting = generateDraft()
+      .catch(() => undefined)
+      .finally(() => {
+        drafting = null;
+      });
+    return drafting;
+  }
+
+  async function start(): Promise<void> {
+    try {
+      await serialize(async () => {
+        await syncCurrent();
+        await saveRevalidatedDraft();
+      });
+    } catch {
+      // 시작 처리의 예외는 인격을 여는 것을 막지 않는다.
+    }
+    void ensureDraft();
+  }
+
+  async function addExperiences(_added: readonly Experience[]): Promise<void> {
+    void ensureDraft();
+  }
+
+  function approve(input: ApproveInput): Promise<CommitResult> {
+    const now = clock();
+    const set: ChangeSet = {
+      id: deps.newId(),
+      message: input.message,
+      ops: input.ops,
+      evidence: input.evidence,
+      userReply: input.userReply,
+      approvedAt: now.toISOString(),
+    };
+    return commit((file) => withApprovedSet(file, set, now));
+  }
+
+  function decline(detail: string): Promise<CommitResult> {
+    const now = clock();
+    return commit((file) => withDecision(file, "declined", detail, now));
+  }
+
+  function withdraw(reason: string): Promise<CommitResult> {
+    const now = clock();
+    return commit((file) => withDecision(file, "withdrawn", reason, now));
+  }
+
+  async function undo(changeId: string): Promise<UndoResult> {
+    const now = clock();
+    let found = false;
+    const result = await commit((file) => {
+      const next = withUndone(file, changeId, now);
+      found = next !== file;
+      return next;
+    });
+    if (!result.ok) return { ok: false, kind: "failed", reason: result.reason };
+    return found ? { ok: true } : { ok: false, kind: "missing" };
+  }
+
+  return {
+    current: () => state,
+    sessionProfile: () => session.profile,
+    sessionConflicts: () => session.conflicts,
+    projectionValid: () => session.valid,
+    latestProfile: () => latest.profile,
+    start,
+    addExperiences,
+    ensureDraft,
+    approve,
+    decline,
+    withdraw,
+    undo,
+  };
+}
