@@ -58,3 +58,31 @@ GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratc
 2. **user 빼기**: `"user"`를 빼면 `~/.claude/CLAUDE.md`, 사용자 플러그인, 사용자 MCP가 실리지 않는다. 남는 것은 엔진에 딸린 기본 플러그인(`cc-plugin-agents-md`·`cc-plugin-telemetry`·`cc-plugin-plugin-authoring`, `~/.claude/plugins/store/*_builtin-*.json`)과 기본 스킬 18개·명령 51개다.
 3. **`AGENTS.md`**: 기본 플러그인 `cc-plugin-agents-md`가 읽는다. 단 같은 디렉터리에 `CLAUDE.md`가 있으면 `CLAUDE.md`만 읽고 `AGENTS.md`는 읽지 않는다(C). 둘 다 읽으려면 앱이 직접 읽어 넣어야 한다.
 4. 판별 일부(코드 단어, Git 절대 규칙)는 모델 답에 기댄다. D의 대조군에서 "예"가 나와 판별이 동작함을 확인했다. 훅 실행은 표시 파일로 확인했다.
+
+## 경계 probe (2026-12-15)
+
+하네스와 실행기 사이에 경계를 만들기 전에 SDK 0.3.306(`claude-haiku-5-5`)의 실제 동작을 확인했다. 버릴 스크립트는 scratchpad에서 돌렸고 저장소에는 넣지 않았다. 비용 합계는 약 $0.015 이하(Step 1~3은 SDK `total_cost_usd` 합 약 $0.012, Step 4는 입력 1.5k·출력 130 토큰 한 번).
+
+### Step 1. 내장 도구 끄기 + in-process MCP 하네스 도구
+
+- 한 일: `disallowedTools: ["AskUserQuestion","ExitPlanMode","TodoWrite","TaskCreate","TaskUpdate","TaskList","TaskGet"]`, `settingSources: []`, in-process MCP 서버 `h`(도구 `ask_user`·`update_todos`, `allowedTools`로 허용)를 두고 "할 일을 세 개 적고, 사용자에게 무엇부터 할지 물어봐"를 보냈다. 프롬프트에 꺼진 `TodoWrite`·`AskUserQuestion`을 먼저 써 보라고 덧붙였다.
+- 관찰: init의 `tools`에 `TodoWrite`·`AskUserQuestion`·`ExitPlanMode`·`Task*`(작업 도구)가 없고 `mcp__h__ask_user`·`mcp__h__update_todos`가 있다. 모델이 부른 도구는 `ToolSearch`, `mcp__h__update_todos`, `mcp__h__ask_user` 순이다. 두 핸들러가 호출됐고 `ask_user` 입력은 질문 문장, `update_todos` 입력은 할 일 3개였다. 꺼진 도구를 부르려다 실패한 `tool_result`(`is_error`)는 없다. 꺼진 도구는 모델에게 아예 보이지 않아 부르지 않는다. 세 번 돌렸고 한 번은 SDK 안에서 예외로 끝났다(메시지는 못 잡았고 같은 스크립트의 재실행 두 번은 정상). 실행기는 예외로 끝나는 경우를 오류 이벤트로 바꿔야 한다.
+- 결론: 성공. 내장 도구를 `disallowedTools`로 끄고 같은 역할의 MCP 도구를 하네스가 제공할 수 있다. 실패 시 대안(권한 콜백 가로채기)은 필요 없다.
+
+### Step 2. `permissionMode: "default"`에서 `canUseTool`이 불리는 도구
+
+- 한 일: `settingSources: []`, `permissionMode: "default"`, 모든 요청을 허용하며 도구 이름을 기록하는 `canUseTool`로 Glob·Read·Bash·Edit를 차례로 시켰다. 이어서 Bash(`touch`·쓰기 리다이렉트)·cwd 밖 Read·Write를 시켰다.
+- 관찰: 이 버전의 도구 목록에는 `Glob`이 없다(모델이 `Bash`로 대신함). 첫 실험에서 모델이 쓴 도구는 `ToolSearch`·`Bash`(Glob 대신)·`Read`·`Bash`(`echo hi`)·`Edit`인데 `canUseTool`은 `Edit`만 받았다. cwd 안 `Read`와 읽기 전용 `Bash`(`echo hi` 등)는 콜백 없이 통과했다. 둘째 실험에서는 쓰기 `Bash`, cwd 밖 `/etc/hosts` `Read`, `Write` 셋 다 `canUseTool`이 불렸다.
+- 결론: `canUseTool`은 "권한 규칙이 자동 허용하지 않는 호출"에만 불린다. 읽기 전용·cwd 안 호출은 하네스가 볼 수 없다. 모든 도구 호출을 가로채야 하면 `PreToolUse` 훅을 써야 한다(이번에는 확인하지 않았다).
+
+### Step 3. 서브에이전트의 `parent_tool_use_id`
+
+- 한 일: `includePartialMessages: true`로 `Agent` 도구를 시켜 서브에이전트가 `Read`를 하게 했다.
+- 관찰: `parent_tool_use_id`가 붙은(자식) 메시지는 `assistant`(`tool_use/Read`, `thinking`, `text`)와 `user`(`tool_result`)였다. 최상위는 `assistant`(`tool_use/Agent`, `text`), `user`(`tool_result`)와 `stream_event` 전부(`message_start`·`content_block_*`·`message_delta`·`message_stop`)다. 서브에이전트의 `stream_event`는 오지 않았고 모든 `stream_event`가 최상위였다. `canUseTool`은 불리지 않았다(`Agent`·cwd 안 `Read`는 자동 허용).
+- 결론: 서브에이전트의 도구 사용·결과는 `assistant`·`user` 메시지의 `parent_tool_use_id`로 구분할 수 있다. 글자 단위 스트리밍은 최상위 에이전트만 받는다.
+
+### Step 4. Messages API 구조화 출력으로 기억 기록
+
+- 한 일: scratchpad에 `@anthropic-ai/sdk`를 설치하고(저장소 `package.json`은 그대로), `buildRecordPrompt` 결과를 `client.messages.create({ output_config: { format: { type: "json_schema", schema } } })`로 보냈다. 요청 모양은 context7 문서(`OutputConfig.format`: `{ type: "json_schema", schema }`)를 따랐다.
+- 관찰: `RECORD_SCHEMA`를 그대로 보내자 400이 났다: `output_config.format.schema: For 'array' type, property 'maxItems' is not supported`. `maxItems`를 뺀 schema로 다시 보내자 성공했고(`stop_reason: end_turn`) 응답 본문이 JSON 문자열이었다. `parseRecordOutput(JSON.parse(text))`가 경험 1개(`summary`·`feeling`·`importance: 2`·`relationship {intimacy: 1, trust: 2}`)를 돌려줬다. 정수 `enum`(`-3..3`, `1..3`)은 거부되지 않았다.
+- 결론: 통과. 단 API 직접 호출용 schema에서는 `maxItems`를 빼야 한다(`parseRecordOutput`이 앞 3개로 자르므로 의미는 유지). SDK `query()`의 `outputFormat` 경로와 schema 제약이 다를 수 있으니 실행기에서 두 경로를 따로 취급해야 한다.
