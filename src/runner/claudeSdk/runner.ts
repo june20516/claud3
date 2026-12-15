@@ -1,0 +1,310 @@
+/** Claude Agent SDK 실행기 (spec 3절). 하네스의 `Runner` 계약을 SDK `query()`로 지킨다. */
+import type {
+  CanUseTool,
+  HookCallbackMatcher,
+  HookEvent,
+  McpServerConfig,
+  ModelInfo,
+  Options,
+  PermissionMode as SdkPermissionMode,
+  PermissionResult,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import { AsyncQueue } from "../../asyncQueue.js";
+import type { PermissionMode, RunnerEvent } from "../../harness/events.js";
+import { isRecord } from "../../harness/guards.js";
+import type {
+  ModelOption,
+  Runner,
+  RunnerOpenParams,
+  RunnerSession,
+  RunnerState,
+  UserInput,
+} from "../../harness/runner.js";
+import { createEventMapper, summarizeToolInput, type EventMapper } from "./events.js";
+import { createSdkHooks } from "./hooks.js";
+import { HARNESS_SERVER_NAME, createHarnessMcpServer, displayToolName, sdkToolName } from "./tools.js";
+
+/** 실행기가 쓰는 query 기능만 추린 타입. SDK의 Query도 이 타입을 만족한다. */
+export type SdkQuery = AsyncIterable<SDKMessage> & {
+  interrupt(): Promise<unknown>;
+  setModel(model?: string): Promise<void>;
+  supportedModels(): Promise<ModelInfo[]>;
+  setPermissionMode(mode: SdkPermissionMode): Promise<void>;
+};
+
+export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => SdkQuery;
+
+export interface ClaudeSdkRunnerDeps {
+  queryFn: QueryFn;
+  /** API 키(env)·includePartialMessages·settingSources 등 연결마다 같은 옵션 */
+  baseOptions: Options;
+}
+
+export const CLAUDE_SDK_RUNNER_ID = "claude-sdk";
+
+/** 하네스 도구(ask_user·submit_plan·update_todos)가 대신하는 SDK 내장 도구 */
+const ALWAYS_DISABLED_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite"];
+const CONNECTION_ENDED_MESSAGE = "SDK 연결이 종료되었습니다";
+const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
+
+type SdkHooks = Partial<Record<HookEvent, HookCallbackMatcher[]>>;
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function toUserMessage(text: string): SDKUserMessage {
+  return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
+}
+
+/** 하네스 모드 중 SDK에 넘기는 것은 auto뿐이다. 나머지 판단은 canUseTool이 한다. */
+function sdkModeOf(mode: PermissionMode): SdkPermissionMode {
+  return mode === "auto" ? "auto" : "default";
+}
+
+/** 이 실행기가 앞서 돌려준 상태에서 SDK 세션 id를 꺼낸다. 다른 실행기의 상태면 undefined. */
+function resumeIdOf(state: RunnerState | undefined): string | undefined {
+  if (state?.runnerId !== CLAUDE_SDK_RUNNER_ID || !isRecord(state.value)) return undefined;
+  const { sdkSessionId } = state.value;
+  return typeof sdkSessionId === "string" ? sdkSessionId : undefined;
+}
+
+/** 같은 지점은 baseOptions 훅을 먼저 두고 하네스 훅을 뒤에 붙인다. */
+function mergeHooks(base: SdkHooks | undefined, harness: SdkHooks): SdkHooks {
+  const merged: SdkHooks = { ...base };
+  for (const point of Object.keys(harness) as HookEvent[]) {
+    merged[point] = [...(base?.[point] ?? []), ...(harness[point] ?? [])];
+  }
+  return merged;
+}
+
+/**
+ * 하나의 `query()`를 streaming input mode로 유지한다. 입력은 한 번에 한 턴이고, 턴 중 입력 보관은 하네스 몫이다.
+ * 연결이 끊기면 SDK 세션 id로 한 번 다시 연결하고, 다시 끊기거나 id를 모르면 이벤트를 끝낸다.
+ */
+class ClaudeSdkSession implements RunnerSession {
+  private readonly eventQueue = new AsyncQueue<RunnerEvent>();
+  readonly events: AsyncIterable<RunnerEvent> = this.eventQueue;
+
+  private input = new AsyncQueue<SDKUserMessage>();
+  private query: SdkQuery;
+  private mapper: EventMapper = createEventMapper();
+  private busy = false;
+  private closed = false;
+  private sdkSessionId: string | undefined;
+  private model: string | undefined;
+  /** 지금 연결의 SDK 권한 모드 */
+  private sdkMode: SdkPermissionMode = "default";
+  /** 마지막으로 보낸 입력. UserPromptSubmit 훅이 사람 입력인지 가린다 */
+  private lastSent: UserInput | undefined;
+
+  constructor(
+    private readonly deps: ClaudeSdkRunnerDeps,
+    private readonly params: RunnerOpenParams,
+  ) {
+    this.sdkSessionId = resumeIdOf(params.resume);
+    this.model = params.model;
+    this.query = this.connect(this.sdkSessionId, false);
+  }
+
+  send(input: UserInput): void {
+    if (this.closed) return;
+    this.lastSent = input;
+    this.deliver(input.text);
+  }
+
+  async interrupt(): Promise<void> {
+    if (!this.busy || this.closed) return;
+    try {
+      await this.query.interrupt();
+    } catch (error) {
+      // 연결이 막 끊긴 순간에는 interrupt가 실패할 수 있다. 던지지 않고 알리기만 한다.
+      this.emit({ type: "error", message: `중단 요청 실패: ${errorText(error)}` });
+    }
+  }
+
+  async compact(instruction?: string): Promise<void> {
+    if (this.closed) return;
+    const trimmed = instruction?.trim() ?? "";
+    this.deliver(trimmed === "" ? "/compact" : `/compact ${trimmed}`);
+  }
+
+  async setModel(model: string): Promise<void> {
+    if (this.closed) throw new Error(CLOSED_MESSAGE);
+    await this.query.setModel(model);
+    this.model = model;
+  }
+
+  async listModels(): Promise<ModelOption[]> {
+    if (this.closed) throw new Error(CLOSED_MESSAGE);
+    const models = await this.query.supportedModels();
+    return models.map((model) => ({ id: model.value, label: model.displayName, description: model.description }));
+  }
+
+  state(): RunnerState | undefined {
+    return this.sdkSessionId === undefined
+      ? undefined
+      : { runnerId: CLAUDE_SDK_RUNNER_ID, value: { sdkSessionId: this.sdkSessionId } };
+  }
+
+  async close(): Promise<void> {
+    this.finish();
+  }
+
+  private finish(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.input.close();
+    this.eventQueue.close();
+  }
+
+  private emit(event: RunnerEvent): void {
+    this.eventQueue.push(event);
+  }
+
+  /** 하네스 모드가 auto에 들어가거나 나왔으면 SDK 모드를 먼저 바꾸고 입력을 보낸다. */
+  private deliver(text: string): void {
+    this.busy = true;
+    const queue = this.input;
+    const message = toUserMessage(text);
+    const wanted = sdkModeOf(this.params.permissionMode());
+    if (wanted === this.sdkMode) {
+      queue.push(message);
+      return;
+    }
+    const previous = this.sdkMode;
+    this.sdkMode = wanted;
+    void this.query
+      .setPermissionMode(wanted)
+      .catch((error: unknown) => {
+        if (queue === this.input) this.sdkMode = previous;
+        this.emit({ type: "error", message: `권한 모드를 바꾸지 못했습니다: ${errorText(error)}` });
+      })
+      .finally(() => queue.push(message));
+  }
+
+  private connect(resume: string | undefined, hasReconnected: boolean): SdkQuery {
+    this.input = new AsyncQueue<SDKUserMessage>();
+    this.mapper = createEventMapper();
+    this.sdkMode = sdkModeOf(this.params.permissionMode());
+    const query = this.deps.queryFn({ prompt: this.input, options: this.buildOptions(resume) });
+    this.query = query;
+    void this.consume(query, hasReconnected);
+    return query;
+  }
+
+  private buildOptions(resume: string | undefined): Options {
+    const base = this.deps.baseOptions;
+    const { config } = this.params;
+    const allowedTools = [...(base.allowedTools ?? []), ...config.tools.map((tool) => sdkToolName(tool.name))];
+    const mcpServers: Record<string, McpServerConfig> = { ...base.mcpServers, ...config.mcpServers };
+    if (config.tools.length > 0) {
+      // 연결마다 새 인스턴스: SDK가 서버 인스턴스를 그 연결의 transport에 묶는다.
+      mcpServers[HARNESS_SERVER_NAME] = createHarnessMcpServer(config.tools);
+    }
+    const hooks = createSdkHooks({
+      sessionId: this.params.sessionId,
+      callbacks: this.params.callbacks,
+      promptSource: (prompt) => this.promptSource(prompt),
+    });
+    return {
+      ...base,
+      cwd: this.params.cwd,
+      ...(this.model === undefined ? {} : { model: this.model }),
+      permissionMode: this.sdkMode,
+      systemPrompt:
+        config.systemAppend === ""
+          ? { type: "preset", preset: "claude_code" }
+          : { type: "preset", preset: "claude_code", append: config.systemAppend },
+      disallowedTools: [...(base.disallowedTools ?? []), ...ALWAYS_DISABLED_TOOLS, ...config.disabledBuiltinTools],
+      ...(allowedTools.length === 0 ? {} : { allowedTools }),
+      ...(Object.keys(mcpServers).length === 0 ? {} : { mcpServers }),
+      hooks: mergeHooks(base.hooks, hooks),
+      ...(config.loadExternalSettings ? {} : { settingSources: [] }),
+      ...(config.builtinTools === undefined ? {} : { tools: config.builtinTools }),
+      ...(resume === undefined ? {} : { resume }),
+      canUseTool: this.canUseTool,
+    };
+  }
+
+  /** 보낸 입력과 같은 글이면 그 source, 아니면 SDK가 넣은 입력(작업 알림 등)으로 본다. */
+  private promptSource(prompt: string): UserInput["source"] {
+    const sent = this.lastSent;
+    if (sent === undefined || sent.text !== prompt) return "injected";
+    this.lastSent = undefined;
+    return sent.source;
+  }
+
+  private async consume(query: SdkQuery, hasReconnected: boolean): Promise<void> {
+    try {
+      for await (const message of query) {
+        if (this.query !== query) return;
+        this.handleMessage(message);
+      }
+      if (!this.closed && this.query === query) this.handleConnectionLost(new Error(CONNECTION_ENDED_MESSAGE), hasReconnected);
+    } catch (error) {
+      if (!this.closed && this.query === query) this.handleConnectionLost(error, hasReconnected);
+    }
+  }
+
+  private handleMessage(message: SDKMessage): void {
+    if (message.type === "system" && message.subtype === "init") {
+      this.model = message.model;
+      if (message.session_id !== this.sdkSessionId) {
+        this.sdkSessionId = message.session_id;
+        this.emit({ type: "runner_state" });
+      }
+    }
+    for (const event of this.mapper.map(message)) {
+      if (event.type === "turn_end") this.busy = false;
+      this.emit(event);
+    }
+  }
+
+  /** 턴 중이었으면 isError turn_end로 턴을 닫아 하네스가 다음 입력을 받게 한다. */
+  private handleConnectionLost(error: unknown, hasReconnected: boolean): void {
+    const wasBusy = this.busy;
+    this.busy = false;
+    this.emit({ type: "error", message: errorText(error) });
+    if (wasBusy) {
+      this.emit({
+        type: "turn_end",
+        usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+        model: this.model ?? "",
+        isError: true,
+      });
+    }
+    if (!hasReconnected && this.sdkSessionId !== undefined) {
+      this.connect(this.sdkSessionId, true);
+      return;
+    }
+    this.finish();
+  }
+
+  private readonly canUseTool: CanUseTool = async (toolName, input, options): Promise<PermissionResult> => {
+    const name = displayToolName(toolName);
+    const agentId = this.mapper.agentOf(options.toolUseID);
+    const decision = await this.params.callbacks.canUseTool({
+      toolName: name,
+      toolUseId: options.toolUseID,
+      input,
+      summary: summarizeToolInput(name, input),
+      signal: options.signal,
+      ...(agentId === undefined ? {} : { agentId }),
+    });
+    return decision.behavior === "allow"
+      ? { behavior: "allow", updatedInput: input }
+      : { behavior: "deny", message: decision.message };
+  };
+}
+
+/** Claude Agent SDK 실행기. 이어가기 상태는 `{ sdkSessionId }`다. */
+export function createClaudeSdkRunner(deps: ClaudeSdkRunnerDeps): Runner {
+  return {
+    id: CLAUDE_SDK_RUNNER_ID,
+    limits: [],
+    open: (params) => new ClaudeSdkSession(deps, params),
+  };
+}

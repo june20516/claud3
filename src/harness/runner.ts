@@ -24,8 +24,11 @@ export type ToolPermissionRequest = {
 
 export type ToolPermissionDecision = { behavior: "allow" } | { behavior: "deny"; message: string };
 
-/** spec 2에서 정한다 */
-export type McpServerSpec = unknown;
+/** 실행기가 붙일 외부 MCP 서버. 하네스 도구는 여기가 아니라 `tools`로 넘긴다. 자세한 모양은 spec 2에서 정한다 */
+export type McpServerSpec =
+  | { type?: "stdio"; command: string; args?: string[]; env?: Record<string, string> }
+  | { type: "sse"; url: string; headers?: Record<string, string> }
+  | { type: "http"; url: string; headers?: Record<string, string> };
 
 export interface RunnerConfig {
   systemAppend: string;
@@ -41,6 +44,8 @@ export interface RunnerConfig {
 export interface RunnerCallbacks {
   canUseTool(request: ToolPermissionRequest): Promise<ToolPermissionDecision>;
   hook(point: HookPoint, input: HookInput): Promise<HookOutcome>;
+  /** 그 지점 처리기들의 시간 제한(ms). 실행기가 자기 훅 시간 제한에 넣는다. 분배기 `timeoutMs`를 잇는다 */
+  hookTimeoutMs?(point: HookPoint): number | undefined;
 }
 
 export interface RunnerOpenParams {

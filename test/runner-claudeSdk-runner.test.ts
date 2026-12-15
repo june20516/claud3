@@ -1,0 +1,546 @@
+import type {
+  CanUseTool,
+  HookCallbackMatcher,
+  ModelInfo,
+  Options,
+  PermissionMode as SdkPermissionMode,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import { describe, expect, it, vi, type Mock } from "vitest";
+import type { PermissionMode, RunnerEvent } from "../src/harness/events.js";
+import type { RunnerCallbacks, RunnerConfig, RunnerOpenParams, RunnerState } from "../src/harness/runner.js";
+import type { HarnessTool } from "../src/harness/tools.js";
+import { createClaudeSdkRunner, type QueryFn } from "../src/runner/claudeSdk/runner.js";
+
+interface FakeCall {
+  options: Options;
+  prompts: string[];
+  interrupt: Mock<() => Promise<void>>;
+  setModel: Mock<(model?: string) => Promise<void>>;
+  supportedModels: Mock<() => Promise<ModelInfo[]>>;
+  setPermissionMode: Mock<(mode: SdkPermissionMode) => Promise<void>>;
+}
+
+const MODEL_LIST = [{ value: "opus", displayName: "Opus", description: "d" }] as ModelInfo[];
+
+function sdkMessage(partial: Record<string, unknown>): SDKMessage {
+  return { uuid: "u", session_id: "s1", parent_tool_use_id: null, ...partial } as unknown as SDKMessage;
+}
+
+function initMessage(sessionId: string, model: string): SDKMessage {
+  return sdkMessage({ type: "system", subtype: "init", session_id: sessionId, model, apiKeySource: "ANTHROPIC_API_KEY" });
+}
+
+function resultMessage(): SDKMessage {
+  return sdkMessage({ type: "result", subtype: "success", is_error: false, result: "ok", total_cost_usd: 0.01 });
+}
+
+/** 입력 하나마다 init, (추가 메시지), result를 돌려주는 가짜 SDK. */
+class FakeSdk {
+  readonly calls: FakeCall[] = [];
+  sessionId = "s1";
+  extraMessages: SDKMessage[] = [];
+  private holdResult: Promise<void> | undefined;
+  private releaseResult: (() => void) | undefined;
+  private throwOnNextInput: Error | undefined;
+  private endOnNextInput = false;
+
+  hold(): void {
+    this.holdResult = new Promise((resolve) => {
+      this.releaseResult = resolve;
+    });
+  }
+
+  release(): void {
+    this.releaseResult?.();
+    this.holdResult = undefined;
+  }
+
+  failOnNextInput(error: Error): void {
+    this.throwOnNextInput = error;
+  }
+
+  endOnNext(): void {
+    this.endOnNextInput = true;
+  }
+
+  get last(): FakeCall {
+    const call = this.calls.at(-1);
+    if (!call) throw new Error("query가 열리지 않았습니다");
+    return call;
+  }
+
+  readonly queryFn: QueryFn = ({ prompt, options }) => {
+    // init이 보고하는 모델. 실제 SDK처럼 setModel 뒤에는 바뀐 모델을 보고한다.
+    let model = options.model ?? "m";
+    const call: FakeCall = {
+      options,
+      prompts: [],
+      interrupt: vi.fn(async () => {}),
+      setModel: vi.fn(async (next?: string) => {
+        model = next ?? "m";
+      }),
+      supportedModels: vi.fn(async () => MODEL_LIST),
+      setPermissionMode: vi.fn(async () => {}),
+    };
+    this.calls.push(call);
+    const sdk = this;
+    async function* run(): AsyncGenerator<SDKMessage, void> {
+      for await (const message of prompt) {
+        call.prompts.push(String((message as SDKUserMessage).message.content));
+        if (sdk.throwOnNextInput) {
+          const error = sdk.throwOnNextInput;
+          sdk.throwOnNextInput = undefined;
+          throw error;
+        }
+        if (sdk.endOnNextInput) {
+          sdk.endOnNextInput = false;
+          return;
+        }
+        yield initMessage(options.resume ?? sdk.sessionId, model);
+        yield* sdk.extraMessages;
+        if (sdk.holdResult) await sdk.holdResult;
+        yield resultMessage();
+      }
+    }
+    return Object.assign(run(), {
+      interrupt: call.interrupt,
+      setModel: call.setModel,
+      supportedModels: call.supportedModels,
+      setPermissionMode: call.setPermissionMode,
+    });
+  };
+}
+
+const ASK_TOOL: HarnessTool = {
+  name: "ask_user",
+  description: "묻는다",
+  inputSchema: { type: "object", properties: {} },
+  handler: async () => ({ text: "답" }),
+};
+
+function baseConfig(overrides: Partial<RunnerConfig> = {}): RunnerConfig {
+  return {
+    systemAppend: "# 인격",
+    tools: [ASK_TOOL],
+    mcpServers: {},
+    disabledBuiltinTools: ["WebSearch"],
+    loadExternalSettings: true,
+    ...overrides,
+  };
+}
+
+interface SetupOptions {
+  config?: Partial<RunnerConfig>;
+  baseOptions?: Options;
+  mode?: PermissionMode;
+  resume?: RunnerState;
+  model?: string;
+  callbacks?: Partial<RunnerCallbacks>;
+}
+
+function setup(options: SetupOptions = {}) {
+  const sdk = new FakeSdk();
+  let mode: PermissionMode = options.mode ?? "default";
+  const canUseTool = vi.fn<RunnerCallbacks["canUseTool"]>(async () => ({ behavior: "allow" }));
+  const hook = vi.fn<RunnerCallbacks["hook"]>(async () => ({}));
+  const runner = createClaudeSdkRunner({
+    queryFn: sdk.queryFn,
+    baseOptions: options.baseOptions ?? {
+      cwd: "/base",
+      settingSources: ["user", "project", "local"],
+      includePartialMessages: true,
+      env: { KEY: "v" },
+    },
+  });
+  const params: RunnerOpenParams = {
+    sessionId: "h-1",
+    cwd: "/work",
+    ...(options.model === undefined ? {} : { model: options.model }),
+    config: baseConfig(options.config),
+    permissionMode: () => mode,
+    ...(options.resume === undefined ? {} : { resume: options.resume }),
+    callbacks: { canUseTool, hook, ...options.callbacks },
+  };
+  const session = runner.open(params);
+  const events: RunnerEvent[] = [];
+  let ended = false;
+  void (async () => {
+    for await (const event of session.events) events.push(event);
+    ended = true;
+  })();
+  return {
+    runner,
+    sdk,
+    session,
+    events,
+    canUseTool,
+    hook,
+    setMode: (next: PermissionMode) => {
+      mode = next;
+    },
+    isEnded: () => ended,
+  };
+}
+
+function ofType<T extends RunnerEvent["type"]>(events: RunnerEvent[], type: T): Extract<RunnerEvent, { type: T }>[] {
+  return events.filter((event): event is Extract<RunnerEvent, { type: T }> => event.type === type);
+}
+
+function sdkCanUseTool(call: FakeCall): CanUseTool {
+  const handler = call.options.canUseTool;
+  if (!handler) throw new Error("canUseTool이 없습니다");
+  return handler;
+}
+
+function firstHook(call: FakeCall, event: "UserPromptSubmit" | "PreCompact" | "Stop"): HookCallbackMatcher {
+  const matcher = call.options.hooks?.[event]?.[0];
+  if (!matcher) throw new Error(`${event} 훅이 없습니다`);
+  return matcher;
+}
+
+describe("createClaudeSdkRunner", () => {
+  it("id는 claude-sdk, limits는 빈 목록", () => {
+    const { runner } = setup();
+    expect(runner.id).toBe("claude-sdk");
+    expect(runner.limits).toEqual([]);
+  });
+
+  describe("구성 옮기기", () => {
+    it("open이 query를 하나 열고 하네스 구성을 SDK 옵션으로 옮긴다", () => {
+      const { sdk } = setup({ model: "opus" });
+      expect(sdk.calls).toHaveLength(1);
+      const options = sdk.last.options;
+      expect(options).toMatchObject({
+        cwd: "/work",
+        model: "opus",
+        env: { KEY: "v" },
+        includePartialMessages: true,
+        settingSources: ["user", "project", "local"],
+        permissionMode: "default",
+        systemPrompt: { type: "preset", preset: "claude_code", append: "# 인격" },
+        allowedTools: ["mcp__harness__ask_user"],
+      });
+      expect(options.disallowedTools).toEqual(["AskUserQuestion", "ExitPlanMode", "TodoWrite", "WebSearch"]);
+      expect(options.mcpServers?.harness).toMatchObject({ type: "sdk", name: "harness" });
+      expect(options).not.toHaveProperty("resume");
+      expect(options).not.toHaveProperty("tools");
+    });
+
+    it("하네스 모드가 auto면 SDK도 auto", () => {
+      const { sdk } = setup({ mode: "auto" });
+      expect(sdk.last.options.permissionMode).toBe("auto");
+    });
+
+    it("plan·acceptEdits도 SDK에는 default로 넘긴다(판단은 canUseTool)", () => {
+      expect(setup({ mode: "plan" }).sdk.last.options.permissionMode).toBe("default");
+      expect(setup({ mode: "acceptEdits" }).sdk.last.options.permissionMode).toBe("default");
+    });
+
+    it("loadExternalSettings가 false면 settingSources는 빈 목록", () => {
+      const { sdk } = setup({ config: { loadExternalSettings: false } });
+      expect(sdk.last.options.settingSources).toEqual([]);
+    });
+
+    it("builtinTools가 있으면 SDK tools로 넘긴다", () => {
+      const { sdk } = setup({ config: { builtinTools: ["WebSearch", "WebFetch"] } });
+      expect(sdk.last.options.tools).toEqual(["WebSearch", "WebFetch"]);
+    });
+
+    it("systemAppend가 비면 append 없이 preset만", () => {
+      const { sdk } = setup({ config: { systemAppend: "" } });
+      expect(sdk.last.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
+    });
+
+    it("하네스 도구가 없으면 harness 서버와 허용 목록을 넣지 않는다", () => {
+      const { sdk } = setup({ config: { tools: [] } });
+      expect(sdk.last.options.mcpServers ?? {}).not.toHaveProperty("harness");
+      expect(sdk.last.options).not.toHaveProperty("allowedTools");
+    });
+
+    it("config.mcpServers와 baseOptions의 허용·금지 목록을 함께 넘긴다", () => {
+      const persona = { type: "stdio" as const, command: "x" };
+      const { sdk } = setup({
+        config: { mcpServers: { persona } },
+        baseOptions: { allowedTools: ["mcp__persona__a"], disallowedTools: ["Bash"] },
+      });
+      expect(sdk.last.options.mcpServers).toMatchObject({ persona });
+      expect(sdk.last.options.allowedTools).toEqual(["mcp__persona__a", "mcp__harness__ask_user"]);
+      expect(sdk.last.options.disallowedTools).toEqual(["Bash", "AskUserQuestion", "ExitPlanMode", "TodoWrite", "WebSearch"]);
+    });
+
+    it("baseOptions의 hooks는 하네스 훅과 함께 둔다", () => {
+      const baseStop = { hooks: [async () => ({})] };
+      const { sdk } = setup({ baseOptions: { hooks: { Stop: [baseStop] } } });
+      expect(sdk.last.options.hooks?.Stop).toHaveLength(2);
+      expect(sdk.last.options.hooks?.Stop?.[0]).toBe(baseStop);
+    });
+  });
+
+  describe("입력과 이벤트", () => {
+    it("send한 글을 SDK 사용자 메시지로 보내고 SDK 메시지를 RunnerEvent로 낸다", async () => {
+      const { sdk, session, events } = setup();
+      sdk.extraMessages = [
+        sdkMessage({
+          type: "assistant",
+          message: { content: [{ type: "tool_use", id: "t1", name: "mcp__harness__ask_user", input: { questions: [] } }] },
+        }),
+      ];
+      session.send({ text: "안녕", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(sdk.last.prompts).toEqual(["안녕"]);
+      expect(ofType(events, "tool_start")[0]).toMatchObject({ toolUseId: "t1", name: "ask_user" });
+    });
+
+    it("compact(지시)는 /compact 지시를, compact()는 /compact를 보낸다", async () => {
+      const { sdk, session, events } = setup();
+      await session.compact("짧게");
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      await session.compact();
+      await vi.waitFor(() => expect(sdk.last.prompts).toEqual(["/compact 짧게", "/compact"]));
+    });
+  });
+
+  describe("이어가기 상태", () => {
+    it("init 전에는 undefined, init의 session_id가 state가 되고 바뀔 때만 runner_state를 낸다", async () => {
+      const { sdk, session, events } = setup();
+      expect(session.state()).toBeUndefined();
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+      expect(session.state()).toEqual({ runnerId: "claude-sdk", value: { sdkSessionId: "s1" } });
+      expect(ofType(events, "runner_state")).toHaveLength(1);
+      expect(events.findIndex((event) => event.type === "runner_state")).toBe(0);
+      expect(sdk.calls).toHaveLength(1);
+    });
+
+    it("resume 상태의 sdkSessionId로 SDK resume을 연다", () => {
+      const { sdk, session } = setup({ resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s9" } } });
+      expect(sdk.last.options.resume).toBe("s9");
+      expect(session.state()).toEqual({ runnerId: "claude-sdk", value: { sdkSessionId: "s9" } });
+    });
+
+    it("다른 실행기의 상태나 모양이 다른 값이면 resume 없이 연다", () => {
+      expect(setup({ resume: { runnerId: "other", value: { sdkSessionId: "s9" } } }).sdk.last.options).not.toHaveProperty("resume");
+      expect(setup({ resume: { runnerId: "claude-sdk", value: "s9" } }).sdk.last.options).not.toHaveProperty("resume");
+    });
+  });
+
+  describe("권한", () => {
+    const toolOptions = (extra: Record<string, unknown> = {}) =>
+      ({ signal: new AbortController().signal, toolUseID: "t1", ...extra }) as Parameters<CanUseTool>[2];
+
+    it("canUseTool → callbacks.canUseTool(접두어 뗀 이름, 요약, signal), allow는 updatedInput과 함께", async () => {
+      const { sdk, canUseTool } = setup();
+      const options = toolOptions();
+      const result = await sdkCanUseTool(sdk.last)("Bash", { command: "rm -rf x" }, options);
+      expect(canUseTool).toHaveBeenCalledWith({
+        toolName: "Bash",
+        toolUseId: "t1",
+        input: { command: "rm -rf x" },
+        summary: "rm -rf x",
+        signal: options.signal,
+      });
+      expect(result).toEqual({ behavior: "allow", updatedInput: { command: "rm -rf x" } });
+    });
+
+    it("deny → SDK deny와 message", async () => {
+      const { sdk, canUseTool } = setup();
+      canUseTool.mockResolvedValueOnce({ behavior: "deny", message: "안 돼요" });
+      const result = await sdkCanUseTool(sdk.last)("mcp__harness__ask_user", {}, toolOptions());
+      expect(canUseTool.mock.calls[0]?.[0]).toMatchObject({ toolName: "ask_user" });
+      expect(result).toEqual({ behavior: "deny", message: "안 돼요" });
+    });
+
+    it("서브에이전트가 부른 도구면 agentId(부른 Agent 도구의 id)를 붙인다", async () => {
+      const { sdk, session, events, canUseTool } = setup();
+      sdk.extraMessages = [
+        sdkMessage({
+          type: "assistant",
+          message: { content: [{ type: "tool_use", id: "a1", name: "Agent", input: { description: "d", subagent_type: "x" } }] },
+        }),
+        sdkMessage({
+          type: "assistant",
+          parent_tool_use_id: "a1",
+          message: { content: [{ type: "tool_use", id: "t1", name: "Write", input: { file_path: "/f" } }] },
+        }),
+      ];
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      await sdkCanUseTool(sdk.last)("Write", { file_path: "/f" }, toolOptions());
+      expect(canUseTool.mock.calls[0]?.[0]).toMatchObject({ toolUseId: "t1", agentId: "a1" });
+    });
+
+    it("하네스 모드가 auto로 바뀌면 다음 send 전에 SDK 모드를 auto로, 벗어나면 default로 바꾼다", async () => {
+      const { sdk, session, events, setMode } = setup();
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(sdk.last.setPermissionMode).not.toHaveBeenCalled();
+
+      // 모드를 바꿀 때 이미 SDK에 들어간 입력 수를 적어, 변경이 다음 입력보다 먼저인지 본다.
+      const promptsAtModeChange: number[] = [];
+      sdk.last.setPermissionMode.mockImplementation(async () => {
+        promptsAtModeChange.push(sdk.last.prompts.length);
+      });
+      setMode("auto");
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+      expect(sdk.last.setPermissionMode).toHaveBeenCalledWith("auto");
+      expect(promptsAtModeChange).toEqual([1]);
+
+      setMode("plan");
+      session.send({ text: "c", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(3));
+      expect(sdk.last.setPermissionMode.mock.calls).toEqual([["auto"], ["default"]]);
+      expect(sdk.last.prompts).toEqual(["a", "b", "c"]);
+    });
+
+    it("SDK 모드 변경이 실패하면 error 이벤트를 내고 입력은 그대로 보낸다", async () => {
+      const { sdk, session, events, setMode } = setup();
+      sdk.last.setPermissionMode.mockRejectedValueOnce(new Error("no auto"));
+      setMode("auto");
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(ofType(events, "error")[0]?.message).toContain("no auto");
+      expect(sdk.last.prompts).toEqual(["a"]);
+    });
+  });
+
+  describe("훅", () => {
+    it("UserPromptSubmit은 하네스 세션 id와 보낸 입력의 source로 callbacks.hook을 부른다", async () => {
+      const { sdk, session, hook } = setup();
+      session.send({ text: "보고", source: "injected" });
+      const callback = firstHook(sdk.last, "UserPromptSubmit").hooks[0]!;
+      const input = { session_id: "s1", transcript_path: "/t", cwd: "/work", hook_event_name: "UserPromptSubmit", prompt: "보고" };
+      await callback(input as Parameters<typeof callback>[0], undefined, { signal: new AbortController().signal });
+      expect(hook).toHaveBeenCalledWith("UserPromptSubmit", {
+        point: "UserPromptSubmit",
+        sessionId: "h-1",
+        cwd: "/work",
+        prompt: "보고",
+        source: "injected",
+      });
+    });
+
+    it("보내지 않은 글(SDK가 넣은 입력)은 injected", async () => {
+      const { sdk, session, hook } = setup();
+      session.send({ text: "사람", source: "human" });
+      const callback = firstHook(sdk.last, "UserPromptSubmit").hooks[0]!;
+      const input = { session_id: "s1", transcript_path: "/t", cwd: "/work", hook_event_name: "UserPromptSubmit", prompt: "작업 알림" };
+      await callback(input as Parameters<typeof callback>[0], undefined, { signal: new AbortController().signal });
+      expect(hook.mock.calls[0]?.[1]).toMatchObject({ source: "injected" });
+    });
+
+    it("PreCompact 훅의 SDK timeout은 callbacks.hookTimeoutMs 값", () => {
+      const { sdk } = setup({ callbacks: { hookTimeoutMs: (point) => (point === "PreCompact" ? 25_000 : undefined) } });
+      expect(firstHook(sdk.last, "PreCompact").timeout).toBe(25);
+    });
+  });
+
+  describe("모델·중단", () => {
+    it("setModel은 query에 넘기고 재연결 때 그 모델로 연다", async () => {
+      const { sdk, session, events } = setup();
+      await session.setModel("haiku");
+      expect(sdk.last.setModel).toHaveBeenCalledWith("haiku");
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      sdk.failOnNextInput(new Error("died"));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      expect(sdk.last.options.model).toBe("haiku");
+    });
+
+    it("listModels는 SDK 모델 목록을 ModelOption으로", async () => {
+      const { session } = setup();
+      await expect(session.listModels()).resolves.toEqual([{ id: "opus", label: "Opus", description: "d" }]);
+    });
+
+    it("interrupt: 턴 중이면 query.interrupt, 실패는 error 이벤트", async () => {
+      const { sdk, session, events } = setup();
+      sdk.hold();
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(sdk.last.prompts).toEqual(["a"]));
+      sdk.last.interrupt.mockRejectedValueOnce(new Error("transport closed"));
+      await expect(session.interrupt()).resolves.toBeUndefined();
+      expect(sdk.last.interrupt).toHaveBeenCalled();
+      expect(ofType(events, "error")[0]?.message).toContain("transport closed");
+      sdk.release();
+    });
+
+    it("interrupt: 턴이 없으면 query.interrupt를 부르지 않는다", async () => {
+      const { sdk, session } = setup();
+      await session.interrupt();
+      expect(sdk.last.interrupt).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("재연결", () => {
+    it("반복이 던지면 error를 내고 SDK 세션 id로 한 번 다시 연다(새 harness 서버 인스턴스)", async () => {
+      const { sdk, session, events } = setup();
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      sdk.failOnNextInput(new Error("process died"));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+
+      expect(ofType(events, "error")[0]?.message).toContain("process died");
+      expect(sdk.calls[1]?.options.resume).toBe("s1");
+      expect(sdk.calls[1]?.options.mcpServers?.harness).not.toBe(sdk.calls[0]?.options.mcpServers?.harness);
+
+      session.send({ text: "c", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(3));
+      expect(sdk.calls[1]?.prompts).toEqual(["c"]);
+    });
+
+    it("턴 중에 끊기면 error 뒤에 isError turn_end로 턴을 닫는다", async () => {
+      const { sdk, session, events } = setup({ resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } } });
+      sdk.failOnNextInput(new Error("died"));
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      expect(events.map((event) => event.type)).toEqual(["error", "turn_end"]);
+      expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
+    });
+
+    it("반복이 그냥 끝나도 연결이 끊긴 것으로 본다", async () => {
+      const { sdk, session, events } = setup({ resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } } });
+      sdk.endOnNext();
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      expect(ofType(events, "error")[0]?.message).toBe("SDK 연결이 종료되었습니다");
+    });
+
+    it("다시 연 뒤 또 던지면 error를 내고 이벤트를 끝낸다(재시도 없음)", async () => {
+      const { sdk, session, events, isEnded } = setup({ resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } } });
+      sdk.failOnNextInput(new Error("first"));
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      sdk.failOnNextInput(new Error("second"));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(isEnded()).toBe(true));
+      expect(sdk.calls).toHaveLength(2);
+      expect(ofType(events, "error").map((event) => event.message)).toEqual(["first", "second"]);
+    });
+
+    it("SDK 세션 id를 모르면 다시 열지 않고 이벤트를 끝낸다", async () => {
+      const { sdk, session, isEnded } = setup();
+      sdk.failOnNextInput(new Error("boom"));
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(isEnded()).toBe(true));
+      expect(sdk.calls).toHaveLength(1);
+    });
+  });
+
+  describe("close", () => {
+    it("이벤트 반복을 끝내고 이후 send는 무시한다", async () => {
+      const { sdk, session, isEnded } = setup();
+      await session.close();
+      await vi.waitFor(() => expect(isEnded()).toBe(true));
+      session.send({ text: "a", source: "human" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(sdk.last.prompts).toEqual([]);
+      expect(sdk.calls).toHaveLength(1);
+    });
+  });
+});
