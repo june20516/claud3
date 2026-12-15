@@ -1,4 +1,4 @@
-/** 훅 지점 타입 (spec 5절). 분배기는 Task 3에서 이 파일에 더한다. */
+/** 훅 지점 타입과 분배기 (spec 5절). */
 
 export type HookPoint =
   | "SessionStart"
@@ -46,3 +46,60 @@ export interface HookHandler {
 }
 
 export type HookHandlers = Partial<Record<HookPoint, HookHandler>>;
+
+export interface HookDispatcher {
+  add(handlers: HookHandlers): void;
+  run(input: HookInput, signal: AbortSignal): Promise<HookOutcome>;
+  timeoutMs(point: HookPoint): number | undefined;
+}
+
+/**
+ * 지점마다 등록 순서대로 처리기를 직렬로 부르고 결과를 합친다.
+ * 처리기 하나가 던져도 나머지는 계속 부르며, 경고는 지점별로 한 번만 낸다.
+ */
+export function createHookDispatcher(onWarning: (message: string) => void): HookDispatcher {
+  const handlersByPoint = new Map<HookPoint, HookHandler[]>();
+  const warnedPoints = new Set<HookPoint>();
+
+  function warnOnce(point: HookPoint, error: unknown): void {
+    if (warnedPoints.has(point)) return;
+    warnedPoints.add(point);
+    const message = error instanceof Error ? error.message : String(error);
+    onWarning(`훅 처리기 실패(${point}): ${message}`);
+  }
+
+  return {
+    add(handlers) {
+      for (const point of Object.keys(handlers) as HookPoint[]) {
+        const handler = handlers[point];
+        if (!handler) continue;
+        handlersByPoint.set(point, [...(handlersByPoint.get(point) ?? []), handler]);
+      }
+    },
+
+    async run(input, signal) {
+      const contexts: string[] = [];
+      let block: HookOutcome["block"];
+      for (const handler of handlersByPoint.get(input.point) ?? []) {
+        try {
+          const outcome = await handler.run(input, signal);
+          block ??= outcome.block;
+          if (outcome.additionalContext) contexts.push(outcome.additionalContext);
+        } catch (error) {
+          warnOnce(input.point, error);
+        }
+      }
+      const result: HookOutcome = {};
+      if (block) result.block = block;
+      if (contexts.length > 0) result.additionalContext = contexts.join("\n\n");
+      return result;
+    },
+
+    timeoutMs(point) {
+      const values = (handlersByPoint.get(point) ?? [])
+        .map((handler) => handler.timeoutMs)
+        .filter((value): value is number => value !== undefined);
+      return values.length > 0 ? Math.max(...values) : undefined;
+    },
+  };
+}

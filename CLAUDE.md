@@ -17,7 +17,7 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 | `src/asyncQueue.ts` | SDK로 보내는 입력 대기열 |
 | `src/harness/events.ts` | 하네스 이벤트 타입(`HarnessEvent`·`RunnerEvent`), 하네스 `PermissionMode`, `TokenUsage`. SDK 타입을 import하지 않는다 (I/O 없음) |
 | `src/harness/runner.ts` | `Runner` 계약(`RunnerOpenParams`·`RunnerConfig`·`RunnerCallbacks`·`RunnerSession`)과 상태·입력·권한 요청 타입 (타입만) |
-| `src/harness/hooks.ts` | 훅 지점·입력·결과·처리기 타입 (타입만, 분배기는 뒤 task에서 더함) |
+| `src/harness/hooks.ts` | 훅 지점·입력·결과·처리기 타입과 분배기 `createHookDispatcher`(지점마다 처리기를 `add` 순서대로 직렬 호출, `additionalContext`는 빈 줄로 잇고 `block`은 첫 값을 남김, 처리기 예외는 지점별 한 번 경고하고 나머지는 계속, `timeoutMs`는 지점 최댓값) |
 | `src/harness/pricing.ts` | 모델별 가격표와 `estimateCostUsd`(같은 키 → 가장 긴 접두어 → Opus 5.5 가격) (I/O 없음) |
 | `src/permissionModes.ts` | 권한 모드 목록·순환·파싱과 설명 문구 |
 | `src/session.ts` | `query()` 수명, 한 번에 한 턴씩 입력, 중단, 재연결, 모델 변경·목록, 세션 교체, 권한 위임, 권한 모드 반영·변경, plan 계획 승인, resume 시 이전 대화 불러오기(`history` 이벤트), AskUserQuestion 답 위임(`askUser`), 연결(시작·replace·재연결)마다 불러 옵션에 얹는 `connectOptions`(연결마다 새 인스턴스가 필요한 MCP 서버용). 화면을 모른다 |
