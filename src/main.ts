@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs as parseNodeArgs } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { createClaudeSdkRunner } from "./runner/claudeSdk/runner.js";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
 import { buildBaseOptions } from "./config.js";
@@ -233,6 +234,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           },
         }),
   });
+  // 인격 조사 세션은 사용자 설정·인격 훅과 섞이지 않게 기본 옵션만 쓴다. API 키는 env로만 넘긴다.
+  const researchRunner = createClaudeSdkRunner({ queryFn: query, baseOptions: { env, persistSession: false } });
   const historyFile = join(configDir(), "history");
   const ui: ChatUi =
     shouldUsePlainUi({
@@ -280,7 +283,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           },
         }),
       createPersona: (name, io) =>
-        createPersona(name, io, { queryFn: query, modelClient, env, onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)), clock: () => new Date() }),
+        createPersona(name, io, { runner: researchRunner, modelClient, onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)), clock: () => new Date() }),
     },
     ...(startupCommand === undefined ? {} : { startupCommand }),
     readWorkspace: () => readWorkspaceInfo({ cwd: process.cwd() }),
