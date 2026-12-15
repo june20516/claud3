@@ -90,10 +90,16 @@ describe("growthDisabledMessage", () => {
 });
 
 describe("createGrowthCommands", () => {
-  function setup(file: GrowthFile, undoResult: UndoResult = { ok: true }, answer: string | null = "되돌리기") {
+  function setup(
+    file: GrowthFile,
+    undoResult: UndoResult = { ok: true },
+    answer: string | null = "되돌리기",
+    disk: GrowthFile = file,
+  ) {
     const tracker = {
       current: () => file,
       sessionConflicts: () => [],
+      readChange: vi.fn(async (id: string) => disk.changes.find((item) => item.id === id)),
       undo: vi.fn(async (_id: string) => undoResult),
     };
     const growth = createGrowthCommands({ tracker, displayName: "유리" });
@@ -131,6 +137,32 @@ describe("createGrowthCommands", () => {
       expect(tracker.undo).not.toHaveBeenCalled();
       expect(printed).toEqual(["그런 변경이 없어요."]);
     }
+  });
+
+  it("메모리에는 없고 다른 창이 디스크에 쓴 묶음도 디스크에서 찾아 되돌린다", async () => {
+    const { growth, tracker, ask, io, printed } = setup(fileWith([]), { ok: true }, "되돌리기", file);
+    await growth.undo("g-1", io);
+    expect(tracker.readChange).toHaveBeenCalledWith("g-1");
+    expect(ask.mock.calls[0]![0].questions[0]!.question).toBe('이 변경을 되돌릴까요? 12-05 "말투가 부드러워졌어요"');
+    expect(tracker.undo).toHaveBeenCalledWith("g-1");
+    expect(printed).toEqual(["되돌렸어요. 다음 세션부터 반영돼요."]);
+  });
+
+  it("메모리에는 있어도 디스크에서 이미 되돌렸으면 없다고 알린다", async () => {
+    const reverted = fileWith([change("g-1", "m", [setSummary], { revertedAt: APPROVED_AT })]);
+    const { growth, tracker, ask, io, printed } = setup(file, { ok: true }, "되돌리기", reverted);
+    await growth.undo("g-1", io);
+    expect(ask).not.toHaveBeenCalled();
+    expect(tracker.undo).not.toHaveBeenCalled();
+    expect(printed).toEqual(["그런 변경이 없어요."]);
+  });
+
+  it("디스크를 읽지 못하면 이유를 보이고 묻지 않는다", async () => {
+    const { growth, tracker, ask, io, printed } = setup(file);
+    tracker.readChange.mockRejectedValueOnce(new Error("잠금 실패"));
+    await growth.undo("g-1", io);
+    expect(ask).not.toHaveBeenCalled();
+    expect(printed).toEqual(["되돌리지 못했어요: 잠금 실패"]);
   });
 
   it("질문 뒤 다른 창이 먼저 되돌렸으면(missing) 없다고 알린다", async () => {

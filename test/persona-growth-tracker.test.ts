@@ -559,6 +559,29 @@ describe("undo", () => {
     expect(writeCurrent.mock.calls[0]?.[0].summary).toBe(PROFILE.summary);
   });
 
+  it("readChange는 디스크를 다시 읽어 다른 창이 승인한 묶음을 찾고, 그 묶음을 되돌릴 수 있다", async () => {
+    const disk = fakeDisk(emptyGrowthFile());
+    const other = setup(emptyGrowthFile(), { disk, idPrefix: "other" });
+    const mine = setup(emptyGrowthFile(), { disk });
+    await other.tracker.approve({ message: "다른 창", ops: [summarySet("B")], evidence: [], userReply: null });
+    expect(mine.tracker.current().changes).toEqual([]);
+
+    const found = await mine.tracker.readChange("other-1");
+    expect(found?.message).toBe("다른 창");
+    expect(mine.tracker.current().changes).toHaveLength(1);
+    expect(mine.tracker.latestProfile().summary).toBe("B");
+    await expect(mine.tracker.readChange("없음")).resolves.toBeUndefined();
+
+    await expect(mine.tracker.undo("other-1")).resolves.toEqual({ ok: true });
+    expect(disk.file.changes[0]?.revertedAt).toBe(AT);
+  });
+
+  it("readChange는 디스크를 읽지 못하면 던진다", async () => {
+    const { tracker, disk } = setup(initial);
+    disk.error = new Error("잠금 실패");
+    await expect(tracker.readChange("g-1")).rejects.toThrow("잠금 실패");
+  });
+
   it("없는 id나 이미 되돌린 id면 missing", async () => {
     const { tracker } = setup(initial);
 

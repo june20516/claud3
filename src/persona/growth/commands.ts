@@ -1,6 +1,7 @@
 import { askOne, errorReason } from "../create.js";
 import type { PersonaCreateIo } from "../create.js";
 import { formatGrowthReport, growthDisabledMessage, messagePreview, shortDate } from "./report.js";
+import type { ChangeSet } from "./ledger.js";
 import type { GrowthTracker } from "./tracker.js";
 
 // 되돌리기(undo)는 숨은 비상구다(spec 4.6). /help·/growth 출력·사용법에 내지 않는다.
@@ -11,7 +12,7 @@ export interface PersonaGrowth {
 }
 
 export interface GrowthCommandsDeps {
-  tracker: Pick<GrowthTracker, "current" | "sessionConflicts" | "undo">;
+  tracker: Pick<GrowthTracker, "current" | "sessionConflicts" | "undo" | "readChange">;
   displayName: string;
 }
 
@@ -24,7 +25,14 @@ export function createGrowthCommands(deps: GrowthCommandsDeps): PersonaGrowth {
   const { tracker, displayName } = deps;
 
   async function undo(changeId: string, io: PersonaCreateIo): Promise<void> {
-    const change = tracker.current().changes.find((item) => item.id === changeId);
+    // 다른 창이 승인·되돌린 것도 보이게 디스크에서 찾는다.
+    let change: ChangeSet | undefined;
+    try {
+      change = await tracker.readChange(changeId);
+    } catch (error) {
+      io.print(`되돌리지 못했어요: ${errorReason(error)}`);
+      return;
+    }
     if (change === undefined || change.revertedAt !== undefined) {
       io.print(MISSING_MESSAGE);
       return;

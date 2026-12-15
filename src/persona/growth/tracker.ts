@@ -72,6 +72,8 @@ export interface GrowthTracker {
   decline(detail: string): Promise<CommitResult>;
   withdraw(reason: string): Promise<CommitResult>;
   undo(changeId: string): Promise<UndoResult>;
+  /** 디스크를 다시 읽어 메모리 상태로 삼고 그 묶음을 찾는다(되돌린 것 포함). 다른 창이 승인한 묶음도 보인다. 읽기 실패는 던진다. */
+  readChange(changeId: string): Promise<ChangeSet | undefined>;
 }
 
 /** 초안 생성을 시작할 때의 상태. 그사이 결정·승인·되돌리기가 있었는지 본다. */
@@ -339,6 +341,14 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
     return found ? { ok: true } : { ok: false, kind: "missing" };
   }
 
+  function readChange(changeId: string): Promise<ChangeSet | undefined> {
+    return serialize(async () => {
+      // 같은 객체를 돌려주는 mutate라 쓰지 않고 잠금 안에서 디스크만 읽는다.
+      adopt(await update((file) => file));
+      return state.changes.find((change) => change.id === changeId);
+    });
+  }
+
   return {
     current: () => state,
     sessionProfile: () => session.profile,
@@ -352,5 +362,6 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
     decline,
     withdraw,
     undo,
+    readChange,
   };
 }
