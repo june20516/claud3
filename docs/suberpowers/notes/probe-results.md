@@ -42,3 +42,19 @@
    - 짧은 서브에이전트라 `agentProgressSummaries`의 `summary`는 오지 않았다.
 3. **출력 파일**: 백그라운드 셸의 `output_file`은 실행 중에 계속 채워진다(셸이 끝나기 전 8.4초에 메인 모델이 `Read`로 tick 1~5를 읽음). 끝나면 `[exited with code 0]` 줄이 붙는다. 서브에이전트의 `output_file`은 `~/.claude/projects/<프로젝트>/<세션>/subagents/agent-<task_id>.jsonl`로 가는 심볼릭 링크다. 즉 `task_id`가 agentId이고 `getSubagentMessages(sessionId, task_id)`로 기록을 읽을 수 있다.
 4. **턴과 작업의 관계**: 백그라운드 셸은 턴이 끝난 뒤(`result` 이후)에도 이어서 돌았고, 끝나자 `task_updated`·`task_notification`·`background_tasks_changed []`가 다음 입력 전에 왔다.
+
+## 하네스 분리 확인 (2026-12-15)
+
+GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratchpad의 버릴 스크립트로 `claude-haiku-5-5`에 네 번 물었다(SDK 0.3.306, `claude_code` preset, `maxTurns: 1`). 앱 설정 파일은 `settings` 옵션(파일 경로)으로 넘기고, 그 안의 `UserPromptSubmit` 훅이 표시 파일을 만들고 `코드 단어: CHARLIE-HOOK`를 출력하게 했다. 프로젝트 폴더마다 다른 코드 단어를 넣고, 모델에게 보이는 코드 단어와 전역 `~/.claude/CLAUDE.md`에만 있는 "Git 절대 규칙" 제목이 보이는지 물었다. 비용은 네 번 합쳐 약 $0.006.
+
+| 실행 | settingSources | 프로젝트 파일 | 훅 실행 | 보인 코드 단어 | Git 절대 규칙 | 플러그인·스킬·MCP |
+|---|---|---|---|---|---|---|
+| A | `["project"]` | `AGENTS.md` | 예 | ALPHA-AGENTS, CHARLIE-HOOK | 아니오 | 기본 플러그인 3개, 스킬 18, MCP 0 |
+| B | `["project"]` | `CLAUDE.md` | 예 | BRAVO-CLAUDE, CHARLIE-HOOK | 아니오 | 같음 |
+| C | `["project"]` | 둘 다 | 예 | BRAVO-CLAUDE, CHARLIE-HOOK | 아니오 | 같음 |
+| D | `["user","project"]` | `AGENTS.md` | 예 | ALPHA-AGENTS, CHARLIE-HOOK | 예 | 플러그인 11개, 스킬 76, user MCP 5개 |
+
+1. **`settings`로 넘긴 훅**: `settingSources`와 상관없이 실행되고, 출력이 맥락으로 들어간다. 앱 훅 저장소를 엔진에 그대로 맡길 수 있다.
+2. **user 빼기**: `"user"`를 빼면 `~/.claude/CLAUDE.md`, 사용자 플러그인, 사용자 MCP가 실리지 않는다. 남는 것은 엔진에 딸린 기본 플러그인(`cc-plugin-agents-md`·`cc-plugin-telemetry`·`cc-plugin-plugin-authoring`, `~/.claude/plugins/store/*_builtin-*.json`)과 기본 스킬 18개·명령 51개다.
+3. **`AGENTS.md`**: 기본 플러그인 `cc-plugin-agents-md`가 읽는다. 단 같은 디렉터리에 `CLAUDE.md`가 있으면 `CLAUDE.md`만 읽고 `AGENTS.md`는 읽지 않는다(C). 둘 다 읽으려면 앱이 직접 읽어 넣어야 한다.
+4. 판별 일부(코드 단어, Git 절대 규칙)는 모델 답에 기댄다. D의 대조군에서 "예"가 나와 판별이 동작함을 확인했다. 훅 실행은 표시 파일로 확인했다.
