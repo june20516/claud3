@@ -7,7 +7,7 @@ import type { Runner, ToolPermissionDecision } from "../harness/runner.js";
 import { createSubmitResearchTool } from "../harness/tools.js";
 import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../types.js";
 import { isRecord } from "./guards.js";
-import { DIRECTIONS, isValidPersonaName, parseDraft, validateProfile } from "./profile.js";
+import { DIRECTIONS, isValidPersonaName, parseDraft, rejectedDraftFields, validateProfile } from "./profile.js";
 import type { PersonaDraft, WorkHours } from "./profile.js";
 import { DIRECTION_LABELS } from "./prompt.js";
 import { loadProfile, personasDir, saveProfile } from "./store.js";
@@ -46,11 +46,13 @@ const RESEARCH_MAX_COST_USD = 0.5;
 /** WebSearch는 토큰 비용 밖에 호출마다 따로 청구되므로 추정에 더한다. */
 const WEB_SEARCH_COST_USD = 0.01;
 const RESEARCH_ALREADY_DONE_MESSAGE = "조사가 이미 끝났습니다. 더 제출하지 않아도 됩니다";
-const RESEARCH_INVALID_MESSAGE = "결과 형식이 맞지 않습니다. 필드를 가진 객체로 다시 제출해 주세요";
+/** interrupt 뒤 turn_end를 기다리는 최대 시간(ms) */
+const INTERRUPT_WAIT_MS = 5000;
+const RESEARCH_EMPTY_MESSAGE = "내용이 비었습니다. 조사한 필드를 채워 다시 제출해 주세요";
+const RESEARCH_INVALID_MESSAGE = "결과 형식이 맞지 않습니다. 형식에 맞게 다시 제출해 주세요";
 const RESEARCH_TOOLS = ["WebSearch", "WebFetch"];
 const SUBMIT_RESEARCH = "submit_research";
 const RESEARCH_REASONS = { budget: "error_max_budget_usd", toolCalls: "error_max_turns", noResult: "no_result",
-  turnError: "turn_error",
   disconnected: "disconnected",
 } as const;
 const GENERATION_MODEL = "claude-opus-5-5";
@@ -235,6 +237,23 @@ export function linkedAbortController(signal: AbortSignal): AbortController {
 }
 
 /** 조사가 결과를 내지 못했을 때. 쓴 비용도 함께 담는다. reason은 실패 안내 문구에 그대로 들어간다. */
+const FAILURE_TEXTS: Record<string, string> = {
+  error_max_turns: "도구 호출 횟수 초과",
+  error_max_budget_usd: "예산 초과",
+  no_result: "결과를 내지 않음",
+  disconnected: "연결이 끊김",
+  aborted: "취소됨",
+};
+const TURN_ERROR_PREFIX = "turn_error: ";
+
+/** 조사 실패 코드를 사용자에게 보일 한국어 문구로 바꾼다. */
+export function describeResearchFailure(reason: string): string {
+  if (reason.startsWith(TURN_ERROR_PREFIX)) {
+    return `오류: ${reason.slice(TURN_ERROR_PREFIX.length)}`;
+  }
+  return FAILURE_TEXTS[reason] ?? reason;
+}
+
 export class ResearchError extends Error {
   constructor(
     readonly reason: string,
@@ -268,6 +287,16 @@ export async function researchPersona(
     stopped = true;
     interrupt();
   });
+  const rejectSubmission = (value: unknown): string | undefined => {
+    if (!isRecord(value)) {
+      return RESEARCH_INVALID_MESSAGE;
+    }
+    const rejected = rejectedDraftFields(value);
+    if (rejected.length > 0) {
+      return `${RESEARCH_INVALID_MESSAGE} (형식이 맞지 않는 필드: ${rejected.join(", ")})`;
+    }
+    return Object.keys(parseDraft(value)).length === 0 ? RESEARCH_EMPTY_MESSAGE : undefined;
+  };
   const session = deps.runner.open({
     sessionId: randomUUID(),
     cwd: process.cwd(),
@@ -280,8 +309,9 @@ export async function researchPersona(
             if (stopped) {
               return { text: RESEARCH_ALREADY_DONE_MESSAGE };
             }
-            if (!isRecord(value)) {
-              return { text: RESEARCH_INVALID_MESSAGE, isError: true };
+            const rejection = rejectSubmission(value);
+            if (rejection !== undefined) {
+              return { text: rejection, isError: true };
             }
             return submitTool.handler(value, toolSignal);
           },
@@ -295,7 +325,16 @@ export async function researchPersona(
     permissionMode: () => "default",
     callbacks: { canUseTool: decideResearchTool, hook: async () => ({}) },
   });
+  /** interrupt 뒤 turn_end를 기다리는 한도. interrupt를 처음 부를 때 타이머가 시작된다. */
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let startDeadline: () => void = () => {};
+  const deadline = new Promise<"timeout">((resolve) => {
+    startDeadline = () => {
+      deadlineTimer ??= setTimeout(() => resolve("timeout"), INTERRUPT_WAIT_MS);
+    };
+  });
   function interrupt(): void {
+    startDeadline();
     void session.interrupt().catch(() => {});
   }
   const stop = (reason?: string): void => {
@@ -331,7 +370,13 @@ export async function researchPersona(
       throw new ResearchError("aborted", 0);
     }
     session.send({ text: researchRequest(input), source: "human" });
-    for await (const event of session.events) {
+    const events = session.events[Symbol.asyncIterator]();
+    for (;;) {
+      const next = await Promise.race([events.next(), deadline]);
+      if (next === "timeout" || next.done === true) {
+        break;
+      }
+      const event = next.value;
       if (event.type === "tool_start" && event.name !== SUBMIT_RESEARCH && !stopped) {
         toolCalls += 1;
         if (event.name === "WebSearch") {
@@ -365,6 +410,7 @@ export async function researchPersona(
     throw error;
   } finally {
     signal.removeEventListener("abort", interrupt);
+    clearTimeout(deadlineTimer);
     await session.close();
   }
   const costUsd = estimatedUsd();
@@ -376,7 +422,7 @@ export async function researchPersona(
     throw new ResearchError(exceeded, costUsd);
   }
   if (turnError !== undefined) {
-    throw new ResearchError(`${RESEARCH_REASONS.turnError}: ${turnError}`, costUsd);
+    throw new ResearchError(`${TURN_ERROR_PREFIX}${turnError}`, costUsd);
   }
   throw new ResearchError(turnEnded ? RESEARCH_REASONS.noResult : RESEARCH_REASONS.disconnected, costUsd);
 }
@@ -615,7 +661,7 @@ export async function askOne(io: PersonaCreateIo, header: string, text: string, 
 
 export function errorReason(error: unknown): string {
   if (error instanceof ResearchError) {
-    return error.reason;
+    return describeResearchFailure(error.reason);
   }
   if (error instanceof ModelCallError) {
     return error.reason;

@@ -245,6 +245,16 @@ const DRAFT_FIELD_CHECKS: Record<keyof PersonaDraft, (value: unknown, issues: Is
 };
 
 /** 조사 결과처럼 믿을 수 없는 값에서 형식이 맞는 최상위 필드만 남긴다. */
+/** parseDraft가 버릴 필드 이름(있는데 형식이 틀린 것). 모르는 필드는 세지 않는다. */
+export function rejectedDraftFields(value: unknown): string[] {
+  if (!isRecord(value)) {
+    return [];
+  }
+  return Object.entries(DRAFT_FIELD_CHECKS)
+    .filter(([key, check]) => key in value && !isFieldValid((issues) => check(value[key], issues)))
+    .map(([key]) => key);
+}
+
 export function parseDraft(value: unknown): PersonaDraft {
   if (!isRecord(value)) {
     return {};

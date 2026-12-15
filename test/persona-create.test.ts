@@ -1,12 +1,15 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   answersToDraft,
   buildSurveyQuestions,
   createPersona,
+  describeResearchFailure,
   parseResearchInput,
+  researchPersona,
+  ResearchError,
 } from "../src/persona/create.js";
 import type { PersonaCreateDeps, PersonaCreateIo } from "../src/persona/create.js";
 import type { ModelClient, StructuredRequest } from "../src/harness/model/client.js";
@@ -28,7 +31,7 @@ const GENERATED = { directions: FIXTURE.directions, reactions: FIXTURE.reactions
 const RESEARCH_MODEL = "claude-opus-5-5";
 
 /** 가짜 실행기가 한 걸음씩 내는 것: 실행기 이벤트 또는 submit_research 도구 호출 */
-type ResearchStep = RunnerEvent | { submit: unknown };
+type ResearchStep = RunnerEvent | { submit: unknown } | { hang: true };
 
 function toolStart(name: string): RunnerEvent {
   return { type: "tool_start", toolUseId: "t", name, summary: name, input: {} };
@@ -70,7 +73,9 @@ function fakeQueries(
         events: (async function* () {
           for (const step of steps) {
             onStep(step);
-            if ("submit" in step) {
+            if ("hang" in step) {
+              await new Promise<never>(() => {});
+            } else if ("submit" in step) {
               record.submitResults.push(await params.config.tools[0]!.handler(step.submit, new AbortController().signal));
             } else {
               yield step;
@@ -286,7 +291,7 @@ describe("createPersona", () => {
   });
 
   it("조사 세션은 웹 검색·읽기·결과 제출만 허용하고 다른 도구는 거절한다", async () => {
-    const queries = fakeQueries([{ submit: {} }, turnEnd(0)]);
+    const queries = fakeQueries([{ submit: { summary: "x" } }, turnEnd(0)]);
     const { ask } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
     const { callbacks } = queries.research[0]!.params;
@@ -299,7 +304,7 @@ describe("createPersona", () => {
   });
 
   it("영상 링크는 글만 읽힌다고 먼저 알린다", async () => {
-    const queries = fakeQueries([{ submit: {} }, turnEnd(0)]);
+    const queries = fakeQueries([{ submit: { summary: "x" } }, turnEnd(0)]);
     const { ask } = scriptedAsk({ "참고 자료": "https://youtu.be/abc", ...SURVEY_ANSWERS });
     await createPersona("rapi", io(ask), deps(queries));
     expect(printed).toContain("영상 링크는 페이지 글만 읽힙니다: https://youtu.be/abc");
@@ -309,7 +314,7 @@ describe("createPersona", () => {
     const queries = fakeQueries([toolStart("WebFetch"), turnEnd(30000)]);
     const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
-    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("error_max_budget_usd");
+    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("예산 초과");
     expect(queries.research[0]).toMatchObject({ interrupts: 1, closes: 1 });
     expect(costs).toEqual([0.6, 0.02, 0.02]);
     expect(validateProfile(await savedProfile("naruto")).ok).toBe(true);
@@ -324,7 +329,7 @@ describe("createPersona", () => {
     });
     const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
-    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("error_max_budget_usd");
+    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("예산 초과");
     expect(costs[0]).toBeCloseTo(0.62);
   });
 
@@ -337,7 +342,7 @@ describe("createPersona", () => {
   });
 
   it("WebSearch는 호출마다 고정 비용을 추정에 더한다", async () => {
-    const queries = fakeQueries([toolStart("WebSearch"), toolStart("WebSearch"), { submit: {} }, turnEnd(15000)]);
+    const queries = fakeQueries([toolStart("WebSearch"), toolStart("WebSearch"), { submit: { summary: "x" } }, turnEnd(15000)]);
     const { ask } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
     expect(costs[0]).toBeCloseTo(0.32);
@@ -375,7 +380,7 @@ describe("createPersona", () => {
     const queries = fakeQueries([...fetches, turnEnd(5000)]);
     const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
-    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("error_max_turns");
+    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("도구 호출 횟수 초과");
     expect(costs[0]).toBeCloseTo(0.1);
     expect(queries.research[0]).toMatchObject({ interrupts: 1, closes: 1 });
     expect(printed).toContain("조사 중… (페이지 15개 읽음)");
@@ -395,7 +400,7 @@ describe("createPersona", () => {
     const queries = fakeQueries([turnEnd(0)]);
     const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
-    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("no_result");
+    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("결과를 내지 않음");
     expect(queries.research[0]!.closes).toBe(1);
   });
 
@@ -404,14 +409,82 @@ describe("createPersona", () => {
     const errored = fakeQueries([failed]);
     const first = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(first.ask), deps(errored));
-    expect(first.asked.find((question) => question.header === "조사 실패")?.question).toContain("rate limited");
+    expect(first.asked.find((question) => question.header === "조사 실패")?.question).toContain("오류: rate limited");
 
     const cut = fakeQueries([toolStart("WebSearch")]);
     const second = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS, 덮어쓰기: "덮어쓰기" });
     await createPersona("naruto", io(second.ask), deps(cut));
     const question = second.asked.find((item) => item.header === "조사 실패")?.question;
-    expect(question).toContain("disconnected");
-    expect(question).not.toContain("no_result");
+    expect(question).toContain("연결이 끊김");
+    expect(question).not.toContain("결과를 내지 않음");
+  });
+
+  it("형식이 틀린 필드가 있는 제출은 필드 이름을 담은 오류로 돌려 고치게 하고, 다음 유효 제출로 끝낸다", async () => {
+    const queries = fakeQueries([
+      { submit: { summary: "열혈 닌자", sensitivity: { stress: 9, dopamine: 1 } } },
+      { submit: { summary: "열혈 닌자" } },
+      turnEnd(0),
+    ]);
+    const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(ask), deps(queries));
+    const [rejected, accepted] = queries.research[0]!.submitResults;
+    expect(rejected?.isError).toBe(true);
+    expect(rejected?.text).toContain("sensitivity");
+    expect(accepted?.isError).toBeFalsy();
+    expect(asked.find((question) => question.header === "성격")?.options[0]?.label).toBe("(조사) 열혈 닌자");
+  });
+
+  it("빈 객체 제출은 내용이 비었다는 오류이고 조사를 끝내지 않는다", async () => {
+    const queries = fakeQueries([{ submit: {} }, turnEnd(0)]);
+    const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(ask), deps(queries));
+    expect(queries.research[0]!.submitResults[0]).toMatchObject({ isError: true });
+    expect(queries.research[0]!.submitResults[0]!.text).toContain("내용이 비었습니다");
+    expect(queries.research[0]!.interrupts).toBe(0);
+    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("결과를 내지 않음");
+  });
+
+  describe("interrupt 뒤 turn_end가 오지 않을 때", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    async function runHanging(steps: ResearchStep[], signal = new AbortController().signal) {
+      const queries = fakeQueries(steps);
+      const result = researchPersona({ characterName: "나루토", links: [] }, deps(queries), signal, () => {}).catch(
+        (error: unknown) => error,
+      );
+      return { queries, result };
+    }
+
+    it("5초까지만 기다리고 세션을 닫고 그때까지의 추정 비용을 기록한다", async () => {
+      const fetches = Array.from({ length: 16 }, () => toolStart("WebSearch"));
+      const { queries, result } = await runHanging([...fetches, { hang: true }]);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(queries.research[0]!.closes).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      const error = await result;
+      expect(error).toBeInstanceOf(ResearchError);
+      expect(queries.research[0]!.closes).toBe(1);
+      expect(costs[0]).toBeCloseTo(0.16);
+    });
+
+    it("사용자 취소 뒤에도 5초 뒤에는 끝낸다", async () => {
+      const controller = new AbortController();
+      const { queries, result } = await runHanging([toolStart("WebFetch"), { hang: true }], controller.signal);
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(5000);
+      await result;
+      expect(queries.research[0]).toMatchObject({ interrupts: 1, closes: 1 });
+    });
+  });
+
+  it("실패 이유는 코드 대신 한국어 문구로 보인다", () => {
+    expect(describeResearchFailure("error_max_turns")).toBe("도구 호출 횟수 초과");
+    expect(describeResearchFailure("error_max_budget_usd")).toBe("예산 초과");
+    expect(describeResearchFailure("no_result")).toBe("결과를 내지 않음");
+    expect(describeResearchFailure("disconnected")).toBe("연결이 끊김");
+    expect(describeResearchFailure("turn_error: boom")).toBe("오류: boom");
   });
 
   it("이미 중단된 signal이면 세션을 열자마자 interrupt하고 입력을 보내지 않고 취소한다", async () => {
@@ -422,15 +495,6 @@ describe("createPersona", () => {
     await createPersona("naruto", io(ask, controller.signal), deps(queries));
     expect(printed.at(-1)).toBe("인격 만들기를 취소했습니다");
     expect(queries.research[0]).toMatchObject({ interrupts: 1, closes: 1, sent: [] });
-  });
-
-  it("조사 결과의 형식이 맞는 필드만 설문에 미리 채운다", async () => {
-    const queries = fakeQueries([{ submit: { summary: "열혈 닌자", sensitivity: { stress: 9, dopamine: 1 } } }, turnEnd(5000)]);
-    const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
-    await createPersona("naruto", io(ask), deps(queries));
-    const firstLabel = (header: string) => asked.find((question) => question.header === header)?.options[0]?.label;
-    expect(firstLabel("성격")).toBe("(조사) 열혈 닌자");
-    expect(firstLabel("스트레스")?.startsWith("(조사)")).toBe(false);
   });
 
   it("표시 이름의 기본 선택지는 인격 이름이고, 조사한 이름이 있으면 맨 앞에 둔다", () => {
