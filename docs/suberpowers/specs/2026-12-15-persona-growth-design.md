@@ -34,14 +34,16 @@
 
 | 파일 | 책임 | I/O |
 |---|---|---|
-| `src/persona/growth/rules.ts` | `GrowthRules` 타입·기본값, 규칙 파일 항목별 검증·부분 병합(관계 `rules.ts` 도우미 재사용) | 없음 |
+| `src/persona/growth/rules.ts` | `GrowthRules` 타입·기본값, 규칙 파일 항목별 검증·부분 병합(관계 규칙과 같은 방식, 항목이 셋뿐이라 따로 작게 둔다) | 없음 |
 | `src/persona/growth/changes.ts` | 연산 타입, 허용 경로, 경로 값 읽기, 연산 검증(인격이 낸 입력 → 시스템이 `before`·`base` 채운 연산), 적용, 항목 같음 판정 | 없음 |
 | `src/persona/growth/ledger.ts` | growth 파일 타입·검증, 디스크와 합치기, 원본 지문 | 없음 |
 | `src/persona/growth/project.ts` | 원본 + 묶음 → current 프로필, 충돌 목록 | 없음 |
 | `src/persona/growth/draft.ts` | 초안 조건 판정, Haiku 프롬프트·schema·해석 | SDK |
 | `src/persona/growth/tracker.ts` | 초안 생성(실패 횟수·쉬기), 승인·거절·철회·undo 기록, 저장 재시도, 투사 갱신 | 주입 |
 | `src/persona/growth/tools.ts` | in-process MCP 서버 `persona`와 도구 두 개, 처리기 안 질문 창 | 주입 |
+| `src/persona/growth/context.ts` | growth 파일·충돌·기억 → 시스템 append에 넣을 맥락(초안 메모·변경 문장·근거·충돌) | 없음 |
 | `src/persona/growth/report.ts` | `/growth` 문구, 꺼짐 문구 | 없음 |
+| `src/persona/growth/commands.ts` | `PersonaGrowth`(`report`·숨은 `undo`)와 꺼진 명령 | 주입 |
 | `src/persona/growth/store.ts` | growth·current·규칙 파일 읽기/쓰기(잠금 안에서 디스크와 합침, current는 원자적 쓰기) | 파일 |
 | `src/persona/prompt.ts` | 시스템 append의 `## 마음에 담아 둔 변화` 단락 | 없음 |
 | `src/persona/bootstrap.ts` | 원본 읽기 → growth 읽기 → 투사 → current로 열기, 기록기 `onRecorded`를 관계 추적기와 함께 성장 추적기에 연결, 시작 때 초안 확인(백그라운드), 도구 서버 반환 | 파일 |
@@ -123,7 +125,7 @@ interface GrowthDraft {
 | `minDays` | 7 | `lastDecisionAt` 뒤 이 일수가 지나야 초안을 만든다(결정이 없었으면 조건 없음) |
 | `maxOps` | 3 | 한 묶음의 최대 연산 수 |
 
-규칙 파일은 전역 `<configDir>/personas/growth-rules.json` → 인격별 `<이름>.growth-rules.json` 순으로 덮어쓴다. JSON이 아니면 그 파일을 무시하고, 범위 밖 항목만 경고하고 아래 단계 값을 쓴다(관계 규칙과 같다).
+규칙 파일은 전역 `<configDir>/growth-rules.json` → 인격별 `<이름>.growth-rules.json` 순으로 덮어쓴다. JSON이 아니면 그 파일을 무시하고, 범위 밖 항목만 경고하고 아래 단계 값을 쓴다(관계 규칙과 같다).
 
 글자 수 제한(코드 상수): `summary` 200자, `tendency` 100자, 문자열 항목·`examples.line`·`action` 100자, `reactions.note` 100자, `message` 400자, `note` 200자.
 
@@ -183,7 +185,7 @@ interface GrowthDraft {
 성장
   12-21 "선배가 밤샘을 덜 시켜서요…" — summary 바뀜, 말버릇 1개 추가
   01-04 "츄르 얘기는 이제 좀…" — 반응 1개 삭제
-  원본과 다른 곳: summary (유리가 알고 있어요)
+  원본과 다른 곳: 소개 — 유리에게 전해 두었어요
 ```
 
 - 승인된 묶음(되돌린 것 제외)을 날짜·`message` 앞부분·변경 요약으로 보인다. 없으면 `아직 달라진 곳이 없어요.`
