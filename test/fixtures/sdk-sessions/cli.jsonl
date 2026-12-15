@@ -1,0 +1,1 @@
+{"type":"user","uuid":"c-u1","parentUuid":null,"cwd":"/work/app","entrypoint":"cli","isSidechain":false,"sessionId":"fixture","timestamp":"2026-12-03T00:00:01.000Z","message":{"role":"user","content":"CLI 대화"}}

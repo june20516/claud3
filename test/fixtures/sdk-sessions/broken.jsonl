@@ -1,0 +1,2 @@
+{"type":"user","uuid":"b1","parentUuid":null,"cwd":"/work/app","entrypoint":"sdk-ts","isSidechain":false,"userType":"external","version":"2.0.0","sessionId":"fixture","timestamp":"2026-12-04T00:00:01.000Z","message":{"role":"user","content":"깨진 파일"}}
+{"type":"assistant","uuid":"b2", broken

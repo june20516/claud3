@@ -118,7 +118,7 @@ function joinBlocks(blocks: string[][], limit: number): string[] {
   return tail;
 }
 
-/** SDK 세션 메시지를 화면 줄로 바꾼다. 하네스 기록으로 옮기기(T12)와 옛 화면 경로가 쓴다. */
+/** SDK 세션 메시지를 화면 줄로 바꾼다. 옛 화면 경로(`loadHistoryLines`)가 쓴다. 하네스 기록 옮기기는 SDK 타입 없이 `harness/record/migrate.ts`가 따로 해석한다. */
 export function messageHistoryLines(messages: readonly SessionMessage[], limit = HISTORY_LINE_LIMIT): string[] {
   return joinBlocks(messages.filter(isVisible).flatMap(blocksOfMessage), limit);
 }

@@ -1,4 +1,4 @@
-import { isRecord } from "../../persona/guards.js";
+import { isRecord } from "../guards.js";
 import type { TokenUsage } from "../events.js";
 
 /** 세션 기록 항목 타입 (spec 8절). SDK 타입을 import하지 않는다. */

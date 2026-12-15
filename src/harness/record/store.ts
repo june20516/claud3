@@ -1,6 +1,6 @@
 import { appendFile, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { isRecord } from "../../persona/guards.js";
+import { isRecord } from "../guards.js";
 import { parseRecordLine, projectKey } from "./types.js";
 import type { RecordEntry, RecordHeader } from "./types.js";
 
