@@ -63,3 +63,4 @@ flowchart LR
 - **훅 지점은 Claude Code 훅 이벤트 목록을 기준으로 한다.** 세션 시작·끝, 입력 제출, 도구 전·후(실패 포함), 턴 끝, 압축 직전, 서브에이전트 끝. 각 지점에서 사용자 훅과 인격 런타임이 같은 방식으로 불리고, 막기와 맥락 더하기를 할 수 있다.
 - **spec은 셋으로 나눈다.** (1) 경계와 하네스 코어, (2) 하네스 저장소와 가져오기, (3) GUI. 이 순서로 쓰고 만든다.
 - **Claude Agent SDK는 배제하지 않는다.** ① 계약을 구현하는 첫 실행기로 남는다. 하네스가 가져가는 것은 규칙과 기록(룰북 읽기, 권한 판단, 세션 기록, 제품 기능 도구)이고, 루프·내장 도구·압축·서브에이전트·Anthropic 연결은 SDK가 계속 한다. 자체 루프가 이 몫을 같은 수준으로 하게 되면 SDK 실행기를 뺄 수 있다. 뺄지는 그때 정한다.
+- **크레딧 확인 (2026-12-15)**: 구독자 API 크레딧은 연결된 Console 조직의 Claude API(Messages API)·Agent SDK·Managed Agents 사용에 모두 적용된다(Claude Code는 제외). 그래서 one-shot을 Messages API로 바로 불러도 같은 크레딧을 쓴다. 크레딧은 매달 사라지고 이월되지 않으며, 다 쓰면 구매 크레딧을 쓰고, 그것도 없으면 다음 달까지 요청이 멈춘다. 출처: https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers

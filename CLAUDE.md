@@ -1,6 +1,6 @@
 # claud3
 
-Max 요금제로 받은 프로모션 API 크레딧(Agent SDK 사용분에 적용)을 쓰기 위한 개인용 터미널 코딩 CLI입니다. Claude Agent SDK(TypeScript) 위에서 Claude Code와 같은 설정(`~/.claude`의 CLAUDE.md, 플러그인, 훅, MCP)으로 동작합니다.
+Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API·Agent SDK 사용분에 적용, Claude Code는 제외)을 쓰기 위한 개인용 터미널 코딩 CLI입니다. Claude Agent SDK(TypeScript) 위에서 Claude Code와 같은 설정(`~/.claude`의 CLAUDE.md, 플러그인, 훅, MCP)으로 동작합니다.
 
 - 설계: `docs/suberpowers/specs/2026-10-21-claud3-design.md` (인격: `docs/suberpowers/specs/2026-11-05-persona-design.md`, 컨디션: `docs/suberpowers/specs/2026-12-14-persona-condition-design.md`, 관계: `docs/suberpowers/specs/2026-12-14-persona-relationship-design.md`, 성장: `docs/suberpowers/specs/2026-12-15-persona-growth-design.md`)
 - 0단계 확인 결과: `docs/suberpowers/notes/probe-results.md`
