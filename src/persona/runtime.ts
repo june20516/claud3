@@ -23,6 +23,7 @@ import { recallEvent, recallMemories } from "./memory/experience.js";
 import type { Experience, MoodMarker, StartupMemories } from "./memory/experience.js";
 import type { MemoryRecorder } from "./memory/recorder.js";
 import type { PersonaProfile } from "./profile.js";
+import type { GrowthPromptContext } from "./growth/context.js";
 import { buildSystemAppend, buildTurnContext, DIRECTION_LABELS } from "./prompt.js";
 import type { TurnReport } from "./prompt.js";
 import { combineGains, relationshipGains } from "./relationship/compute.js";
@@ -101,6 +102,8 @@ export interface PersonaRuntimeDeps {
   condition?: PersonaConditionDeps;
   /** 없으면 관계 배율 1, 함께한 날 없음, 관계 서술 없음. */
   relationship?: PersonaRelationshipDeps;
+  /** 대기 초안·원본 충돌 맥락. 없거나 null이면 시스템 append에 단락이 없다. */
+  growth?: GrowthPromptContext | null;
 }
 
 export interface PersonaRuntime {
@@ -495,7 +498,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   const baseHooks = { UserPromptSubmit: matcher, PostToolUse: matcher, PostToolUseFailure: matcher, Stop: matcher };
 
   return {
-    systemAppend: buildSystemAppend(profile, memory?.startup, relationship?.stageText ?? null),
+    systemAppend: buildSystemAppend(profile, memory?.startup, relationship?.stageText ?? null, deps.growth),
     hooks: memory === undefined ? baseHooks : { ...baseHooks, PreCompact: memoryMatcher, SessionEnd: memoryMatcher },
     snapshot,
     subscribe(listener) {
