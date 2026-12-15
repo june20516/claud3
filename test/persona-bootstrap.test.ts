@@ -359,6 +359,26 @@ describe("openPersona", () => {
       expect(structured).toHaveBeenCalledTimes(1);
     });
 
+    it("catchUpAfter가 있으면 그것이 끝난 뒤에 따라잡는다(첫 실행 옮기기가 기록을 다 쓴 뒤)", async () => {
+      await saveFixture();
+      await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [{ ...trackedSession, cursor: "m2" }] }, dir);
+      const readEntries = vi.fn(async () => [message("user", "m1", "잘했어"), message("assistant", "m2", "…네.")]);
+      let finishMigration: () => void = () => {};
+      const migrationDone = new Promise<void>((resolve) => {
+        finishMigration = resolve;
+      });
+      await openPersona("rapi", { ...deps(dir), modelClient: unusedClient, readEntries, catchUpAfter: migrationDone });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(readEntries).not.toHaveBeenCalled();
+
+      finishMigration();
+      await vi.waitFor(() => expect(readEntries).toHaveBeenCalledWith("old", "/other/project"));
+      await vi.waitFor(async () => {
+        const { file } = await loadMemories("rapi", dir);
+        expect(file.sessions[0]?.lastReadAt).not.toBeNull();
+      });
+    });
+
     it("남은 대화가 없으면 모델을 부르지 않는다", async () => {
       await saveFixture();
       await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [{ ...trackedSession, cursor: "m2" }] }, dir);

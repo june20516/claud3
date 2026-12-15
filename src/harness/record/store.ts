@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord } from "../guards.js";
 import { parseRecordLine, projectKey } from "./types.js";
@@ -38,6 +38,13 @@ export interface RecordStore {
   create(header: RecordHeader): RecordWriter;
   /** 이미 있는 기록(이어가기)에 이어 쓴다. 머리는 다시 쓰지 않는다. */
   reopen(header: RecordHeader): RecordWriter;
+  /**
+   * 머리와 항목을 `<id>.jsonl.tmp`에 다 쓴 뒤 rename한다. 다른 읽기가 반쯤 쓴 기록을 보지 않는다(옮기기용).
+   * 실패하면 던진다.
+   */
+  writeWhole(header: RecordHeader, entries: RecordEntry[]): Promise<void>;
+  /** 있는 기록 뒤에 항목들을 쓰기 한 번으로 붙인다(옮기기용). 실패하면 던진다. */
+  appendWhole(header: RecordHeader, entries: RecordEntry[]): Promise<void>;
   open(sessionId: string, cwd: string): Promise<SessionRecord | undefined>;
   list(cwd: string, limit: number): Promise<RecordSummary[]>;
   /** 모든 프로젝트의 기록 머리와 모든 `runner_state`에 적힌 SDK 세션 id 집합 */
@@ -172,9 +179,26 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
     };
   }
 
+  function linesOf(items: readonly (RecordHeader | RecordEntry)[]): string {
+    return items.map((item) => `${JSON.stringify(item)}\n`).join("");
+  }
+
   return {
     create(header) {
       return writerFor(header, true);
+    },
+
+    async writeWhole(header, entries) {
+      const filePath = filePathOf(header.sessionId, header.cwd);
+      const temp = `${filePath}.tmp`;
+      await mkdir(join(sessionsDir, projectKey(header.cwd)), { recursive: true });
+      await writeFile(temp, linesOf([header, ...entries]), "utf8");
+      await rename(temp, filePath);
+    },
+
+    async appendWhole(header, entries) {
+      if (entries.length === 0) return;
+      await appendFile(filePathOf(header.sessionId, header.cwd), linesOf(entries), "utf8");
     },
 
     reopen(header) {

@@ -583,15 +583,6 @@ async function writeMarks(path: string, files: Map<string, Mark>): Promise<void>
 
 // ---------- 옮기기 ----------
 
-/** 쓰기 실패는 writer가 던지지 않으므로, 다시 열어 마지막 항목이 들어갔는지로 확인한다 */
-async function verifyWritten(records: RecordStore, sessionId: string, cwd: string, lastId: string | undefined): Promise<void> {
-  const record = await records.open(sessionId, cwd);
-  const hasLast = lastId === undefined || record?.entries.some((entry) => "id" in entry && entry.id === lastId) === true;
-  if (record === undefined || !hasLast) {
-    throw new MigrateError("하네스 기록을 쓰지 못했어요");
-  }
-}
-
 function lastEntryOf(entries: readonly RecordEntry[]): ContentEntry | undefined {
   return entries.findLast((entry): entry is ContentEntry => "id" in entry);
 }
@@ -617,15 +608,24 @@ function warnBrokenLines(deps: MigrateDeps, file: SdkFile, lines: (SdkLine | nul
   }
 }
 
-function writeEntries(deps: MigrateDeps, header: RecordHeader, entries: ContentEntry[], title: string | undefined, isNew: boolean) {
-  const writer = isNew ? deps.records.create(header) : deps.records.reopen(header);
-  for (const entry of entries) {
-    writer.append(entry);
+/**
+ * 기억 따라잡기 등 다른 읽기가 반쯤 쓴 기록을 보지 않도록 한 번에 쓴다.
+ * 새 기록은 임시 파일에 다 쓴 뒤 rename하고, 이어 붙이기는 쓰기 한 번으로 붙인다. 실패하면 던진다.
+ */
+async function writeEntries(
+  deps: MigrateDeps,
+  header: RecordHeader,
+  entries: ContentEntry[],
+  title: string | undefined,
+  isNew: boolean,
+): Promise<void> {
+  const all: RecordEntry[] = title === undefined ? [...entries] : [...entries, { type: "title", title }];
+  try {
+    if (isNew) await deps.records.writeWhole(header, all);
+    else await deps.records.appendWhole(header, all);
+  } catch (error) {
+    throw new MigrateError(`하네스 기록을 쓰지 못했어요: ${errorText(error)}`);
   }
-  if (title !== undefined) {
-    writer.append({ type: "title", title });
-  }
-  return writer.flush();
 }
 
 async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
@@ -653,7 +653,6 @@ async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
   const entries = convertLines(lines, createdAt, { usedIds: new Set(), ...lineContextOf(lines) });
   await writeEntries(deps, header, entries, sdkTitleOf(lines), true);
   const lastEntryId = lastEntryOf(entries)?.id;
-  await verifyWritten(deps.records, file.sessionId, cwd, lastEntryId);
   return { kind: "migrated", mark: lastEntryId === undefined ? { lastUuid } : { lastUuid, lastEntryId } };
 }
 
@@ -685,7 +684,6 @@ async function appendNew(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<
   const entries = convertLines(newLines, fallbackAt, { usedIds, ...lineContextOf(lines) });
   await writeEntries(deps, record.header, entries, sdkTitleOf(lines), false);
   const lastEntryId = lastEntryOf(entries)?.id ?? mark.lastEntryId;
-  await verifyWritten(deps.records, file.sessionId, cwd, lastEntryId);
   return { kind: "migrated", mark: lastEntryId === undefined ? { lastUuid } : { lastUuid, lastEntryId } };
 }
 

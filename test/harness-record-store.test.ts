@@ -123,6 +123,36 @@ describe("기록 쓰기와 열기", () => {
   });
 });
 
+describe("한 번에 쓰기 (옮기기용)", () => {
+  it("writeWhole은 임시 파일에 다 쓴 뒤 rename해 기록이 한 번에 나타나고 임시 파일은 남지 않는다", async () => {
+    const store = makeStore();
+    await store.writeWhole(headerOf("s1"), [userEntry("1", "a"), userEntry("2", "b")]);
+    const record = await store.open("s1", CWD);
+    expect(record?.entries.map((entry) => ("id" in entry ? entry.id : undefined))).toEqual(["1", "2"]);
+    await expect(readFile(`${pathOf("s1")}.tmp`, "utf8")).rejects.toThrow();
+  });
+
+  it("writeWhole이 쓰지 못하면 던지고 기록 파일을 만들지 않는다", async () => {
+    await mkdir(join(dir, "sessions"), { recursive: true });
+    await writeFile(join(dir, "sessions", projectKey(CWD)), "");
+    await expect(makeStore().writeWhole(headerOf("s1"), [userEntry("1", "a")])).rejects.toThrow();
+  });
+
+  it("appendWhole은 항목들을 한 번에 이어 붙이고, 실패하면 던진다", async () => {
+    const store = makeStore();
+    await store.writeWhole(headerOf("s1"), [userEntry("1", "a")]);
+    await store.appendWhole(headerOf("s1"), [userEntry("2", "b"), userEntry("3", "c")]);
+    const record = await store.open("s1", CWD);
+    expect(record?.entries).toHaveLength(3);
+    expect((await readFile(pathOf("s1"), "utf8")).split("\n").filter((line) => line !== "")).toHaveLength(4);
+
+    await chmod(join(dir, "sessions", projectKey(CWD)), 0o555);
+    await chmod(pathOf("s1"), 0o444);
+    await expect(store.appendWhole(headerOf("s1"), [userEntry("4", "d")])).rejects.toThrow();
+    await chmod(join(dir, "sessions", projectKey(CWD)), 0o755);
+  });
+});
+
 describe("list", () => {
   it("최신순이고 limit을 적용하며 머리가 깨진 파일은 뺀다", async () => {
     const store = makeStore();

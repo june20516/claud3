@@ -312,6 +312,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       extraHolidays: userConfig.holidays ?? [],
       // 기억 기록기는 본 대화와 같은 하네스 기록 저장소를 읽는다.
       readEntries: async (sessionId, entriesCwd) => (await records.open(sessionId, entriesCwd))?.entries ?? [],
+      // 옮기는 중인 기록을 읽어 경험이 겹치지 않게, 기억 따라잡기는 옮기기가 끝난 뒤에 한다.
+      catchUpAfter: migration.done,
     });
     if (!opened.ok) {
       console.error(opened.message);

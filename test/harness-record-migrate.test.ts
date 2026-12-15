@@ -402,6 +402,23 @@ describe("이어 붙이기와 표시 파일", () => {
     expect(record?.title).toBe("테스트 돌리기");
   });
 
+  it("기록은 한 번에 쓴다: 새로 옮기면 writeWhole, 이어 붙이면 appendWhole을 한 번씩 부르고 줄 단위 writer는 쓰지 않는다", async () => {
+    const path = await placeFixture("basic.jsonl", "sdk-1");
+    const writeWhole = vi.spyOn(records, "writeWhole");
+    const appendWhole = vi.spyOn(records, "appendWhole");
+    const create = vi.spyOn(records, "create");
+    const reopen = vi.spyOn(records, "reopen");
+    await migrate();
+    expect(writeWhole).toHaveBeenCalledTimes(1);
+    expect(writeWhole.mock.calls[0]?.[1]).toHaveLength(BASIC_ENTRY_COUNT);
+
+    await appendFile(path, `${NEW_LINE}\n`);
+    await migrate();
+    expect(appendWhole).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+    expect(reopen).not.toHaveBeenCalled();
+  });
+
   it("새 줄이 없으면 이어 붙이지 않고 건너뛴 것으로 센다", async () => {
     await placeFixture("basic.jsonl", "sdk-1");
     await migrate();

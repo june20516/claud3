@@ -94,6 +94,14 @@ class FakeRecordStore implements RecordStore {
     return this.writer(header, true);
   }
 
+  async writeWhole(): Promise<void> {
+    throw new Error("세션은 한 번에 쓰기를 쓰지 않습니다");
+  }
+
+  async appendWhole(): Promise<void> {
+    throw new Error("세션은 한 번에 쓰기를 쓰지 않습니다");
+  }
+
   async open(sessionId: string): Promise<SessionRecord | undefined> {
     return this.saved.get(sessionId);
   }

@@ -74,6 +74,11 @@ export interface OpenPersonaDeps {
   globalGrowthRulesPath?: string;
   /** 성장 초안·변경 묶음 id. 기본값은 시각과 무작위 글자. */
   newId?: () => string;
+  /**
+   * 기억 따라잡기를 이것이 끝난 뒤에 시작한다. main은 이전 대화 옮기기의 완료를 넘겨,
+   * 옮기는 중인 기록을 읽어 경험이 겹치지 않게 한다. 실패해도 따라잡는다.
+   */
+  catchUpAfter?: Promise<unknown>;
 }
 
 export type OpenPersonaResult =
@@ -389,7 +394,11 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
     growth: growthContext,
   });
   // 지난 실행에서 기록하지 못한 구간(비정상 종료·종료 직전 등)을 백그라운드로 따라잡는다.
-  void recorder.catchUp();
+  const catchUpAfter = deps.catchUpAfter ?? Promise.resolve();
+  void catchUpAfter.then(
+    () => recorder.catchUp(),
+    () => recorder.catchUp(),
+  );
   return {
     ok: true,
     runtime,
