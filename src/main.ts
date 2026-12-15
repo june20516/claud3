@@ -4,9 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs as parseNodeArgs } from "node:util";
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
-import { buildBaseOptions } from "./config.js";
 import type { PermissionMode } from "./harness/events.js";
 import { createAnthropicModelClient } from "./harness/model/anthropic.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./harness/prompts.js";
@@ -30,7 +28,7 @@ import { validatePersonaFile } from "./persona/validateFile.js";
 import type { PersonaRelationship } from "./persona/relationship/review.js";
 import type { PersonaRuntime } from "./persona/runtime.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
-import { createClaudeSdkRunner } from "./runner/claudeSdk/runner.js";
+import { createChatSdkRunner, createResearchSdkRunner } from "./runner/claudeSdk/factory.js";
 import { loadSessionList } from "./sessionList.js";
 import { createInkUi } from "./ui/ink/index.js";
 import { createPlainUi } from "./ui/plain.js";
@@ -284,7 +282,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     console.error(`설정 무시: ${warning}`);
   }
   const warn = (message: string): void => console.error(message);
-  const env = { ...process.env, ANTHROPIC_API_KEY: apiKey };
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
   const modelClient = createAnthropicModelClient({ apiKey });
   const records = createRecordStore({ configDir: configDir(), onWarning: warn, clock: () => new Date() });
@@ -326,9 +323,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   // 시스템 프롬프트·훅·하네스 도구·모델·권한 모드는 하네스 구성으로 실행기가 정한다. API 키는 env로만 넘긴다.
-  const runner = createClaudeSdkRunner({ queryFn: query, baseOptions: buildBaseOptions({ apiKey }) });
+  const runner = createChatSdkRunner({ apiKey });
   // 인격 조사 세션은 사용자 설정·인격 훅과 섞이지 않게 기본 옵션만 쓴다.
-  const researchRunner = createClaudeSdkRunner({ queryFn: query, baseOptions: { env, persistSession: false } });
+  const researchRunner = createResearchSdkRunner({ apiKey });
   const historyFile = join(configDir(), "history");
   const ui: ChatUi =
     shouldUsePlainUi({

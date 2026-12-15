@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildBaseOptions } from "../src/config.js";
+import {
+  buildBaseOptions,
+  buildResearchOptions,
+  createChatSdkRunner,
+  createResearchSdkRunner,
+} from "../src/runner/claudeSdk/factory.js";
 
 describe("buildBaseOptions", () => {
   it("settingSources와 includePartialMessages를 설정", () => {
@@ -29,5 +34,24 @@ describe("buildBaseOptions", () => {
     for (const key of ["systemPrompt", "hooks", "allowedTools", "mcpServers", "model", "permissionMode", "cwd"]) {
       expect(key in options).toBe(false);
     }
+  });
+});
+
+describe("buildResearchOptions", () => {
+  it("설정 파일을 읽지 않고 세션을 저장하지 않으며, 키는 env로만 넘긴다", () => {
+    const options = buildResearchOptions({ apiKey: "sk-test" });
+    expect(options.persistSession).toBe(false);
+    expect(options.env?.ANTHROPIC_API_KEY).toBe("sk-test");
+    expect("settingSources" in options).toBe(false);
+  });
+});
+
+describe("실행기 팩토리", () => {
+  it("본 대화·조사 실행기는 Claude SDK 실행기다(queryFn은 주입할 수 있다)", () => {
+    const queryFn = () => {
+      throw new Error("호출되지 않음");
+    };
+    expect(createChatSdkRunner({ apiKey: "sk-test", queryFn }).id).toBe("claude-sdk");
+    expect(createResearchSdkRunner({ apiKey: "sk-test", queryFn }).id).toBe("claude-sdk");
   });
 });
