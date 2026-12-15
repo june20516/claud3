@@ -186,8 +186,8 @@ class ClaudeSdkSession implements RunnerSession {
         if (!this.closed) await task();
       })
       .catch((error: unknown) => {
-      this.emit({ type: "error", message: errorText(error) });
-    });
+        this.emit({ type: "error", message: errorText(error) });
+      });
   }
 
   /** 하네스 모드가 auto에 들어가거나 나왔으면 SDK 모드를 먼저 바꾸고 입력을 보낸다. */
@@ -322,6 +322,12 @@ class ClaudeSdkSession implements RunnerSession {
     } catch (error) {
       // 메시지 하나를 못 읽은 것은 연결이 끊긴 것이 아니다. 알리고 다음 메시지를 받는다.
       this.emit({ type: "error", message: `SDK 메시지를 읽지 못했습니다: ${errorText(error)}` });
+      // 턴 끝(result)을 못 읽었으면 턴을 실패로 닫아야 하네스가 다음 입력을 받는다.
+      if (message.type === "result") {
+        this.busy = false;
+        this.turnInFlight = false;
+        this.emitFailedTurnEnd();
+      }
       return;
     }
     for (const event of events) {

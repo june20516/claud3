@@ -41,6 +41,8 @@ class FakeSdk {
   readonly calls: FakeCall[] = [];
   sessionId = "s1";
   extraMessages: SDKMessage[] = [];
+  /** 다음 턴 한 번만 기본 result 대신 낼 메시지 */
+  nextResult: SDKMessage | undefined;
   private holdResult: Promise<void> | undefined;
   private releaseResult: (() => void) | undefined;
   private throwOnNextInput: Error | undefined;
@@ -101,7 +103,9 @@ class FakeSdk {
         yield initMessage(options.resume ?? sdk.sessionId, model);
         yield* sdk.extraMessages;
         if (sdk.holdResult) await sdk.holdResult;
-        yield resultMessage();
+        const result = sdk.nextResult ?? resultMessage();
+        sdk.nextResult = undefined;
+        yield result;
       }
     }
     return Object.assign(run(), {
@@ -310,6 +314,24 @@ describe("createClaudeSdkRunner", () => {
       await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
       expect(ofType(events, "error")[0]?.message).toContain("SDK 메시지를 읽지 못했습니다");
       expect(sdk.calls).toHaveLength(1);
+    });
+  });
+
+  describe("턴 끝 메시지 읽기 실패", () => {
+    it("result를 못 읽으면 error 뒤 isError turn_end로 턴을 닫고 다음 send는 정상 전달한다", async () => {
+      const { sdk, session, events } = setup();
+      // errors가 빠진 오류 result: 매퍼가 errors를 읽다 던진다.
+      sdk.nextResult = sdkMessage({ type: "result", subtype: "error_during_execution", is_error: true, total_cost_usd: 0 });
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(events.map((event) => event.type)).toEqual(["runner_state", "error", "turn_end"]);
+      expect(ofType(events, "error")[0]?.message).toContain("SDK 메시지를 읽지 못했습니다");
+      expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true, usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } });
+
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+      expect(sdk.last.prompts).toEqual(["a", "b"]);
+      expect(ofType(events, "turn_end")[1]).toMatchObject({ isError: false });
     });
   });
 
