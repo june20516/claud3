@@ -2,7 +2,7 @@ import { Box, Static, Text, useStdout } from "ink";
 import { useEffect, useMemo, useReducer } from "react";
 import { formatDiffSummary, formatToolDiff } from "../../diffView.js";
 import { renderMarkdownLine } from "../../markdown.js";
-import { COMPACTING_LABEL, HISTORY_HEADER, formatAgentLine, formatAgentToolLine, formatTokenCount } from "../plain.js";
+import { COMPACTING_LABEL, HISTORY_HEADER, formatAgentLine, formatAgentErrorLine, formatAgentToolLine, formatTokenCount } from "../plain.js";
 import { columnsOf } from "./terminalSize.js";
 import type {
   NoticeItem,
@@ -73,7 +73,9 @@ function ItemView({ item }: { item: TranscriptItem }) {
     case "agent":
       return <Text dimColor>{formatAgentLine(item.agentType, item.description, item.depth)}</Text>;
     case "agentTool":
-      return <Text dimColor>{formatAgentToolLine(item.name, item.summary, item.depth)}</Text>;
+      return <Text dimColor>{formatAgentToolLine(item.name, item.summary, item)}</Text>;
+    case "agentError":
+      return <Text color="red">{formatAgentErrorLine(item.text, item)}</Text>;
   }
 }
 
@@ -86,6 +88,7 @@ function isAttached(item: TranscriptItem): boolean {
     case "agent":
       return item.depth > 0;
     case "agentTool":
+    case "agentError":
       return true;
     default:
       return false;

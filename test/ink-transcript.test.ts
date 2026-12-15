@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 import { describePermissionMode } from "../src/permissionModes.js";
-import { CREDIT_HINT, HISTORY_HEADER } from "../src/ui/plain.js";
+import { AGENT_FAILED_TEXT, CREDIT_HINT, HISTORY_HEADER } from "../src/ui/plain.js";
 import {
   addNotice,
   addUserInput,
@@ -281,11 +281,20 @@ describe("서브에이전트", () => {
     expect(state.done).toEqual([{ kind: "agent", id: 0, depth: 0, agentType: "Explore", description: "코드 찾기" }]);
   });
 
-  it("agentId 있는 tool_start는 메인 도구 줄이 아니라 그 묶음 아래 들여쓴 줄로 넣고 실행 중 표시를 두지 않는다", () => {
+  it("agentId 있는 tool_start는 메인 도구 줄이 아니라 그 묶음 아래 들여쓴 줄(묶음 설명 붙임)로 넣고 실행 중 표시를 두지 않는다", () => {
     const state = reduceAll([agentStart, { ...toolStart, toolUseId: "t9", agentId: "a1" }]);
-    expect(state.done[1]).toEqual({ kind: "agentTool", id: 1, depth: 1, name: "Read", summary: "a.ts" });
+    expect(state.done[1]).toEqual({ kind: "agentTool", id: 1, depth: 1, label: "코드 찾기", name: "Read", summary: "a.ts" });
     expect(state.done.some((item) => item.kind === "tool")).toBe(false);
     expect(state.running).toEqual([]);
+  });
+
+  it("묶음 설명은 앞 20자만 붙인다", () => {
+    const long = "가".repeat(25);
+    const state = reduceAll([
+      { ...agentStart, description: long },
+      { ...toolStart, toolUseId: "t9", agentId: "a1" },
+    ]);
+    expect(state.done[1]).toMatchObject({ label: `${"가".repeat(20)}…` });
   });
 
   it("parentAgentId가 있으면 부모 묶음 아래로 한 단계 더 들여쓴다", () => {
@@ -295,15 +304,27 @@ describe("서브에이전트", () => {
       { ...toolStart, toolUseId: "t9", agentId: "a2" },
     ]);
     expect(state.done[1]).toMatchObject({ kind: "agent", depth: 1, description: "더 찾기" });
-    expect(state.done[2]).toMatchObject({ kind: "agentTool", depth: 2 });
+    expect(state.done[2]).toMatchObject({ kind: "agentTool", depth: 2, label: "더 찾기" });
   });
 
-  it("서브에이전트의 글·도구 끝은 진행 중인 메인 응답을 건드리지 않는다", () => {
+  it("서브에이전트 도구 오류와 서브에이전트 실패는 그 묶음 아래 오류 줄로 넣는다", () => {
+    const state = reduceAll([
+      agentStart,
+      { type: "tool_end", toolUseId: "t9", isError: true, summary: "권한 없음", agentId: "a1" },
+      { type: "agent_end", agentId: "a1", isError: true },
+    ]);
+    expect(state.done.slice(1)).toEqual([
+      { kind: "agentError", id: 1, depth: 1, label: "코드 찾기", text: "권한 없음" },
+      { kind: "agentError", id: 2, depth: 1, label: "코드 찾기", text: AGENT_FAILED_TEXT },
+    ]);
+  });
+
+  it("서브에이전트의 글·성공한 도구 끝·성공한 끝은 진행 중인 메인 응답을 건드리지 않는다", () => {
     const before = reduceAll([{ type: "text_delta", text: "메인" }, agentStart, { type: "text_delta", text: "중간" }]);
     const state = reduceAll(
       [
         { type: "text_delta", text: "서브 글\n", agentId: "a1" },
-        { type: "tool_end", toolUseId: "t9", isError: true, summary: "실패", agentId: "a1" },
+        { type: "tool_end", toolUseId: "t9", isError: false, summary: "ok", agentId: "a1" },
         { type: "agent_end", agentId: "a1", isError: false },
       ],
       before,

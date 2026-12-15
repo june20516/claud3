@@ -12,8 +12,10 @@ import type { HarnessSession } from "../src/harness/session.js";
 import { historyLines } from "../src/sessionHistory.js";
 import type { UsageSnapshot } from "../src/usageStore.js";
 import {
+  AGENT_FAILED_TEXT,
   HISTORY_HEADER,
   MultilineBuffer,
+  agentLabel,
   createPlainUi,
   formatEvent,
   formatStatusLine,
@@ -65,12 +67,25 @@ describe("formatEvent", () => {
     );
   });
 
-  it("input·thinking_delta·agent_end와 서브에이전트 글·도구 끝은 아무것도 그리지 않는다", () => {
+  it("input·thinking_delta·성공한 agent_end와 서브에이전트 글·성공한 도구 끝은 아무것도 그리지 않는다", () => {
     expect(formatEvent({ type: "input", entryId: "e1", text: "안녕", source: "human" })).toBe("");
     expect(formatEvent({ type: "thinking_delta", text: "생각" })).toBe("");
     expect(formatEvent({ type: "agent_end", agentId: "a1", isError: false })).toBe("");
     expect(formatEvent({ type: "text_delta", text: "서브 글", agentId: "a1" })).toBe("");
-    expect(formatEvent({ type: "tool_end", toolUseId: "t1", isError: true, summary: "x", agentId: "a1" })).toBe("");
+    expect(formatEvent({ type: "tool_end", toolUseId: "t1", isError: false, summary: "x", agentId: "a1" })).toBe("");
+  });
+
+  it("서브에이전트 도구 오류와 서브에이전트 실패는 묶음 아래 들여쓴 오류 줄", () => {
+    const place = { depth: 1, label: "코드 찾기" };
+    const toolError = formatEvent({ type: "tool_end", toolUseId: "t1", isError: true, summary: "권한 없음", agentId: "a1" }, place);
+    expect(stripVTControlCharacters(toolError)).toBe("  ⎿ [코드 찾기] 권한 없음\n");
+    const failed = formatEvent({ type: "agent_end", agentId: "a1", isError: true }, place);
+    expect(stripVTControlCharacters(failed)).toBe(`  ⎿ [코드 찾기] ${AGENT_FAILED_TEXT}\n`);
+  });
+
+  it("agentLabel은 설명 앞 20자, 길면 …", () => {
+    expect(agentLabel("코드 찾기")).toBe("코드 찾기");
+    expect(agentLabel("가".repeat(21))).toBe(`${"가".repeat(20)}…`);
   });
 
   it("agent_start는 묶음 줄, agentId 있는 tool_start는 depth만큼 들여쓴 한 줄(diff 없음)", () => {
@@ -90,9 +105,9 @@ describe("formatEvent", () => {
         input: { file_path: "a.ts", old_string: "old", new_string: "new" },
         agentId: "a1",
       },
-      { depth: 1 },
+      { depth: 1, label: "코드 찾기" },
     );
-    expect(stripVTControlCharacters(tool)).toBe("  ⎿ Edit(a.ts)\n");
+    expect(stripVTControlCharacters(tool)).toBe("  ⎿ [코드 찾기] Edit(a.ts)\n");
   });
 
   it("todo_update는 한 줄 요약", () => {
@@ -753,7 +768,19 @@ describe("createPlainUi run", () => {
     session.emit({ type: "tool_start", toolUseId: "t2", name: "Grep", summary: "foo", input: {}, agentId: "a2" });
 
     await vi.waitFor(() => expect(plain()).toContain("Grep(foo)"));
-    expect(plain()).toContain("⏺ Explore(찾기)\n  ⎿ Read(a.ts)\n  ⏺ Explore(더 찾기)\n    ⎿ Grep(foo)\n");
+    expect(plain()).toContain("⏺ Explore(찾기)\n  ⎿ [찾기] Read(a.ts)\n  ⏺ Explore(더 찾기)\n    ⎿ [더 찾기] Grep(foo)\n");
+  });
+
+  it("병렬 서브에이전트의 도구 줄과 오류 줄은 묶음 설명으로 구분하고 묶음 깊이를 따른다", async () => {
+    const { plain, session } = createRunUi();
+    session.emit({ type: "agent_start", agentId: "a1", description: "찾기", agentType: "Explore" });
+    session.emit({ type: "agent_start", agentId: "a2", description: "고치기", agentType: "general" });
+    session.emit({ type: "tool_start", toolUseId: "t1", name: "Read", summary: "a.ts", input: {}, agentId: "a1" });
+    session.emit({ type: "tool_end", toolUseId: "t2", isError: true, summary: "실패함", agentId: "a2" });
+    session.emit({ type: "agent_end", agentId: "a2", isError: true });
+
+    await vi.waitFor(() => expect(plain()).toContain(AGENT_FAILED_TEXT));
+    expect(plain()).toContain(`  ⎿ [찾기] Read(a.ts)\n  ⎿ [고치기] 실패함\n  ⎿ [고치기] ${AGENT_FAILED_TEXT}\n`);
   });
 
   it("이벤트 렌더링이 던져도 오류 한 줄을 출력하고 다음 이벤트를 계속 처리한다", async () => {

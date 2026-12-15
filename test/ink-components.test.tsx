@@ -26,7 +26,7 @@ import {
   startTurn,
 } from "../src/ui/ink/transcript.js";
 import type { UiRunOptions } from "../src/ui/runOptions.js";
-import { HISTORY_HEADER } from "../src/ui/plain.js";
+import { AGENT_FAILED_TEXT, HISTORY_HEADER } from "../src/ui/plain.js";
 
 const ENTER = "\r";
 const ESCAPE = "\u001b";
@@ -210,7 +210,23 @@ describe("Transcript", () => {
 
     const { lastFrame } = render(<Transcript state={state} />);
 
-    expect(plainFrame(lastFrame)).toContain("⏺ Explore(코드 찾기)\n  ⎿ Read(a.ts)\n  ⏺ Explore(더 찾기)\n    ⎿ Grep(foo)");
+    expect(plainFrame(lastFrame)).toContain(
+      "⏺ Explore(코드 찾기)\n  ⎿ [코드 찾기] Read(a.ts)\n  ⏺ Explore(더 찾기)\n    ⎿ [더 찾기] Grep(foo)",
+    );
+  });
+
+  it("서브에이전트 오류 줄은 그 묶음 아래 빈 줄 없이 들여 그린다", () => {
+    const state = [
+      { type: "agent_start", agentId: "a1", description: "코드 찾기", agentType: "Explore" },
+      { type: "tool_end", toolUseId: "t1", isError: true, summary: "권한 없음", agentId: "a1" },
+      { type: "agent_end", agentId: "a1", isError: true },
+    ].reduce<TranscriptState>((acc, event) => reduceTranscript(acc, event as HarnessEvent), initialTranscript);
+
+    const { lastFrame } = render(<Transcript state={state} />);
+
+    expect(plainFrame(lastFrame)).toContain(
+      `⏺ Explore(코드 찾기)\n  ⎿ [코드 찾기] 권한 없음\n  ⎿ [코드 찾기] ${AGENT_FAILED_TEXT}`,
+    );
   });
 
   describe("응답 대기 표시", () => {

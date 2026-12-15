@@ -59,30 +59,76 @@ export function formatTodoSummary(items: readonly { status: TodoStatus }[]): str
 }
 
 const AGENT_INDENT = "  ";
+/** 서브에이전트 도구·오류 줄에 붙이는 묶음 설명 글자 수. 병렬 묶음의 줄이 섞여도 구분된다. */
+const AGENT_LABEL_CHARS = 20;
+/** 서브에이전트가 오류로 끝났을 때의 줄. */
+export const AGENT_FAILED_TEXT = "서브에이전트가 실패했어요";
+
+/** 서브에이전트 줄의 자리: 들여쓰기 단계와 붙일 묶음 설명. */
+export interface AgentPlace {
+  depth: number;
+  label: string;
+}
+
+/** 묶음 설명의 앞 AGENT_LABEL_CHARS자. 잘랐으면 …을 붙인다. */
+export function agentLabel(description: string): string {
+  const chars = Array.from(description.trim());
+  return chars.length > AGENT_LABEL_CHARS ? `${chars.slice(0, AGENT_LABEL_CHARS).join("")}…` : chars.join("");
+}
 
 /** 서브에이전트 묶음 줄. depth만큼 부모 묶음 아래로 들여쓴다. */
 export function formatAgentLine(agentType: string, description: string, depth: number): string {
   return `${AGENT_INDENT.repeat(depth)}⏺ ${agentType === "" ? "Agent" : agentType}(${description})`;
 }
 
+/** 서브에이전트 묶음 아래 한 줄(도구·오류). 앞에 묶음 설명을 붙인다. */
+function formatAgentDetailLine(text: string, place: AgentPlace): string {
+  const label = place.label === "" ? "" : `[${place.label}] `;
+  return `${AGENT_INDENT.repeat(place.depth)}⎿ ${label}${text}`;
+}
+
 /** 서브에이전트가 부른 도구 줄. 그 묶음 줄 아래 depth만큼 들여쓴다. */
-export function formatAgentToolLine(name: string, summary: string, depth: number): string {
-  return `${AGENT_INDENT.repeat(depth)}⎿ ${name}(${summary})`;
+export function formatAgentToolLine(name: string, summary: string, place: AgentPlace): string {
+  return formatAgentDetailLine(`${name}(${summary})`, place);
 }
 
-/** 서브에이전트 글·생각·도구 끝은 메인 대화 흐름에 그리지 않는다. */
+/** 서브에이전트 도구 오류·서브에이전트 실패 줄. */
+export function formatAgentErrorLine(text: string, place: AgentPlace): string {
+  return formatAgentDetailLine(text, place);
+}
+
+/** 서브에이전트 글·생각·성공한 도구 끝은 메인 대화 흐름에 그리지 않는다. */
 function isSubagentDetail(event: HarnessEvent): boolean {
-  return (
-    (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "tool_end") &&
-    event.agentId !== undefined
-  );
+  if (event.type === "tool_end") return event.agentId !== undefined && !event.isError;
+  return (event.type === "text_delta" || event.type === "thinking_delta") && event.agentId !== undefined;
 }
 
-/** plain이 그리지 않는 이벤트. 입력은 readline이 이미 보였고, 생각·서브에이전트 끝·토큰 진행은 그리지 않는다. */
-const SILENT_EVENTS: readonly HarnessEvent["type"][] = ["input", "thinking_delta", "agent_end", "token_usage"];
+/** plain이 그리지 않는 이벤트. 입력은 readline이 이미 보였고, 생각·토큰 진행은 그리지 않는다. */
+const SILENT_EVENTS: readonly HarnessEvent["type"][] = ["input", "thinking_delta", "token_usage"];
 
 function drawsNothing(event: HarnessEvent): boolean {
+  if (event.type === "agent_end") return !event.isError;
   return SILENT_EVENTS.includes(event.type) || isSubagentDetail(event);
+}
+
+/** 서브에이전트 id → 묶음 자리. 화면이 이벤트 순서대로 갱신한다(Ink 리듀서·plain 공용). */
+export type AgentPlaces = Readonly<Record<string, AgentPlace>>;
+
+/** agent_start면 그 묶음의 자리를 더한다. */
+export function withAgentPlace(places: AgentPlaces, event: HarnessEvent): AgentPlaces {
+  if (event.type !== "agent_start") return places;
+  const parent = event.parentAgentId === undefined ? undefined : places[event.parentAgentId];
+  const depth = parent === undefined ? 0 : parent.depth + 1;
+  return { ...places, [event.agentId]: { depth, label: agentLabel(event.description) } };
+}
+
+/** 이벤트를 그릴 자리. agent_start는 그 묶음 줄, 서브에이전트 도구·끝은 그 묶음 아래 한 단계. */
+export function agentPlaceOf(places: AgentPlaces, event: HarnessEvent): AgentPlace {
+  if (event.type === "agent_start") return places[event.agentId] ?? { depth: 0, label: "" };
+  const agentId = "agentId" in event ? event.agentId : undefined;
+  if (agentId === undefined) return { depth: 0, label: "" };
+  const place = places[agentId];
+  return place === undefined ? { depth: 1, label: "" } : { depth: place.depth + 1, label: place.label };
 }
 
 /** 압축 완료 줄. 압축 후 토큰을 모르면 압축 전만 보인다. */
@@ -205,11 +251,13 @@ export function formatPlanPreview(request: PermissionRequest, plan: { text?: str
 export interface FormatEventOptions {
   /** 터미널 폭. 주면 diff의 바뀐 줄 배경을 폭 끝까지 채운다. */
   width?: number;
-  /** 서브에이전트 줄(agent_start, agentId 있는 tool_start)의 들여쓰기 단계. 부르는 쪽이 소속을 따라 정한다. */
+  /** 서브에이전트 줄의 들여쓰기 단계. 부르는 쪽이 소속을 따라 정한다(`agentPlaceOf`). */
   depth?: number;
+  /** 서브에이전트 도구·오류 줄에 붙일 묶음 설명. */
+  label?: string;
 }
 
-export function formatEvent(event: HarnessEvent, { width, depth = 0 }: FormatEventOptions = {}): string {
+export function formatEvent(event: HarnessEvent, { width, depth = 0, label = "" }: FormatEventOptions = {}): string {
   if (drawsNothing(event)) {
     return "";
   }
@@ -224,9 +272,10 @@ export function formatEvent(event: HarnessEvent, { width, depth = 0 }: FormatEve
       return event.text;
     case "input":
     case "thinking_delta":
-    case "agent_end":
     case "token_usage":
       return "";
+    case "agent_end":
+      return `${styleText("red", formatAgentErrorLine(AGENT_FAILED_TEXT, { depth, label }))}\n`;
     case "agent_start": {
       const line = styleText("dim", formatAgentLine(event.agentType, event.description, depth));
       // 최상위 묶음은 도구 줄처럼 빈 줄로 띄우고, 안쪽 묶음은 부모 묶음에 붙인다.
@@ -236,7 +285,7 @@ export function formatEvent(event: HarnessEvent, { width, depth = 0 }: FormatEve
       return `\n${styleText("dim", formatTodoSummary(event.items))}\n`;
     case "tool_start": {
       if (event.agentId !== undefined) {
-        return `${styleText("dim", formatAgentToolLine(event.name, event.summary, depth))}\n`;
+        return `${styleText("dim", formatAgentToolLine(event.name, event.summary, { depth, label }))}\n`;
       }
       const diff = formatToolDiff(event.name, event.input, { width });
       const summary = formatDiffSummary(event.name, event.input);
@@ -248,7 +297,11 @@ export function formatEvent(event: HarnessEvent, { width, depth = 0 }: FormatEve
       );
     }
     case "tool_end":
-      return event.isError ? `${styleText("red", `  ⎿ ${event.summary}`)}\n` : "";
+      if (!event.isError) return "";
+      if (event.agentId !== undefined) {
+        return `${styleText("red", formatAgentErrorLine(event.summary, { depth, label }))}\n`;
+      }
+      return `${styleText("red", `  ⎿ ${event.summary}`)}\n`;
     case "turn_result": {
       const lines: string[] = [];
       if (event.isError && event.errorMessage) {
@@ -479,18 +532,11 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         }
       };
 
-      // 서브에이전트 id → 묶음 줄의 들여쓰기 단계. 그 서브에이전트의 도구는 한 단계 더 들여쓴다.
-      const agentDepths = new Map<string, number>();
-      const depthOf = (event: HarnessEvent): number => {
-        if (event.type === "agent_start") {
-          const depth = event.parentAgentId === undefined ? 0 : (agentDepths.get(event.parentAgentId) ?? 0) + 1;
-          agentDepths.set(event.agentId, depth);
-          return depth;
-        }
-        if (event.type === "tool_start" && event.agentId !== undefined) {
-          return (agentDepths.get(event.agentId) ?? 0) + 1;
-        }
-        return 0;
+      // 서브에이전트 id → 묶음 자리(들여쓰기·설명). 그 서브에이전트의 도구·오류는 한 단계 더 들여쓴다.
+      let agentPlaces: AgentPlaces = {};
+      const placeOf = (event: HarnessEvent): AgentPlace => {
+        agentPlaces = withAgentPlace(agentPlaces, event);
+        return agentPlaceOf(agentPlaces, event);
       };
 
       const renderEvent = async (event: HarnessEvent): Promise<void> => {
@@ -503,7 +549,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
           return;
         }
         write(markdown.flush());
-        write(formatEvent(event, { width: columnsOf(output), depth: depthOf(event) }));
+        write(formatEvent(event, { width: columnsOf(output), ...placeOf(event) }));
         if (event.type === "turn_result") {
           await printStatusLine(event.costUsd);
         }

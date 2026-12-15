@@ -3,7 +3,11 @@ import { renderMarkdownLine } from "../../markdown.js";
 import { describePermissionMode } from "../../permissionModes.js";
 import { historyLines } from "../../sessionHistory.js";
 import {
+  AGENT_FAILED_TEXT,
+  type AgentPlaces,
   CREDIT_HINT,
+  agentPlaceOf,
+  withAgentPlace,
   formatCompactDone,
   formatCompactFailed,
   formatSessionHeader,
@@ -25,8 +29,10 @@ export type HistoryItem = { kind: "history"; id: number; text: string };
 
 /** 서브에이전트 묶음 줄. depth는 부모 묶음 아래로 들어간 단계(최상위 0)다. */
 export type AgentItem = { kind: "agent"; id: number; depth: number; agentType: string; description: string };
-/** 서브에이전트가 부른 도구. 그 묶음 줄 아래 depth만큼 들여 그린다(diff 없이 한 줄). */
-export type AgentToolItem = { kind: "agentTool"; id: number; depth: number; name: string; summary: string };
+/** 서브에이전트가 부른 도구. 그 묶음 줄 아래 depth만큼 들여 그린다(diff 없이 한 줄). label은 묶음 설명 앞부분. */
+export type AgentToolItem = { kind: "agentTool"; id: number; depth: number; label: string; name: string; summary: string };
+/** 서브에이전트 도구 오류·서브에이전트 실패. 그 묶음 아래 빨간 줄. */
+export type AgentErrorItem = { kind: "agentError"; id: number; depth: number; label: string; text: string };
 
 export type TranscriptItem =
   | { kind: "user"; id: number; text: string }
@@ -35,7 +41,8 @@ export type TranscriptItem =
   | NoticeItem
   | HistoryItem
   | AgentItem
-  | AgentToolItem;
+  | AgentToolItem
+  | AgentErrorItem;
 
 /** 동적 영역에 한 줄로 보이는 실행 중 표시. */
 export interface RunningTool {
@@ -80,8 +87,8 @@ export interface TranscriptState {
   header?: string;
   /** 진행 중인 턴. 없으면 응답을 기다리고 있지 않다. */
   turn?: TurnProgress;
-  /** 서브에이전트 id → 묶음 줄의 depth. 그 서브에이전트의 도구는 depth + 1로 그린다. */
-  agents?: Readonly<Record<string, number>>;
+  /** 서브에이전트 id → 묶음 자리(depth·설명). 그 서브에이전트의 도구·오류는 depth + 1로 그린다. */
+  agents?: AgentPlaces;
 }
 
 export const initialTranscript: TranscriptState = {
@@ -96,12 +103,9 @@ function appendItem(state: TranscriptState, build: (id: number) => TranscriptIte
   return { ...state, done: [...state.done, build(state.nextId)], nextId: state.nextId + 1 };
 }
 
-function agentDepth(state: TranscriptState, agentId: string): number {
-  return state.agents?.[agentId] ?? 0;
-}
-
 function addAgent(state: TranscriptState, event: Extract<HarnessEvent, { type: "agent_start" }>): TranscriptState {
-  const depth = event.parentAgentId === undefined ? 0 : agentDepth(state, event.parentAgentId) + 1;
+  const agents = withAgentPlace(state.agents ?? {}, event);
+  const { depth } = agentPlaceOf(agents, event);
   const next = appendItem(state, (id) => ({
     kind: "agent",
     id,
@@ -109,15 +113,19 @@ function addAgent(state: TranscriptState, event: Extract<HarnessEvent, { type: "
     agentType: event.agentType,
     description: event.description,
   }));
-  return { ...next, agents: { ...state.agents, [event.agentId]: depth } };
+  return { ...next, agents };
 }
 
-/** 서브에이전트 글·생각·도구 끝은 메인 대화 흐름에 그리지 않는다. */
+/** 서브에이전트 글·생각·성공한 도구 끝은 메인 대화 흐름에 그리지 않는다. */
 function isSubagentDetail(event: HarnessEvent): boolean {
-  return (
-    (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "tool_end") &&
-    event.agentId !== undefined
-  );
+  if (event.type === "tool_end") return event.agentId !== undefined && !event.isError;
+  return (event.type === "text_delta" || event.type === "thinking_delta") && event.agentId !== undefined;
+}
+
+/** 서브에이전트 묶음 아래 오류 줄. */
+function addAgentError(state: TranscriptState, event: HarnessEvent, text: string): TranscriptState {
+  const { depth, label } = agentPlaceOf(state.agents ?? {}, event);
+  return appendItem(state, (id) => ({ kind: "agentError", id, depth, label, text }));
 }
 
 function withTokens(state: TranscriptState, usage: TokenUsage): TranscriptState {
@@ -226,11 +234,12 @@ export function reduceTranscript(state: TranscriptState, event: HarnessEvent): T
     // 응답 조각마다 오므로 진행 중인 응답 줄을 확정하지 않는다.
     case "token_usage":
       return withTokens(state, event);
-    // 입력은 화면이 보낼 때 이미 그렸고, 생각과 서브에이전트 끝은 지금 그리지 않는다.
+    // 입력은 화면이 보낼 때 이미 그렸고, 생각과 성공한 서브에이전트 끝은 그리지 않는다.
     case "input":
     case "thinking_delta":
-    case "agent_end":
       return state;
+    case "agent_end":
+      if (!event.isError) return state;
   }
 
   const committed = commitStreaming(state);
@@ -245,10 +254,12 @@ export function reduceTranscript(state: TranscriptState, event: HarnessEvent): T
     }
     case "agent_start":
       return addAgent(committed, event);
+    case "agent_end":
+      return addAgentError(committed, event, AGENT_FAILED_TEXT);
     case "tool_start": {
       if (event.agentId !== undefined) {
-        const depth = agentDepth(committed, event.agentId) + 1;
-        return appendItem(committed, (id) => ({ kind: "agentTool", id, depth, name: event.name, summary: event.summary }));
+        const { depth, label } = agentPlaceOf(committed.agents ?? {}, event);
+        return appendItem(committed, (id) => ({ kind: "agentTool", id, depth, label, name: event.name, summary: event.summary }));
       }
       // plain처럼 도구 줄과 diff는 바로 확정하고, 동적 영역에는 실행 중 표시 한 줄만 둔다.
       const tool: ToolItem = {
@@ -266,6 +277,9 @@ export function reduceTranscript(state: TranscriptState, event: HarnessEvent): T
       };
     }
     case "tool_end": {
+      if (event.agentId !== undefined) {
+        return addAgentError(committed, event, event.summary);
+      }
       const tool = committed.running.find((item) => item.toolUseId === event.toolUseId);
       if (tool === undefined) {
         return committed;
