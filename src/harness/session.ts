@@ -399,7 +399,11 @@ export class HarnessSession {
       systemAppend: this.deps.systemAppend,
       tools: [
         this.askUserTool(),
-        createSubmitPlanTool({ prompter: this.deps.prompter, setMode: (mode) => this.setPermissionMode(mode) }),
+        createSubmitPlanTool({
+          prompter: this.deps.prompter,
+          setMode: (mode) => this.setPermissionMode(mode),
+          currentMode: () => this.mode,
+        }),
         createUpdateTodosTool((items) => this.emit({ type: "todo_update", items })),
         ...this.deps.extraTools(),
       ],

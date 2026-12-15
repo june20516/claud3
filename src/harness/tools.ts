@@ -85,6 +85,8 @@ export function createAskUserTool(ask: UserQuestionPrompter): HarnessTool {
 export interface SubmitPlanDeps {
   prompter: PermissionPrompter;
   setMode: (mode: PermissionMode) => Promise<void>;
+  /** 승인 뒤 모드는 계획 모드일 때만 바꾼다 */
+  currentMode: () => PermissionMode;
 }
 
 export function createSubmitPlanTool(deps: SubmitPlanDeps): HarnessTool {
@@ -107,7 +109,10 @@ export function createSubmitPlanTool(deps: SubmitPlanDeps): HarnessTool {
         signal,
       });
       if (decision === "deny") return { text: PLAN_DENIED_MESSAGE };
-      await deps.setMode(decision === "allowAcceptEdits" ? "acceptEdits" : "default");
+      // 계획 모드가 아닐 때 낸 계획은 승인해도 사용자가 고른 모드(auto 등)를 그대로 둔다.
+      if (deps.currentMode() === "plan") {
+        await deps.setMode(decision === "allowAcceptEdits" ? "acceptEdits" : "default");
+      }
       return { text: PLAN_APPROVED_MESSAGE };
     },
   };

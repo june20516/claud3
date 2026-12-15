@@ -6,6 +6,7 @@ import {
   createUpdateTodosTool,
 } from "../src/harness/tools.js";
 import type { PermissionDecision, PermissionPrompter, UserQuestionPrompter } from "../src/harness/prompts.js";
+import type { PermissionMode } from "../src/harness/events.js";
 
 const signal = new AbortController().signal;
 
@@ -67,10 +68,10 @@ describe("ask_user", () => {
 });
 
 describe("submit_plan", () => {
-  function setup(decision: PermissionDecision) {
+  function setup(decision: PermissionDecision, mode: PermissionMode = "plan") {
     const prompter = vi.fn<PermissionPrompter>(async () => decision);
     const setMode = vi.fn(async () => {});
-    return { prompter, setMode, tool: createSubmitPlanTool({ prompter, setMode }) };
+    return { prompter, setMode, tool: createSubmitPlanTool({ prompter, setMode, currentMode: () => mode }) };
   }
 
   it("계획 승인 질문을 화면에 넘긴다", async () => {
@@ -94,6 +95,14 @@ describe("submit_plan", () => {
     const { tool, setMode } = setup("allowAcceptEdits");
     await tool.handler({ plan: "계획" }, signal);
     expect(setMode).toHaveBeenCalledWith("acceptEdits");
+  });
+
+  it("계획 모드가 아니면 승인해도 모드를 바꾸지 않는다", async () => {
+    for (const mode of ["default", "acceptEdits", "auto"] as const) {
+      const { tool, setMode } = setup("allowAcceptEdits", mode);
+      expect(await tool.handler({ plan: "계획" }, signal)).toEqual({ text: "계획이 승인되었습니다. 진행하세요" });
+      expect(setMode).not.toHaveBeenCalled();
+    }
   });
 
   it("거절하면 모드를 바꾸지 않고 오류가 아닌 안내를 돌려준다", async () => {
