@@ -10,7 +10,7 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 
 | 경로 | 책임 |
 |---|---|
-| `src/types.ts` | `UiEvent`, 권한 요청·응답 타입 |
+| `src/types.ts` | `UiEvent`. 권한·질문 타입은 `src/harness/prompts.ts`에서 다시 내보낸다(호출부 이관 전까지) |
 | `src/events.ts` | SDK 메시지 → `UiEvent` 변환 (I/O 없음). `total_cost_usd`는 query 단위 누적값. 턴의 보낸·받은 토큰(`token_usage`, 받는 중이면 글자 수로 추정). `status`(compacting·실패)·`compact_boundary` → `compact_start`·`compact_failed`·`compact_done` |
 | `src/auth.ts` | macOS 키체인 `anthropic-api`에서 API 키 조회 |
 | `src/config.ts` | 기본 SDK 옵션 (settingSources, claude_code preset, 스트리밍, env의 API 키, 인격이 있으면 성장 도구 `allowedTools`). 성장 도구 MCP 서버는 연결마다 새 인스턴스가 필요해 여기 두지 않는다(`Session`의 `connectOptions`) |
@@ -18,6 +18,8 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 | `src/harness/events.ts` | 하네스 이벤트 타입(`HarnessEvent`·`RunnerEvent`), 하네스 `PermissionMode`, `TokenUsage`. SDK 타입을 import하지 않는다 (I/O 없음) |
 | `src/harness/runner.ts` | `Runner` 계약(`RunnerOpenParams`·`RunnerConfig`·`RunnerCallbacks`·`RunnerSession`)과 상태·입력·권한 요청 타입 (타입만) |
 | `src/harness/hooks.ts` | 훅 지점·입력·결과·처리기 타입과 분배기 `createHookDispatcher`(지점마다 처리기를 `add` 순서대로 직렬 호출, `additionalContext`는 빈 줄로 잇고 `block`은 첫 값을 남김, 처리기 예외는 지점별 한 번 경고하고 나머지는 계속, `timeoutMs`는 지점 최댓값) |
+| `src/harness/prompts.ts` | 사용자에게 묻는 권한·질문 계약 타입(`PermissionRequest`·`PermissionDecision`·`PermissionPrompter`, `UserQuestion*`). SDK를 import하지 않는다 (타입만) |
+| `src/harness/permissions.ts` | `createPermissionGate`: 모드별 도구 권한 판단(plan은 편집·Bash 거절, acceptEdits는 편집 자동 허용, 그 밖은 prompter로 묻고 "항상 허용"은 도구+요약 키로 게이트 수명 동안 기억), 거절·계획 모드 문구 상수 |
 | `src/harness/pricing.ts` | 모델별 가격표와 `estimateCostUsd`(같은 키 → 가장 긴 접두어 → Opus 5.5 가격) (I/O 없음) |
 | `src/permissionModes.ts` | 권한 모드 목록·순환·파싱과 설명 문구 |
 | `src/session.ts` | `query()` 수명, 한 번에 한 턴씩 입력, 중단, 재연결, 모델 변경·목록, 세션 교체, 권한 위임, 권한 모드 반영·변경, plan 계획 승인, resume 시 이전 대화 불러오기(`history` 이벤트), AskUserQuestion 답 위임(`askUser`), 연결(시작·replace·재연결)마다 불러 옵션에 얹는 `connectOptions`(연결마다 새 인스턴스가 필요한 MCP 서버용). 화면을 모른다 |
