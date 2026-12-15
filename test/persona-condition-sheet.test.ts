@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CONDITION_SHEET_DRAFT_SCHEMA,
+  CONDITION_SHEET_PART_SCHEMAS,
   validateConditionSheet,
   validateConditionSheetDraft,
 } from "../src/persona/condition/sheet.js";
@@ -168,10 +168,22 @@ describe("validateConditionSheet", () => {
   });
 });
 
-describe("CONDITION_SHEET_DRAFT_SCHEMA", () => {
+describe("CONDITION_SHEET_PART_SCHEMAS", () => {
+  const properties = Object.assign({}, ...CONDITION_SHEET_PART_SCHEMAS.map((part) => part.schema.properties)) as Record<
+    string,
+    { properties: Record<string, unknown> }
+  >;
+
+  it("두 부분이 초안의 모든 필드를 한 번씩 나눠 맡고 모두 필수다", () => {
+    const keys = CONDITION_SHEET_PART_SCHEMAS.flatMap((part) => Object.keys(part.schema.properties));
+    expect([...keys].sort()).toEqual(["cycles", "daily", "holidays", "rareEvents", "seasons", "weekdays"]);
+    for (const part of CONDITION_SHEET_PART_SCHEMAS) {
+      expect(part.schema.required).toEqual(Object.keys(part.schema.properties));
+    }
+  });
+
   it("weekdays는 0~6 속성을 가진다", () => {
-    const properties = CONDITION_SHEET_DRAFT_SCHEMA.properties as Record<string, { properties: Record<string, unknown> }>;
-    expect(Object.keys(properties.weekdays.properties)).toEqual(["0", "1", "2", "3", "4", "5", "6"]);
+    expect(Object.keys(properties.weekdays!.properties)).toEqual(["0", "1", "2", "3", "4", "5", "6"]);
     expect(Object.keys(properties)).not.toContain("version");
   });
 });

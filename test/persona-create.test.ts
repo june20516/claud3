@@ -206,15 +206,20 @@ describe("createPersona", () => {
     const { ask } = scriptedAsk({ "참고 자료": "없음", ...SURVEY_ANSWERS });
     await createPersona("rapi", io(ask), deps(queries));
     expect(queries.research).toHaveLength(0);
-    expect(queries.generation).toHaveLength(1);
+    // 한 schema에 합치면 API가 문법이 너무 크다고 거부하므로 방향별 성향과 반응을 따로 묻는다.
+    expect(queries.generation).toHaveLength(2);
     expect(queries.generation[0]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096 });
-    expect(queries.generation[0]!.schema).toMatchObject({ required: ["directions", "reactions"] });
+    expect(queries.generation[0]!.schema).toMatchObject({ required: ["directions"] });
+    expect(queries.generation[1]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096 });
+    expect(queries.generation[1]!.schema).toMatchObject({ required: ["reactions"] });
+    expect(queries.generation[0]!.prompt).toContain("방향별 성향(directions)만");
+    expect(queries.generation[1]!.prompt).toContain("행동 반응(reactions)만");
     expect(queries.generation[0]!.signal).toBeInstanceOf(AbortSignal);
     const saved = await savedProfile("rapi");
     expect(validateProfile(saved).ok).toBe(true);
     expect((saved as PersonaProfile).displayName).toBe("라피");
     expect(printed).toContain(`인격 'rapi'을(를) 저장했습니다: ${join(dir, "rapi.json")}`);
-    expect(costs).toEqual([0.02]);
+    expect(costs).toEqual([0.02, 0.02]);
   });
 
   it("캐릭터 이름을 주면 격리된 조사로 초안을 만들고 설문 첫 선택지에 조사 결과를 둔다", async () => {
@@ -257,7 +262,7 @@ describe("createPersona", () => {
     const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
     expect(asked.some((question) => question.header === "조사 실패")).toBe(true);
-    expect(costs).toEqual([0.5, 0.02]);
+    expect(costs).toEqual([0.5, 0.02, 0.02]);
     expect(validateProfile(await savedProfile("naruto")).ok).toBe(true);
   });
 
@@ -301,8 +306,8 @@ describe("createPersona", () => {
     const queries = fakeQueries([]);
     const { ask } = scriptedAsk({ "참고 자료": "없음", ...SURVEY_ANSWERS, 확인: ["다시 생성", "저장"] });
     await createPersona("rapi", io(ask), deps(queries));
-    expect(queries.generation).toHaveLength(2);
-    expect(costs).toEqual([0.02, 0.02]);
+    expect(queries.generation).toHaveLength(4);
+    expect(costs).toEqual([0.02, 0.02, 0.02, 0.02]);
   });
 
   it("생성 반응이 범위를 넘으면 ±40 정수로 맞춰 저장한다", async () => {
@@ -323,7 +328,7 @@ describe("createPersona", () => {
     await createPersona("rapi", io(ask), deps(queries));
     const failed = asked.find((question) => question.header === "생성 실패");
     expect(failed?.question).toContain("max_tokens");
-    expect(costs).toEqual([0.04, 0.02]);
+    expect(costs).toEqual([0.04, 0.02, 0.02]);
   });
 
   it("조사 중 중단하면 만들기를 취소한다", async () => {

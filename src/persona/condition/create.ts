@@ -3,12 +3,13 @@ import { ModelCallError } from "../../harness/model/client.js";
 import type { ModelClient } from "../../harness/model/client.js";
 import { askOne, errorReason, linkedAbortController } from "../create.js";
 import type { PersonaCreateIo } from "../create.js";
+import { isRecord } from "../guards.js";
 import type { PersonaProfile } from "../profile.js";
 import { DIRECTIONS, isValidPersonaName } from "../profile.js";
 import { DIRECTION_LABELS } from "../prompt.js";
 import { loadProfile, personasDir } from "../store.js";
 import { SHEET_TIMEOUT_MS } from "../tuning.js";
-import { CONDITION_SHEET_DRAFT_SCHEMA, validateConditionSheetDraft } from "./sheet.js";
+import { CONDITION_SHEET_PART_SCHEMAS, validateConditionSheetDraft } from "./sheet.js";
 import type { ConditionSheet, ConditionSheetDraft, WeekdayKey } from "./sheet.js";
 import { conditionSheetPath, deleteConditionState, saveConditionSheet } from "./store.js";
 
@@ -38,6 +39,7 @@ const WEEKDAY_NAMES = ["일", "월", "화", "수", "목", "금", "토"] as const
 const RULES = [
   "성격에 맞는 하루 리듬(daily)과 계절 선호(seasons)를 정하고, 인격다운 드문 사건(rareEvents)을 1~3개 만든다.",
   "효과는 범위 안에서 작게 쓴다. baseline은 축마다 −40~40, stressGain·dopamineGain은 0.5~2.",
+  "효과마다 baseline·stressGain·dopamineGain 세 값을 항상 모두 쓴다. 영향 없는 값은 baseline 0, 배율 1로 쓴다.",
   "dailyChance는 0~0.2, overworkFactor는 0~5, durationDays는 1~7일 [최소, 최대]다.",
   "연휴 날짜는 만들지 말고 holidays(eve·day·after)에 효과만 쓴다. 필요 없는 항목은 비운다.",
   "daily의 시간은 HH:MM이고 start와 end가 같으면 안 된다. weekdays의 키는 0(일)~6(토)이다.",
@@ -100,15 +102,21 @@ async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: 
       abortController.abort();
     }, SHEET_TIMEOUT_MS);
     try {
-      const { value, costUsd } = await deps.modelClient.structured({
-        model: SHEET_MODEL,
-        prompt: reason === "" ? prompt : `${prompt}\n이전 출력의 문제: ${reason}`,
-        schema: CONDITION_SHEET_DRAFT_SCHEMA,
-        maxTokens: SHEET_MAX_TOKENS,
-        signal: abortController.signal,
-      });
-      deps.onCost(costUsd);
-      const validation = validateConditionSheetDraft(value);
+      // API가 한 schema로는 받지 않아(문법 크기 제한) 부분마다 따로 묻고 필드를 합친다.
+      const base = reason === "" ? prompt : `${prompt}\n이전 출력의 문제: ${reason}`;
+      const merged: Record<string, unknown> = {};
+      for (const part of CONDITION_SHEET_PART_SCHEMAS) {
+        const { value, costUsd } = await deps.modelClient.structured({
+          model: SHEET_MODEL,
+          prompt: `${base}\n이번에는 ${part.label} 만든다.`,
+          schema: part.schema,
+          maxTokens: SHEET_MAX_TOKENS,
+          signal: abortController.signal,
+        });
+        deps.onCost(costUsd);
+        if (isRecord(value)) Object.assign(merged, value);
+      }
+      const validation = validateConditionSheetDraft(merged);
       if (validation.ok) {
         return { ok: true, draft: validation.value };
       }

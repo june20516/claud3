@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSheetPrompt, createConditionSheet, summarizeSheet } from "../src/persona/condition/create.js";
 import type { ConditionCreateDeps } from "../src/persona/condition/create.js";
-import { CONDITION_SHEET_DRAFT_SCHEMA } from "../src/persona/condition/sheet.js";
+import { CONDITION_SHEET_PART_SCHEMAS } from "../src/persona/condition/sheet.js";
 import type { ConditionSheetDraft } from "../src/persona/condition/sheet.js";
 import { conditionSheetPath, conditionStatePath } from "../src/persona/condition/store.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { ModelClient, StructuredRequest, StructuredResult } from "../src/harness/model/client.js";
 import { fakeModelClient } from "./fakeModelClient.js";
+import type { FakeReply } from "./fakeModelClient.js";
 import { DIRECTIONS } from "../src/persona/profile.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import { saveProfile } from "../src/persona/store.js";
@@ -39,10 +40,15 @@ const DRAFT: ConditionSheetDraft = {
 };
 const OUT_OF_RANGE = { ...DRAFT, rareEvents: [{ ...DRAFT.rareEvents[0]!, dailyChance: 0.9 }] };
 
+/** 시도마다 두 부분(daily… / holidays…)을 차례로 묻는다. 시도별 응답을 두 부분 모두에 돌려준다. */
+function sheetClient(...attempts: FakeReply[]) {
+  return fakeModelClient(...attempts.flatMap((attempt) => [attempt, attempt]));
+}
+
 describe("buildSheetPrompt", () => {
   it("인격 정보와 범위 문구를 담고, 요청이 있으면 사용자 요청 줄을 붙인다", () => {
     const prompt = buildSheetPrompt(FIXTURE);
-    for (const text of ["rapi", "라피", FIXTURE.summary, "칭찬을 숨기려다 실패한다", "dailyChance는 0~0.2", "연휴 날짜는 만들지 말고"]) {
+    for (const text of ["rapi", "라피", FIXTURE.summary, "칭찬을 숨기려다 실패한다", "dailyChance는 0~0.2", "연휴 날짜는 만들지 말고", "영향 없는 값은 baseline 0, 배율 1"]) {
       expect(prompt).toContain(text);
     }
     expect(prompt).not.toContain("사용자 요청:");
@@ -122,7 +128,7 @@ describe("createConditionSheet", () => {
   }
 
   it("저장하면 persona·version·createdAt을 붙여 쓰고 onSaved와 경로 안내를 한다", async () => {
-    const { client, requests } = fakeModelClient({ value: DRAFT, costUsd: 0.02 });
+    const { client, requests } = sheetClient({ value: DRAFT, costUsd: 0.02 });
     await writeFile(conditionStatePath("rapi", dir), "{}");
     await createConditionSheet("rapi", io(["저장"]).io, deps(client));
     const file = conditionSheetPath("rapi", dir);
@@ -135,13 +141,17 @@ describe("createConditionSheet", () => {
     expect(saved).toHaveLength(1);
     expect(printed).toContain(`컨디션 시트를 저장했어요: ${file}`);
     expect(await exists(conditionStatePath("rapi", dir))).toBe(false);
-    expect(costs).toEqual([0.02]);
-    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", schema: CONDITION_SHEET_DRAFT_SCHEMA, maxTokens: 4096 });
+    expect(costs).toEqual([0.02, 0.02]);
+    expect(requests).toHaveLength(2);
+    CONDITION_SHEET_PART_SCHEMAS.forEach((part, index) => {
+      expect(requests[index]).toMatchObject({ model: "claude-haiku-5-5", schema: part.schema, maxTokens: 4096 });
+      expect(requests[index]!.prompt).toContain(`이번에는 ${part.label} 만든다.`);
+    });
     expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("런타임 반영이 실패하면 알리고 저장 완료 안내는 이어 간다", async () => {
-    const { client } = fakeModelClient({ value: DRAFT });
+    const { client } = sheetClient({ value: DRAFT });
     const onSaved = async (): Promise<void> => {
       throw new Error("런타임 고장");
     };
@@ -153,7 +163,7 @@ describe("createConditionSheet", () => {
   });
 
   it("상태 파일을 지운 뒤 onSaved를 부르고, 런타임 반영이 끝나야 저장 안내를 한다", async () => {
-    const { client } = fakeModelClient({ value: DRAFT });
+    const { client } = sheetClient({ value: DRAFT });
     await writeFile(conditionStatePath("rapi", dir), "{}");
     let stateExisted: boolean | undefined;
     const onSaved = async (): Promise<void> => {
@@ -170,7 +180,7 @@ describe("createConditionSheet", () => {
     // 상태 경로가 비어 있지 않은 디렉터리라 rm이 실패한다.
     await mkdir(conditionStatePath("rapi", dir));
     await writeFile(join(conditionStatePath("rapi", dir), "x"), "x");
-    const { client } = fakeModelClient({ value: DRAFT });
+    const { client } = sheetClient({ value: DRAFT });
     await createConditionSheet("rapi", io(["저장"]).io, deps(client));
     const file = conditionSheetPath("rapi", dir);
     expect(printed.some((text) => text.startsWith("컨디션 상태 파일을 지우지 못했어요: "))).toBe(true);
@@ -179,16 +189,16 @@ describe("createConditionSheet", () => {
   });
 
   it("다시 만들기 답과 직접 쓴 글은 다음 호출에 반영한다", async () => {
-    const { client, requests } = fakeModelClient({ value: DRAFT });
+    const { client, requests } = sheetClient({ value: DRAFT });
     await createConditionSheet("rapi", io(["다시 만들기", "감기 말고 두통으로", "저장"]).io, deps(client));
-    expect(requests).toHaveLength(3);
-    expect(requests[1]!.prompt).not.toContain("사용자 요청:");
-    expect(requests[2]!.prompt).toContain("사용자 요청: 감기 말고 두통으로");
+    expect(requests).toHaveLength(6);
+    expect(requests[2]!.prompt).not.toContain("사용자 요청:");
+    expect(requests[4]!.prompt).toContain("사용자 요청: 감기 말고 두통으로");
     expect(await exists(conditionSheetPath("rapi", dir))).toBe(true);
   });
 
   it.each([["취소"], [undefined]])("저장 질문에서 %s이면 취소한다", async (answer) => {
-    const { client } = fakeModelClient({ value: DRAFT });
+    const { client } = sheetClient({ value: DRAFT });
     await createConditionSheet("rapi", io([answer]).io, deps(client));
     expect(printed.at(-1)).toBe("컨디션 시트 만들기를 취소했어요");
     expect(await exists(conditionSheetPath("rapi", dir))).toBe(false);
@@ -197,7 +207,7 @@ describe("createConditionSheet", () => {
 
   it("시트가 있으면 덮어쓸지 묻고, 취소면 기존 파일을 그대로 둔다", async () => {
     await writeFile(conditionSheetPath("rapi", dir), "OLD");
-    const { client } = fakeModelClient({ value: DRAFT });
+    const { client } = sheetClient({ value: DRAFT });
     const harness = io(["저장", "취소"]);
     await createConditionSheet("rapi", harness.io, deps(client));
     expect(harness.asked).toEqual(["이 시트를 저장할까요?", "이미 있는 시트를 덮어쓸까요?"]);
@@ -207,27 +217,27 @@ describe("createConditionSheet", () => {
 
   it("덮어쓰기를 고르면 저장한다", async () => {
     await writeFile(conditionSheetPath("rapi", dir), "OLD");
-    const { client } = fakeModelClient({ value: DRAFT });
+    const { client } = sheetClient({ value: DRAFT });
     await createConditionSheet("rapi", io(["저장", "덮어쓰기"]).io, deps(client));
     expect(JSON.parse(await readFile(conditionSheetPath("rapi", dir), "utf8")).persona).toBe("rapi");
   });
 
   it("검증에 실패하면 한 번 다시 요청하고, 두 번 실패하면 이유와 함께 끝낸다", async () => {
-    const retry = fakeModelClient({ value: OUT_OF_RANGE, costUsd: 0.01 }, { value: DRAFT, costUsd: 0.02 });
+    const retry = sheetClient({ value: OUT_OF_RANGE, costUsd: 0.01 }, { value: DRAFT, costUsd: 0.02 });
     await createConditionSheet("rapi", io(["저장"]).io, deps(retry.client));
-    expect(retry.requests).toHaveLength(2);
+    expect(retry.requests).toHaveLength(4);
     expect(retry.requests[0]!.prompt).not.toContain("이전 출력의 문제:");
-    expect(retry.requests[1]!.prompt).toContain("이전 출력의 문제: rareEvents[0].dailyChance");
+    expect(retry.requests[2]!.prompt).toContain("이전 출력의 문제: rareEvents[0].dailyChance");
     expect(saved).toHaveLength(1);
-    expect(costs).toEqual([0.01, 0.02]);
+    expect(costs).toEqual([0.01, 0.01, 0.02, 0.02]);
 
     printed = [];
     costs = [];
-    const bad = fakeModelClient({ value: OUT_OF_RANGE, costUsd: 0.01 });
+    const bad = sheetClient({ value: OUT_OF_RANGE, costUsd: 0.01 });
     await createConditionSheet("rapi", io([]).io, deps(bad.client));
-    expect(bad.requests).toHaveLength(2);
+    expect(bad.requests).toHaveLength(4);
     expect(printed.at(-1)).toMatch(/^시트 초안을 만들지 못했어요: rareEvents\[0\]\.dailyChance/);
-    expect(costs).toEqual([0.01, 0.01]);
+    expect(costs).toEqual([0.01, 0.01, 0.01, 0.01]);
   });
 
   it("ModelCallError는 reason을 보이고 비용을 기록한다", async () => {
@@ -238,23 +248,31 @@ describe("createConditionSheet", () => {
     expect(requests).toHaveLength(1);
   });
 
-  it("저장 질문에 공백만 답하면 요청 없이 다시 만든다", async () => {
-    const { client, requests } = fakeModelClient({ value: DRAFT });
-    await createConditionSheet("rapi", io(["   ", "저장"]).io, deps(client));
+  it("둘째 부분 호출이 실패해도 첫째 부분 비용까지 기록한다", async () => {
+    const { client, requests } = fakeModelClient({ value: DRAFT, costUsd: 0.02 }, { failure: "max_tokens", costUsd: 0.03 });
+    await createConditionSheet("rapi", io([]).io, deps(client));
     expect(requests).toHaveLength(2);
-    expect(requests[1]!.prompt).not.toContain("사용자 요청:");
+    expect(costs).toEqual([0.02, 0.03]);
+    expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: max_tokens");
+  });
+
+  it("저장 질문에 공백만 답하면 요청 없이 다시 만든다", async () => {
+    const { client, requests } = sheetClient({ value: DRAFT });
+    await createConditionSheet("rapi", io(["   ", "저장"]).io, deps(client));
+    expect(requests).toHaveLength(4);
+    expect(requests[2]!.prompt).not.toContain("사용자 요청:");
   });
 
   it("직접 쓴 요청은 앞뒤 공백을 뗀다", async () => {
-    const { client, requests } = fakeModelClient({ value: DRAFT });
+    const { client, requests } = sheetClient({ value: DRAFT });
     await createConditionSheet("rapi", io([" 두통으로 ", "저장"]).io, deps(client));
-    expect(requests[1]!.prompt).toContain("사용자 요청: 두통으로");
-    expect(requests[1]!.prompt).not.toContain("사용자 요청:  ");
+    expect(requests[2]!.prompt).toContain("사용자 요청: 두통으로");
+    expect(requests[2]!.prompt).not.toContain("사용자 요청:  ");
   });
 
   it("인격 파일이 깨졌으면 첫 문제 이유를 붙여 안내한다", async () => {
     await writeFile(join(dir, "rapi.json"), "{깨짐");
-    const { client, requests } = fakeModelClient({ value: DRAFT });
+    const { client, requests } = sheetClient({ value: DRAFT });
     await createConditionSheet("rapi", io([]).io, deps(client));
     expect(printed).toHaveLength(1);
     expect(printed[0]).toMatch(/^인격 "rapi"을 읽지 못했어요: JSON 형식 오류/);
@@ -262,7 +280,7 @@ describe("createConditionSheet", () => {
   });
 
   it("인격이 없으면 안내한다", async () => {
-    const { client, requests } = fakeModelClient({ value: DRAFT });
+    const { client, requests } = sheetClient({ value: DRAFT });
     await createConditionSheet("nobody", io([]).io, deps(client));
     expect(printed).toEqual(['인격 "nobody"을 찾을 수 없어요.']);
     expect(requests).toHaveLength(0);

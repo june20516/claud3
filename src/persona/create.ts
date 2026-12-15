@@ -151,10 +151,16 @@ const RESEARCH_SCHEMA = {
     sources: STRING_ARRAY,
   },
 } as const;
-const GENERATION_SCHEMA = {
-  type: "object",
-  properties: { directions: DIRECTIONS_SCHEMA, reactions: REACTIONS_SCHEMA },
-  required: ["directions", "reactions"],
+/** 한 schema에 합치면 API가 "컴파일된 문법이 너무 크다"며 거부해(probe 확인) 부분마다 따로 묻는다. */
+const GENERATION_PARTS = {
+  directions: {
+    label: "방향별 성향(directions)만",
+    schema: { type: "object", properties: { directions: DIRECTIONS_SCHEMA }, required: ["directions"] },
+  },
+  reactions: {
+    label: "행동 반응(reactions)만",
+    schema: { type: "object", properties: { reactions: REACTIONS_SCHEMA }, required: ["reactions"] },
+  },
 } as const;
 
 // ── 조사·생성 호출 ───────────────────────────────────────
@@ -180,9 +186,10 @@ function researchPrompt({ characterName, links }: ResearchInput): string {
   ].join("\n");
 }
 
-function generationPrompt(draft: PersonaDraft): string {
+function generationPrompt(draft: PersonaDraft, part: keyof typeof GENERATION_PARTS): string {
   return [
     "아래 캐릭터 설정으로 기분 방향별 성향과 사용자 행동에 대한 반응을 JSON으로 만든다.",
+    `이번에는 ${GENERATION_PARTS[part].label} 만든다.`,
     `이름: ${draft.displayName ?? "(없음)"}`,
     `성격: ${draft.summary ?? "(없음)"}`,
     `사용자와의 관계: ${draft.relationship ?? "(없음)"}`,
@@ -284,26 +291,45 @@ function clampReactionValues(reactions: unknown): unknown {
   );
 }
 
-/** 도구 없이 설문 결과로 방향별 성향과 반응을 만든다. 형식이 틀리면 던진다. */
+/** 생성 호출 한 번. 성공·실패 모두 쓴 비용을 기록한다. */
+async function generatePart(
+  draft: PersonaDraft,
+  part: keyof typeof GENERATION_PARTS,
+  deps: PersonaCreateDeps,
+  signal: AbortSignal,
+): Promise<unknown> {
+  try {
+    const { value, costUsd } = await deps.modelClient.structured({
+      model: GENERATION_MODEL,
+      prompt: generationPrompt(draft, part),
+      schema: GENERATION_PARTS[part].schema,
+      maxTokens: GENERATION_MAX_TOKENS,
+      signal,
+    });
+    deps.onCost(costUsd);
+    return isRecord(value) ? value[part] : undefined;
+  } catch (error) {
+    if (error instanceof ModelCallError) {
+      deps.onCost(error.costUsd);
+    }
+    throw error;
+  }
+}
+
+/** 도구 없이 설문 결과로 방향별 성향과 반응을 만든다(두 번 나눠 묻는다). 형식이 틀리면 던진다. */
 export async function generateDirections(
   draft: PersonaDraft,
   deps: PersonaCreateDeps,
   signal: AbortSignal,
 ): Promise<Required<Pick<PersonaDraft, "directions" | "reactions">>> {
-  return runCosted(deps, async () => {
-    const { value, costUsd } = await deps.modelClient.structured({
-      model: GENERATION_MODEL,
-      prompt: generationPrompt(draft),
-      schema: GENERATION_SCHEMA,
-      maxTokens: GENERATION_MAX_TOKENS,
-      signal,
-    });
-    const { directions, reactions } = parseDraft(isRecord(value) ? { ...value, reactions: clampReactionValues(value.reactions) } : value);
-    if (directions === undefined || reactions === undefined) {
-      throw new ModelCallError("invalid_output", costUsd);
-    }
-    return { value: { directions, reactions }, costUsd };
-  });
+  const directionsValue = await generatePart(draft, "directions", deps, signal);
+  const reactionsValue = await generatePart(draft, "reactions", deps, signal);
+  const { directions, reactions } = parseDraft({ directions: directionsValue, reactions: clampReactionValues(reactionsValue) });
+  if (directions === undefined || reactions === undefined) {
+    // 비용은 호출마다 이미 기록했다.
+    throw new ModelCallError("invalid_output", 0);
+  }
+  return { directions, reactions };
 }
 
 // ── 설문 ─────────────────────────────────────────────────

@@ -330,6 +330,8 @@ const EFFECT_SCHEMA = {
     stressGain: { type: "number", minimum: CONDITION_GAIN_RANGE[0], maximum: CONDITION_GAIN_RANGE[1] },
     dopamineGain: { type: "number", minimum: CONDITION_GAIN_RANGE[0], maximum: CONDITION_GAIN_RANGE[1] },
   },
+  // 효과가 13곳에 들어가 선택 속성이 24개를 넘으면 API가 거부하므로 전부 필수로 두고, 영향 없는 값은 중립값(기준점 0·배율 1)으로 받는다.
+  required: ["baseline", "stressGain", "dopamineGain"],
 } as const;
 
 const AXES_SCHEMA = {
@@ -341,8 +343,12 @@ const AXES_SCHEMA = {
   required: ["stress", "dopamine"],
 } as const;
 
-/** 시트 초안 one-shot의 outputFormat JSON schema. `weekdays`는 "0"~"6" 속성을 가진다. */
-export const CONDITION_SHEET_DRAFT_SCHEMA: Record<string, unknown> = {
+/**
+ * 시트 초안의 구조화 출력 schema. `weekdays`는 "0"~"6" 속성을 가진다.
+ * 한 schema로 묻기에는 API가 "컴파일된 문법이 너무 크다"며 거부해(probe 확인) 두 부분으로 나눠 묻는다.
+ * 부분들의 속성을 합치면 `ConditionSheetDraft` 전체다.
+ */
+const FULL_SHEET_SCHEMA = {
   type: "object",
   properties: {
     daily: {
@@ -413,4 +419,20 @@ export const CONDITION_SHEET_DRAFT_SCHEMA: Record<string, unknown> = {
     },
   },
   required: ["daily", "weekdays", "seasons", "holidays", "cycles", "rareEvents"],
-};
+} as const;
+
+type SheetField = keyof typeof FULL_SHEET_SCHEMA.properties;
+
+function partSchema(fields: readonly SheetField[]): { properties: Record<string, unknown>; required: string[]; type: "object" } {
+  return {
+    type: "object",
+    properties: Object.fromEntries(fields.map((field) => [field, FULL_SHEET_SCHEMA.properties[field]])),
+    required: [...fields],
+  };
+}
+
+/** 시트 초안을 만들 때 차례로 묻는 두 부분 schema. 두 응답의 필드를 합치면 초안이 된다. */
+export const CONDITION_SHEET_PART_SCHEMAS = [
+  { label: "daily·weekdays·seasons만", schema: partSchema(["daily", "weekdays", "seasons"]) },
+  { label: "holidays·cycles·rareEvents만", schema: partSchema(["holidays", "cycles", "rareEvents"]) },
+] as const;

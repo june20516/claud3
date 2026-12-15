@@ -153,7 +153,27 @@ export const GROWTH_DRAFT_SCHEMA = {
           op: { type: "string", enum: ["set", "add", "remove"] },
           path: { type: "string" },
           after: { type: "string" },
-          item: {},
+          // 목록 항목: 문장, 반응, 예시 중 하나(경로에 맞는 형식인지는 검증 단계가 본다). 빈 schema는 API가 받지 않는다.
+          item: {
+            anyOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  keywords: { type: "array", items: { type: "string" } },
+                  stress: { type: "integer" },
+                  dopamine: { type: "integer" },
+                  note: { type: "string" },
+                },
+                required: ["keywords", "stress", "dopamine", "note"],
+              },
+              {
+                type: "object",
+                properties: { line: { type: "string" }, action: { type: "string" } },
+                required: ["line", "action"],
+              },
+            ],
+          },
         },
         required: ["op", "path"],
       },
