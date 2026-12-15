@@ -37,6 +37,7 @@ import { createPlainUi } from "./ui/plain.js";
 import type { ChatUi } from "./ui/runOptions.js";
 import { addUsage, configDir, readUsage, recordUsageInBackground } from "./usageStore.js";
 import { readUserConfig, resolvePermissionMode } from "./userConfig.js";
+import { readClaudeCodeDefaultMode } from "./claudeCodeSettings.js";
 import { readWorkspaceInfo } from "./workspaceInfo.js";
 
 export interface CliArgs {
@@ -62,7 +63,9 @@ Claude Agent SDK로 실행하는 터미널 코딩 CLI입니다. API 키는 macOS
   --resume [id]   이전 세션을 이어서 실행 (id를 생략하면 세션 목록에서 고름)
   --model <name>  사용할 모델 (예: claude-sonnet-5-5)
   --permission-mode <mode>  권한 모드 (default, acceptEdits, plan, auto)
-                  생략하면 ~/.config/claud3/config.json의 permissionMode, 없으면 default
+                  생략하면 ~/.config/claud3/config.json의 permissionMode,
+                  없으면 Claude Code 설정(~/.claude/settings.json, .claude/settings.json,
+                  .claude/settings.local.json)의 permissions.defaultMode, 없으면 default
   --persona <이름>  인격을 켜고 시작 (세션에서 /persona-create <이름>으로 만듦)
   --validate-persona <파일>  인격 파일 검사 (유효 0, 형식·이름 문제 1, 파일·JSON 오류 2)
   --plain         readline 화면으로 시작 (기본은 Ink 화면)
@@ -276,6 +279,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   const cwd = process.cwd();
+  const claudeCode = await readClaudeCodeDefaultMode({ homeDir: homedir(), cwd });
+  for (const warning of claudeCode.warnings) {
+    console.error(`설정 무시: ${warning}`);
+  }
   const warn = (message: string): void => console.error(message);
   const env = { ...process.env, ANTHROPIC_API_KEY: apiKey };
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
@@ -341,7 +348,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     ...(persona === undefined ? {} : { persona }),
     ...(growthTools === undefined ? {} : { growthTools }),
     ...(args.model === undefined ? {} : { model: args.model }),
-    initialMode: resolvePermissionMode(args.permissionMode, userConfig) ?? "default",
+    initialMode: resolvePermissionMode(args.permissionMode, userConfig, claudeCode.mode),
     onWarning: warn,
   });
   const startupCommand = chooseStartupCommand({

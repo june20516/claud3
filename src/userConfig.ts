@@ -99,10 +99,11 @@ function readHolidays(value: unknown, filePath: string, warnings: string[]): str
   return dates.size > 0 ? [...dates] : undefined;
 }
 
-/** 실행 옵션, 설정 파일 순으로 정한다. 둘 다 없으면 SDK가 Claude Code 설정의 defaultMode를 따른다. */
+/** 시작 권한 모드: 실행 옵션 → 앱 설정 → Claude Code 설정의 defaultMode → default. */
 export function resolvePermissionMode(
   cliMode: SelectablePermissionMode | undefined,
   config: UserConfig,
-): SelectablePermissionMode | undefined {
-  return cliMode ?? config.permissionMode;
+  claudeCodeMode: SelectablePermissionMode | undefined,
+): SelectablePermissionMode {
+  return cliMode ?? config.permissionMode ?? claudeCodeMode ?? "default";
 }

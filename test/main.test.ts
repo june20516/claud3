@@ -123,6 +123,12 @@ describe("claud3 --version", () => {
 });
 
 describe("claud3 --permission-mode", () => {
+  it("--help는 시작 모드 순서(앱 설정 → Claude Code 설정 → default)를 알린다", () => {
+    const result = spawnSync("node_modules/.bin/tsx", ["src/main.ts", "--help"], { encoding: "utf8" });
+    expect(result.stdout).toContain("Claude Code 설정(~/.claude/settings.json");
+    expect(result.stdout).toContain("permissions.defaultMode, 없으면 default");
+  });
+
   it("잘못된 값이면 종료 코드 1과 잘못된 이름 문구를 stderr에 출력한다", () => {
     const result = spawnSync("node_modules/.bin/tsx", ["src/main.ts", "--permission-mode", "bogus"], {
       encoding: "utf8",

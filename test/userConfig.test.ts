@@ -107,9 +107,10 @@ describe("readUserConfig", () => {
 });
 
 describe("resolvePermissionMode", () => {
-  it("실행 옵션이 설정 파일보다 우선하고, 둘 다 없으면 undefined다", () => {
-    expect(resolvePermissionMode("plan", { permissionMode: "acceptEdits" })).toBe("plan");
-    expect(resolvePermissionMode(undefined, { permissionMode: "acceptEdits" })).toBe("acceptEdits");
-    expect(resolvePermissionMode(undefined, {})).toBeUndefined();
+  it("CLI → 앱 설정 → Claude Code 설정 → default 순서", () => {
+    expect(resolvePermissionMode("plan", { permissionMode: "acceptEdits" }, "auto")).toBe("plan");
+    expect(resolvePermissionMode(undefined, { permissionMode: "acceptEdits" }, "auto")).toBe("acceptEdits");
+    expect(resolvePermissionMode(undefined, {}, "auto")).toBe("auto");
+    expect(resolvePermissionMode(undefined, {}, undefined)).toBe("default");
   });
 });
