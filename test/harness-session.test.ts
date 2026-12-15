@@ -305,10 +305,32 @@ describe("입력과 턴", () => {
 
     const assistants = entriesOf(records.last.entries, "assistant");
     expect(assistants.map((entry) => [entry.text, entry.agentId])).toEqual([
+      ["본", undefined],
       ["서브", "a1"],
-      ["본문", undefined],
+      ["문", undefined],
     ]);
-    expect(assistants[1]).not.toHaveProperty("agentId");
+    expect(assistants[0]).not.toHaveProperty("agentId");
+  });
+
+  it("agent_start는 부른 쪽(parentAgentId)의 쌓인 글을 먼저 기록한다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    session.send("질문");
+    runner.last.emit(
+      { type: "agent_start", agentId: "a1", description: "d", agentType: "t" },
+      { type: "text_delta", text: "본" },
+      { type: "text_delta", text: "a1 글", agentId: "a1" },
+      { type: "agent_start", agentId: "a2", description: "d", agentType: "t", parentAgentId: "a1" },
+      { type: "text_delta", text: "a2 글", agentId: "a2" },
+      turnEnd(),
+    );
+    await tick();
+    const assistants = entriesOf(records.last.entries, "assistant");
+    expect(assistants.map((entry) => [entry.text, entry.agentId])).toEqual([
+      ["a1 글", "a1"],
+      ["본", undefined],
+      ["a2 글", "a2"],
+    ]);
   });
 
   it("tool_start/tool_end → tool_call/tool_result(결과 앞 4,000자), 앞의 글을 먼저 기록", async () => {
@@ -360,18 +382,44 @@ describe("입력과 턴", () => {
     expect(session.isBusy).toBe(false);
   });
 
-  it("끊김의 error + isError turn_end도 턴을 닫고 비용 0으로 보관한 입력을 보낸다", async () => {
+  it("끊김으로 닫힌 턴(disconnected)은 비용 0, 보관한 입력을 버리고 취소를 알린다", async () => {
     const { runner, events, session } = setup({ initialTotalUsd: 0.25 });
     await session.start();
     session.send("하나");
     session.send("둘");
-    runner.last.emit({ type: "error", message: "SDK 연결이 종료되었습니다" }, { type: "turn_end", usage: ZERO, model: "", isError: true });
+    runner.last.emit(
+      { type: "error", message: "SDK 연결이 종료되었습니다" },
+      { type: "turn_end", usage: ZERO, model: "", isError: true, disconnected: true },
+    );
     await tick();
 
-    expect(ofType(events, "error")).toEqual([{ type: "error", message: "SDK 연결이 종료되었습니다" }]);
+    expect(ofType(events, "error").map((event) => event.message)).toEqual([
+      "SDK 연결이 종료되었습니다",
+      "재연결로 대기 중 입력이 취소되었습니다",
+    ]);
     expect(ofType(events, "turn_result")).toEqual([
       { type: "turn_result", usage: ZERO, model: "", costUsd: 0, totalCostUsd: 0.25, isError: true },
     ]);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나"]);
+    expect(session.isBusy).toBe(false);
+  });
+
+  it("끊김이어도 보관한 입력이 없으면 취소 알림을 내지 않는다", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    session.send("하나");
+    runner.last.emit({ type: "turn_end", usage: ZERO, model: "", isError: true, disconnected: true });
+    await tick();
+    expect(ofType(events, "error")).toEqual([]);
+  });
+
+  it("일반 실패 turn_end 뒤에는 보관한 입력을 보낸다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    session.send("하나");
+    session.send("둘");
+    runner.last.emit({ type: "error", message: "SDK 메시지를 읽지 못했습니다" }, { type: "turn_end", usage: ZERO, model: "", isError: true });
+    await tick();
     expect(runner.last.sent.map((input) => input.text)).toEqual(["하나", "둘"]);
   });
 
@@ -433,6 +481,59 @@ describe("입력과 턴", () => {
     await tick();
     expect(entriesOf(records.last.entries, "runner_state")).toEqual([{ type: "runner_state", state: { sdkSessionId: "sdk-1" } }]);
     expect(events.some((event) => (event.type as string) === "runner_state")).toBe(false);
+  });
+
+  it("리스너가 던져도 경고 한 번 뒤 세션은 계속한다", async () => {
+    const { runner, warnings, events, session } = setup();
+    session.onEvent(() => {
+      throw new Error("화면 고장");
+    });
+    await session.start();
+    session.send("하나");
+    runner.last.emit({ type: "text_delta", text: "답" }, turnEnd());
+    await tick();
+    session.send("둘");
+
+    expect(ofType(events, "turn_result")).toHaveLength(1);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나", "둘"]);
+    expect(ofType(events, "session_closed")).toEqual([]);
+    expect(warnings).toEqual(["화면에 이벤트를 전하지 못했어요: 화면 고장"]);
+  });
+
+  it("첫 입력 전에 온 runner_state는 파일을 만들지 않고, 첫 입력 때 머리 다음에 쓴다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    runner.last.stateValue = { runnerId: RUNNER_ID, value: { sdkSessionId: "sdk-0" } };
+    runner.last.emit({ type: "runner_state" });
+    await tick();
+    expect(records.written).toHaveLength(0);
+
+    runner.last.stateValue = { runnerId: RUNNER_ID, value: { sdkSessionId: "sdk-1" } };
+    runner.last.emit({ type: "runner_state" });
+    await tick();
+    session.send("하나");
+    expect(records.last.entries.map((entry) => entry.type)).toEqual(["runner_state", "user", "title"]);
+    expect(records.last.entries[0]).toEqual({ type: "runner_state", state: { sdkSessionId: "sdk-1" } });
+  });
+
+  it("start 전에 보낸 입력은 보관했다가 연결이 열리면 보낸다", async () => {
+    const { runner, session } = setup();
+    session.send("일찍");
+    await session.start();
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["일찍"]);
+  });
+
+  it("턴 중 interrupt 직후 새 send는 보관했다가 turn_end 뒤 보낸다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    session.send("하나");
+    session.send("버려질 것");
+    await session.interrupt();
+    session.send("새 입력");
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나"]);
+    runner.last.emit({ type: "turn_end", usage: ZERO, model: "m", isError: true });
+    await tick();
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나", "새 입력"]);
   });
 
   it("실행기가 이벤트를 끝내면 세션을 닫는다", async () => {
@@ -546,13 +647,13 @@ describe("하네스 도구", () => {
     expect(result.text).toContain("답: 왼쪽");
   });
 
-  it("askUser가 없으면 ask_user는 답하지 않음으로 돌려준다", async () => {
+  it("askUser가 없으면 ask_user는 답할 수 없음으로 돌려준다", async () => {
     const { runner, session } = setup();
     await session.start();
     const tool = toolNamed(runner.last.params.config.tools, "ask_user");
     const questions = [{ question: "어느 쪽?", header: "방향", options: [{ label: "왼쪽", description: "" }, { label: "오른쪽", description: "" }], multiSelect: false }];
     const result = await tool.handler({ questions }, new AbortController().signal);
-    expect(result.isError).toBe(true);
+    expect(result).toEqual({ text: "이 화면에서는 질문에 답할 수 없습니다", isError: true });
   });
 });
 
@@ -590,6 +691,18 @@ describe("모델·압축", () => {
     expect(runner.last.sent).toEqual([]);
     runner.last.emit(turnEnd());
     await tick();
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["다음"]);
+  });
+});
+
+describe("압축 실패", () => {
+  it("compact가 던지면 busy를 되돌리고 다시 던진다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    runner.last.compact.mockRejectedValueOnce(new Error("압축 불가"));
+    await expect(session.compact()).rejects.toThrow("압축 불가");
+    expect(session.isBusy).toBe(false);
+    session.send("다음");
     expect(runner.last.sent.map((input) => input.text)).toEqual(["다음"]);
   });
 });
@@ -675,6 +788,60 @@ describe("교체와 닫기", () => {
     await session.start("s1");
     expect(runner.sessions).toHaveLength(1);
     expect(runner.last.params.resume).toEqual({ runnerId: RUNNER_ID, value: { sdkSessionId: "sdk-1" } });
+  });
+
+  it("start(resume)가 이어갈 수 없으면 error를 내고 새 id로 연다", async () => {
+    const { runner, records, events, session } = setup();
+    records.saved.set("s1", savedRecord("other-runner", { x: 1 }));
+    await session.start("s1");
+    expect(ofType(events, "error")[0]?.message).toBe("이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요");
+    expect(runner.sessions).toHaveLength(1);
+    expect(runner.last.params.resume).toBeUndefined();
+    expect(session.sessionId).toBe("h1");
+    expect(runner.last.params.sessionId).toBe("h1");
+  });
+
+  it("replace가 옛 연결을 닫는 동안 보낸 입력은 새 연결에 보낸다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    const first = runner.last;
+    let releaseClose: () => void = () => {};
+    first.close.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseClose = resolve; }));
+    const replacing = session.replace();
+    session.send("교체 중 입력");
+    releaseClose();
+    await replacing;
+    expect(first.sent).toEqual([]);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["교체 중 입력"]);
+  });
+
+  it("replace 전에 모아 둔 글을 옛 기록에 쓴다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    session.send("하나");
+    runner.last.emit(turnEnd());
+    await tick();
+    runner.last.emit({ type: "text_delta", text: "턴 밖 글" });
+    await tick();
+    const oldRecord = records.last;
+    await session.replace();
+    expect(entriesOf(oldRecord.entries, "assistant").map((entry) => entry.text)).toEqual(["턴 밖 글"]);
+  });
+
+  it("턴 중 close → 모아 둔 글을 기록, 보관 입력 버림, session_closed", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("하나");
+    session.send("둘");
+    runner.last.emit({ type: "text_delta", text: "쓰던 답" });
+    await tick();
+    await session.close();
+
+    expect(entriesOf(records.last.entries, "assistant").map((entry) => entry.text)).toEqual(["쓰던 답"]);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["하나"]);
+    expect(runner.last.close).toHaveBeenCalledTimes(1);
+    expect(ofType(events, "session_closed")).toHaveLength(1);
+    expect(session.isBusy).toBe(false);
   });
 
   it("턴 중 replace는 던진다", async () => {

@@ -327,6 +327,7 @@ describe("createClaudeSdkRunner", () => {
       expect(events.map((event) => event.type)).toEqual(["runner_state", "error", "turn_end"]);
       expect(ofType(events, "error")[0]?.message).toContain("SDK 메시지를 읽지 못했습니다");
       expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true, usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } });
+      expect(ofType(events, "turn_end")[0]).not.toHaveProperty("disconnected");
 
       session.send({ text: "b", source: "human" });
       await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
@@ -440,6 +441,7 @@ describe("createClaudeSdkRunner", () => {
       expect(events.map((event) => event.type)).toEqual(["error", "turn_end"]);
       expect(ofType(events, "error")[0]?.message).toContain("stuck");
       expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
+      expect(ofType(events, "turn_end")[0]).not.toHaveProperty("disconnected");
 
       // 다음 입력 때 다시 시도하고, 성공하면 보낸다.
       session.send({ text: "b", source: "human" });
@@ -669,7 +671,7 @@ describe("createClaudeSdkRunner", () => {
       session.send({ text: "a", source: "human" });
       await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
       expect(events.map((event) => event.type)).toEqual(["error", "turn_end"]);
-      expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
+      expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true, disconnected: true });
     });
 
     it("반복이 그냥 끝나도 연결이 끊긴 것으로 본다", async () => {

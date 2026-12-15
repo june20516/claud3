@@ -228,13 +228,17 @@ class ClaudeSdkSession implements RunnerSession {
     }
   }
 
-  /** 턴을 실패로 닫아 하네스가 다음 입력을 받게 한다. 오류 문구는 앞의 error 이벤트가 알린다. */
-  private emitFailedTurnEnd(): void {
+  /**
+   * 턴을 실패로 닫아 하네스가 다음 입력을 받게 한다. 오류 문구는 앞의 error 이벤트가 알린다.
+   * 연결이 끊겨 닫을 때만 disconnected를 붙인다(하네스가 보관한 입력을 버린다).
+   */
+  private emitFailedTurnEnd(disconnected = false): void {
     this.emit({
       type: "turn_end",
       usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
       model: this.model ?? "",
       isError: true,
+      ...(disconnected ? { disconnected: true as const } : {}),
     });
   }
 
@@ -345,7 +349,7 @@ class ClaudeSdkSession implements RunnerSession {
     this.busy = false;
     this.turnInFlight = false;
     this.emit({ type: "error", message: errorText(error) });
-    if (wasBusy) this.emitFailedTurnEnd();
+    if (wasBusy) this.emitFailedTurnEnd(true);
     if (!hasReconnected && this.sdkSessionId !== undefined) {
       this.connect(this.sdkSessionId, true);
       return;

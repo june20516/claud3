@@ -39,6 +39,8 @@ export const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
 export const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
 export const OTHER_RUNNER_MESSAGE = "이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요";
 export const RECORD_NOT_FOUND_MESSAGE = "이전 대화를 찾지 못했어요";
+export const PENDING_CANCELLED_MESSAGE = "재연결로 대기 중 입력이 취소되었습니다";
+export const QUESTION_UNSUPPORTED_MESSAGE = "이 화면에서는 질문에 답할 수 없습니다";
 
 /** 하네스 도구가 대신하는 실행기 내장 도구 */
 const REPLACED_BUILTIN_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite"];
@@ -91,6 +93,9 @@ export class HarnessSession {
   private recordTarget: RecordTarget;
   private writer: RecordWriter | undefined;
   private recordWarned = false;
+  private listenerWarned = false;
+  /** 기록 파일을 만들기 전에 온 마지막 실행기 상태. 파일을 만들 때 머리 다음에 쓴다 */
+  private unwrittenRunnerState: RecordEntry | undefined;
   private hasTitle = false;
   private busy = false;
   private closed = false;
@@ -151,9 +156,10 @@ export class HarnessSession {
     this.connect(undefined);
   }
 
+  /** 턴 중이거나 연결이 아직 없으면(시작 전·교체 중) 보관했다가 보낸다 */
   send(text: string): void {
     if (this.closed || text.trim() === "") return;
-    if (this.busy) {
+    if (this.busy || this.connection === undefined) {
       this.pendingInputs.push(text);
       return;
     }
@@ -194,7 +200,12 @@ export class HarnessSession {
   async compact(instruction?: string): Promise<void> {
     const runnerSession = this.requireIdleConnection();
     this.busy = true;
-    await runnerSession.compact(instruction);
+    try {
+      await runnerSession.compact(instruction);
+    } catch (error) {
+      this.busy = false;
+      throw error;
+    }
   }
 
   /** resume이 없으면 새 대화, 있으면 그 기록으로 옮긴다. 이어갈 수 없으면 error를 내고 지금 세션을 둔다 */
@@ -304,16 +315,20 @@ export class HarnessSession {
     const connection: Connection = { runnerSession, hooksAbort };
     this.connection = connection;
     void this.consume(connection);
+    this.deliverNextPending();
   }
 
-  /** 지금 연결을 닫고 기록 쓰기를 마친다. 이 연결의 늦은 이벤트는 consume이 버린다 */
+  /**
+   * 모아 둔 글을 기록하고 지금 연결을 닫은 뒤 기록 쓰기를 마친다. 이 연결의 늦은 이벤트는 consume이 버린다.
+   * 보관한 입력은 두어서, 교체를 기다리는 동안 보낸 입력이 새 연결로 간다.
+   */
   private async disconnect(): Promise<void> {
+    this.flushAllText();
     const connection = this.connection;
     this.connection = undefined;
-    this.pendingInputs.length = 0;
-    this.textBuffers.clear();
     const writer = this.writer;
     this.writer = undefined;
+    this.unwrittenRunnerState = undefined;
     if (connection !== undefined) {
       connection.hooksAbort.abort();
       try {
@@ -326,11 +341,10 @@ export class HarnessSession {
   }
 
   private buildConfig(): RunnerConfig {
-    const askUser: UserQuestionPrompter = this.deps.askUser ?? (async () => undefined);
     return {
       systemAppend: this.deps.systemAppend,
       tools: [
-        createAskUserTool(askUser),
+        this.askUserTool(),
         createSubmitPlanTool({ prompter: this.deps.prompter, setMode: (mode) => this.setPermissionMode(mode) }),
         createUpdateTodosTool((items) => this.emit({ type: "todo_update", items })),
         ...this.deps.extraTools(),
@@ -338,6 +352,16 @@ export class HarnessSession {
       mcpServers: {},
       disabledBuiltinTools: [...REPLACED_BUILTIN_TOOLS],
       loadExternalSettings: true,
+    };
+  }
+
+  /** askUser가 없으면(질문 창이 없는 화면) 같은 정의로 두고 답할 수 없다고 돌려준다 */
+  private askUserTool(): HarnessTool {
+    const { askUser } = this.deps;
+    if (askUser !== undefined) return createAskUserTool(askUser);
+    return {
+      ...createAskUserTool(async () => undefined),
+      handler: async () => ({ text: QUESTION_UNSUPPORTED_MESSAGE, isError: true }),
     };
   }
 
@@ -418,6 +442,11 @@ export class HarnessSession {
         );
         this.emit(event);
         return;
+      case "agent_start":
+        // 부른 쪽이 그때까지 쓴 글이 서브에이전트 글보다 앞선다.
+        this.flushText(event.parentAgentId);
+        this.emit(event);
+        return;
       case "agent_end":
         this.flushText(event.agentId);
         this.emit(event);
@@ -438,7 +467,11 @@ export class HarnessSession {
         return;
       case "runner_state": {
         const state = this.connection?.runnerSession.state();
-        if (state !== undefined) this.record({ type: "runner_state", state: state.value });
+        if (state === undefined) return;
+        const entry: RecordEntry = { type: "runner_state", state: state.value };
+        // 입력 없는 세션 파일을 만들지 않되, 재옮기기 방지를 위해 버리지도 않는다.
+        if (this.writer === undefined) this.unwrittenRunnerState = entry;
+        else this.record(entry);
         return;
       }
       default:
@@ -446,7 +479,10 @@ export class HarnessSession {
     }
   }
 
-  /** 끊김 때 실행기가 내는 isError turn_end도 여기로 온다(usage 0이라 비용도 0) */
+  /**
+   * 끊김 때 실행기가 내는 isError turn_end도 여기로 온다(usage 0이라 비용도 0).
+   * 끊김(disconnected)이면 보관한 입력을 버리고 알린다. 일반 실패면 다음 입력을 보낸다.
+   */
   private finishTurn(event: Extract<RunnerEvent, { type: "turn_end" }>): void {
     this.flushAllText();
     const costUsd = estimateCostUsd(event.model, event.usage);
@@ -470,6 +506,15 @@ export class HarnessSession {
       isError: event.isError,
       ...(event.errorMessage === undefined ? {} : { errorMessage: event.errorMessage }),
     });
+    if (event.disconnected === true && this.pendingInputs.length > 0) {
+      this.pendingInputs.length = 0;
+      this.emit({ type: "error", message: PENDING_CANCELLED_MESSAGE });
+      return;
+    }
+    this.deliverNextPending();
+  }
+
+  private deliverNextPending(): void {
     const next = this.pendingInputs.shift();
     if (next !== undefined) this.deliver(next);
   }
@@ -497,9 +542,14 @@ export class HarnessSession {
   /** 기록 쓰기 실패는 턴을 멈추지 않는다. 경고는 세션 동안 한 번 */
   private record(entry: RecordEntry): void {
     try {
-      this.writer ??= this.recordTarget.reopen
-        ? this.deps.records.reopen(this.recordTarget.header)
-        : this.deps.records.create(this.recordTarget.header);
+      if (this.writer === undefined) {
+        this.writer = this.recordTarget.reopen
+          ? this.deps.records.reopen(this.recordTarget.header)
+          : this.deps.records.create(this.recordTarget.header);
+        const state = this.unwrittenRunnerState;
+        this.unwrittenRunnerState = undefined;
+        if (state !== undefined) this.writer.append(state);
+      }
       this.writer.append(entry);
     } catch (error) {
       if (this.recordWarned) return;
@@ -508,8 +558,17 @@ export class HarnessSession {
     }
   }
 
+  /** 리스너(화면) 예외가 세션을 멈추지 않게 한다. 경고는 세션 동안 한 번 */
   private emit(event: HarnessEvent): void {
-    for (const listener of this.listeners) listener(event);
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        if (this.listenerWarned) continue;
+        this.listenerWarned = true;
+        this.deps.onWarning(`화면에 이벤트를 전하지 못했어요: ${errorText(error)}`);
+      }
+    }
   }
 }
 

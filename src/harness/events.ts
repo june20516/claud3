@@ -28,7 +28,8 @@ export type RunnerEvent =
   | { type: "compact_done"; trigger: "manual" | "auto"; preTokens: number; postTokens?: number }
   | { type: "compact_failed"; message: string }
   | { type: "error"; message: string }
-  | { type: "turn_end"; usage: TokenUsage; model: string; isError: boolean; errorMessage?: string }
+  /** disconnected: 연결이 끊겨 실행기가 턴을 닫았을 때만 true. 하네스는 보관한 입력을 버린다 */
+  | { type: "turn_end"; usage: TokenUsage; model: string; isError: boolean; errorMessage?: string; disconnected?: true }
   /** 실행기 상태(이어가기용)가 바뀌었음을 알린다 */
   | { type: "runner_state" };
 
