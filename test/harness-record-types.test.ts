@@ -35,4 +35,30 @@ describe("parseRecordLine", () => {
     expect(parseRecordLine(JSON.stringify({ type: "unknown", id: "1", at: "t" }))).toBeUndefined();
     expect(parseRecordLine(JSON.stringify({ type: "turn_end", id: "1", at: "t", model: "m", usage: {}, costUsd: 0, isError: false }))).toBeUndefined();
   });
+
+  const base = { id: "1", at: "t" };
+  const cases: { name: string; ok: Record<string, unknown>; bad: Record<string, unknown> }[] = [
+    { name: "assistant", ok: { type: "assistant", ...base, text: "답" }, bad: { type: "assistant", ...base } },
+    {
+      name: "tool_call",
+      ok: { type: "tool_call", ...base, toolUseId: "u", name: "Bash", input: { a: 1 } },
+      bad: { type: "tool_call", ...base, toolUseId: "u", input: {} },
+    },
+    {
+      name: "tool_result",
+      ok: { type: "tool_result", ...base, toolUseId: "u", isError: false, text: "ok" },
+      bad: { type: "tool_result", ...base, toolUseId: "u", text: "ok" },
+    },
+    {
+      name: "compact",
+      ok: { type: "compact", ...base, trigger: "auto", preTokens: 10, postTokens: 5 },
+      bad: { type: "compact", ...base, trigger: "auto" },
+    },
+  ];
+  for (const { name, ok, bad } of cases) {
+    it(`${name}: 올바르면 읽고 필수 필드가 빠지면 undefined`, () => {
+      expect(parseRecordLine(JSON.stringify(ok))).toEqual(ok);
+      expect(parseRecordLine(JSON.stringify(bad))).toBeUndefined();
+    });
+  }
 });

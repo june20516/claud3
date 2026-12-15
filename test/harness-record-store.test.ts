@@ -76,6 +76,26 @@ describe("기록 쓰기와 열기", () => {
     expect(warnings).toEqual([`세션 기록의 일부 줄을 읽지 못했어요: ${pathOf("s1")}`]);
   });
 
+  it("머리 앞의 항목은 건너뛰고 경고를 한 번 낸다", async () => {
+    const store = makeStore();
+    await mkdir(join(dir, "sessions", projectKey(CWD)), { recursive: true });
+    const lines = [userEntry("0", "머리 앞"), headerOf("s1"), userEntry("1", "머리 뒤")].map((e) => JSON.stringify(e));
+    await writeFile(pathOf("s1"), `${lines.join("\n")}\n`);
+
+    const record = await store.open("s1", CWD);
+    expect(record?.entries).toEqual([userEntry("1", "머리 뒤")]);
+    expect(warnings).toEqual([`세션 기록의 일부 줄을 읽지 못했어요: ${pathOf("s1")}`]);
+  });
+
+  it("폴더 만들기에 성공한 뒤에는 다시 만들지 않는다", async () => {
+    const writer = makeStore().create(headerOf("s1"));
+    await writer.flush();
+    await rm(join(dir, "sessions"), { recursive: true });
+    writer.append(userEntry("1", "x"));
+    await writer.flush();
+    expect(warnings).toHaveLength(1);
+  });
+
   it("쓰기 실패는 던지지 않고 경고를 한 번만 낸다", async () => {
     await chmod(dir, 0o555);
     const writer = makeStore().create(headerOf("s1"));
@@ -104,6 +124,19 @@ describe("list", () => {
     expect(all[1]?.persona).toBe("유리");
     expect(await store.list(CWD, 2)).toHaveLength(2);
     expect(await store.list("/other", 10)).toEqual([]);
+  });
+
+  it("최근 파일의 머리가 깨졌으면 그다음 파일로 limit을 채운다", async () => {
+    const store = makeStore();
+    for (const [id, time] of [["a", 1000], ["b", 2000], ["c", 3000]] as const) {
+      const writer = store.create(headerOf(id));
+      await writer.flush();
+      await utimes(pathOf(id), time, time);
+    }
+    await writeFile(pathOf("broken"), "깨진 머리\n");
+    await utimes(pathOf("broken"), 4000, 4000);
+
+    expect((await store.list(CWD, 2)).map((s) => s.sessionId)).toEqual(["c", "b"]);
   });
 
   it("제목은 title 항목, 없으면 첫 user 앞 50자, 그것도 없으면 빈 문자열", async () => {

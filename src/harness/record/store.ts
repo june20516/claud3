@@ -109,7 +109,9 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
         skipped = true;
       } else if (parsed.type === "header") {
         header ??= parsed;
-      } else if (header !== undefined) {
+      } else if (header === undefined) {
+        skipped = true;
+      } else {
         entries.push(parsed);
       }
     }
@@ -137,11 +139,15 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
       const filePath = filePathOf(header.sessionId, header.cwd);
       let queue: Promise<void> = Promise.resolve();
       let warned = false;
+      let folderReady = false;
 
       function enqueue(line: string): void {
         queue = queue.then(async () => {
           try {
-            await mkdir(join(sessionsDir, projectKey(header.cwd)), { recursive: true });
+            if (!folderReady) {
+              await mkdir(join(sessionsDir, projectKey(header.cwd)), { recursive: true });
+              folderReady = true;
+            }
             await appendFile(filePath, `${line}\n`, "utf8");
           } catch (error) {
             if (!warned) {
@@ -183,13 +189,26 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
 
     async list(cwd, limit) {
       const files = await jsonlFilesIn(join(sessionsDir, projectKey(cwd)));
-      const summaries: RecordSummary[] = [];
+      const dated: { filePath: string; mtimeMs: number }[] = [];
       for (const filePath of files) {
+        try {
+          dated.push({ filePath, mtimeMs: (await stat(filePath)).mtimeMs });
+        } catch {
+          // 그 사이 사라진 파일은 목록에서 뺀다
+        }
+      }
+      dated.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+      // 최근 파일부터 읽다가 유효한 요약이 limit개 모이면 멈춘다
+      const summaries: RecordSummary[] = [];
+      for (const { filePath, mtimeMs } of dated) {
+        if (summaries.length >= limit) {
+          break;
+        }
         const parsed = await readParsed(filePath);
         if (parsed === undefined) {
           continue;
         }
-        const { mtimeMs } = await stat(filePath);
         const summary: RecordSummary = {
           sessionId: parsed.header.sessionId,
           title: titleOf(parsed.entries),
@@ -201,7 +220,7 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
         }
         summaries.push(summary);
       }
-      return summaries.sort((a, b) => b.lastModified - a.lastModified).slice(0, limit);
+      return summaries;
     },
 
     async findBySdkSessionId() {
