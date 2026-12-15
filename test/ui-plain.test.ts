@@ -226,8 +226,15 @@ describe("formatEvent", () => {
   });
 
   it("session_closed는 'claud3 --resume <id>'와 누적 비용 포함", () => {
-    const text = formatEvent({ type: "session_closed", sessionId: "abc", totalCostUsd: 0.5 });
+    const text = formatEvent({ type: "session_closed", sessionId: "abc", totalCostUsd: 0.5, resumable: true });
     expect(text).toContain("claud3 --resume abc");
+    expect(text).toContain("누적 비용 $0.5000");
+  });
+
+  it("기록이 없는 세션(resumable false)은 이어서 안내 없이 누적 비용만", () => {
+    const text = formatEvent({ type: "session_closed", sessionId: "abc", totalCostUsd: 0.5, resumable: false });
+    expect(text).not.toContain("--resume");
+    expect(text).not.toContain("abc");
     expect(text).toContain("누적 비용 $0.5000");
   });
 });
@@ -538,11 +545,13 @@ class FakeSession {
   sessionId = "s1";
   readonly interrupt = vi.fn(async () => undefined);
   readonly close = vi.fn(async () => {
-    this.emit({ type: "session_closed", sessionId: this.sessionId, totalCostUsd: this.totalCostUsd });
+    this.emit({ type: "session_closed", sessionId: this.sessionId, totalCostUsd: this.totalCostUsd, resumable: true });
   });
   readonly setModel = vi.fn(async () => undefined);
   readonly listModels = vi.fn(async () => []);
-  readonly replace = vi.fn(async (_resume?: string) => undefined);
+  readonly replace = vi.fn(async (_resume?: string) => true);
+  hasRecord = true;
+  requestedModel: string | undefined = undefined;
 
   onEvent(listener: (event: HarnessEvent) => void): void {
     this.listeners.push(listener);

@@ -73,4 +73,5 @@ export type HarnessEvent =
     }
   | { type: "permission_mode"; mode: PermissionMode }
   | { type: "history"; entries: RecordEntry[] }
-  | { type: "session_closed"; sessionId: string; totalCostUsd: number };
+  /** resumable: 기록 파일이 만들어져 `--resume`으로 이어갈 수 있는 세션인지 */
+  | { type: "session_closed"; sessionId: string; totalCostUsd: number; resumable: boolean };

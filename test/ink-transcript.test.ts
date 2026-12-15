@@ -227,8 +227,16 @@ describe("reduceTranscript", () => {
     expect(state.done).toEqual([{ kind: "notice", id: 0, tone: "error", text: "오류: 실패" }]);
   });
 
+  it("기록이 없는 세션(resumable false)은 이어서 안내 없이 누적 비용만 넣는다", () => {
+    const state = reduceAll([{ type: "session_closed", sessionId: "abc", totalCostUsd: 1.5, resumable: false }]);
+    const text = JSON.stringify(state);
+    expect(text).not.toContain("--resume");
+    expect(text).not.toContain("abc");
+    expect(text).toContain("누적 비용 $1.5000");
+  });
+
   it("session_closed는 세션 ID와 누적 비용 info notice를 넣는다", () => {
-    const state = reduceAll([{ type: "session_closed", sessionId: "abc", totalCostUsd: 1.5 }]);
+    const state = reduceAll([{ type: "session_closed", sessionId: "abc", totalCostUsd: 1.5, resumable: true }]);
     expect(state.done).toEqual([
       {
         kind: "notice",
@@ -391,7 +399,7 @@ describe("턴 진행 표시", () => {
     const events: HarnessEvent[] = [
       turnResult({ costUsd: 0, totalCostUsd: 0, isError: false }),
       { type: "error", message: "끊김" },
-      { type: "session_closed", sessionId: "s", totalCostUsd: 0 },
+      { type: "session_closed", sessionId: "s", totalCostUsd: 0, resumable: true },
     ];
     for (const event of events) {
       expect(reduceTranscript(startTurn(initialTranscript, 0), event).turn).toBeUndefined();

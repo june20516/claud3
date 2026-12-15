@@ -29,6 +29,7 @@ export interface CommandContext {
     | "currentModel"
     | "requestedModel"
     | "sessionId"
+    | "hasRecord"
     | "setModel"
     | "listModels"
     | "replace"
@@ -215,20 +216,33 @@ async function runMutation(
   }
 }
 
-function withPreviousSession(message: string, previousSessionId: string): string {
-  return `${message} (이전 세션: ${previousSessionId})`;
+/** 기록이 만들어진 세션일 때만 이전 세션 id를 붙인다(입력 없이 끝난 세션은 이어갈 수 없다) */
+function withPreviousSession(message: string, previous: { sessionId: string; hasRecord: boolean }): string {
+  return previous.hasRecord ? `${message} (이전 세션: ${previous.sessionId})` : message;
+}
+
+/**
+ * 세션을 교체하고, 옮겼을 때만 성공 문구를 낸다. 옮기지 못한 이유는 세션이 error 이벤트로 이미 알렸다.
+ * busy면 교체하지 않고 안내 문구를 낸다.
+ */
+async function replaceSession(context: CommandContext, resume: string | undefined, successMessage: string): Promise<void> {
+  const { session, print } = context;
+  if (session.isBusy) {
+    print(BUSY_MESSAGE);
+    return;
+  }
+  const previous = { sessionId: session.sessionId, hasRecord: session.hasRecord };
+  try {
+    const moved = resume === undefined ? await session.replace() : await session.replace(resume);
+    if (moved) print(withPreviousSession(successMessage, previous));
+  } catch (error) {
+    print(errorText(error));
+  }
 }
 
 async function resumeSession(context: CommandContext, sessionId: string): Promise<void> {
   await waitForMigration(context.migration, context.print);
-  const previousSessionId = context.session.sessionId;
-  context.print(
-    await runMutation(
-      context,
-      () => context.session.replace(sessionId),
-      withPreviousSession(`세션 ${sessionId}(으)로 이동했습니다`, previousSessionId),
-    ),
-  );
+  await replaceSession(context, sessionId, `세션 ${sessionId}(으)로 이동했습니다`);
 }
 
 async function runPersonaCreate(context: CommandContext, name: string): Promise<void> {
@@ -373,17 +387,9 @@ export async function runCommand(
     case "help":
       print(HELP_TEXT);
       return;
-    case "clear": {
-      const previousSessionId = session.sessionId;
-      print(
-        await runMutation(
-          context,
-          () => session.replace(),
-          withPreviousSession("새 대화를 시작했습니다", previousSessionId),
-        ),
-      );
+    case "clear":
+      await replaceSession(context, undefined, "새 대화를 시작했습니다");
       return;
-    }
     case "compact":
       // 압축도 한 턴이다. 진행과 결과는 compact 이벤트로 화면에 표시된다.
       if (session.isBusy) {

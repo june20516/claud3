@@ -10,6 +10,7 @@ import {
   withAgentPlace,
   formatCompactDone,
   formatCompactFailed,
+  formatSessionClosed,
   formatSessionHeader,
   formatTodoSummary,
   sentTokens,
@@ -325,8 +326,7 @@ export function reduceTranscript(state: TranscriptState, event: HarnessEvent): T
       // 연결이 끊기면 turn_result 없이 턴이 끝난다.
       return appendNotice({ ...committed, turn: undefined }, "error", `오류: ${event.message}`);
     case "session_closed": {
-      const text = `세션 ID: ${event.sessionId}  (이어서: claud3 --resume ${event.sessionId})\n누적 비용 ${usd(event.totalCostUsd)}`;
-      return appendNotice({ ...committed, turn: undefined }, "info", text);
+      return appendNotice({ ...committed, turn: undefined }, "info", formatSessionClosed(event));
     }
   }
 }

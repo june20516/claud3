@@ -31,7 +31,8 @@ function createContext(overrides: Partial<CommandContext["session"]> = {}) {
     sessionId: "sess-1",
     setModel: vi.fn(async (_model: string) => {}),
     listModels: vi.fn(async () => MODELS),
-    replace: vi.fn(async (_resume?: string) => {}),
+    replace: vi.fn(async (_resume?: string) => true),
+    hasRecord: true,
     currentPermissionMode: "default" as PermissionMode,
     setPermissionMode: vi.fn(async (_mode: PermissionMode) => {}),
     send: vi.fn((_text: string) => {}),
@@ -92,6 +93,12 @@ describe("runCommand", () => {
     expect(printed).toEqual(["새 대화를 시작했습니다 (이전 세션: sess-1)"]);
   });
 
+  it("기록이 없는 세션(입력 없음)에서 /clear는 이전 세션을 표기하지 않는다", async () => {
+    const { context, printed } = createContext({ hasRecord: false });
+    await runCommand(command("clear"), context);
+    expect(printed).toEqual(["새 대화를 시작했습니다"]);
+  });
+
   it("/model x는 모델을 바꾼다", async () => {
     const { context, session, printed } = createContext();
     await runCommand(command("model", "x"), context);
@@ -141,6 +148,18 @@ describe("runCommand", () => {
     const { context, printed } = createContext({ isBusy: true });
     await runCommand(command("model"), context);
     expect(printed[0]).toContain("현재 모델: claude-a");
+  });
+
+  it("/resume <없는 id>는 옮기지 못하면(replace가 false) 이동 문구를 내지 않는다", async () => {
+    const { context, printed } = createContext({ replace: vi.fn(async (_resume?: string) => false) });
+    await runCommand(command("resume", VALID_ID), context);
+    expect(printed).toEqual([]);
+  });
+
+  it("기록이 없는 세션에서 /resume id는 이전 세션을 표기하지 않는다", async () => {
+    const { context, printed } = createContext({ hasRecord: false });
+    await runCommand(command("resume", VALID_ID), context);
+    expect(printed).toEqual([`세션 ${VALID_ID}(으)로 이동했습니다`]);
   });
 
   it("/resume id는 세션으로 이동하고 이전 세션을 표기한다", async () => {

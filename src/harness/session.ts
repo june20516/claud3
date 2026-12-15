@@ -94,6 +94,10 @@ export class HarnessSession {
   private connection: Connection | undefined;
   private recordTarget: RecordTarget;
   private writer: RecordWriter | undefined;
+  /** 지금 세션의 기록 파일이 있는지(첫 항목을 썼거나 이어가기로 열었음) */
+  private recordExists = false;
+  /** start·replace마다 늘린다. 기다리는 동안 더 나중의 교체가 시작되면 앞의 것은 연결을 열지 않는다 */
+  private generation = 0;
   private recordWarned = false;
   private listenerWarned = false;
   /** 기록 파일을 만들기 전에 온 마지막 실행기 상태. 파일을 만들 때 머리 다음에 쓴다 */
@@ -143,6 +147,11 @@ export class HarnessSession {
     return this.accumulatedCostUsd;
   }
 
+  /** 기록 파일이 만들어진 세션인지. 입력 없이 끝난 세션은 이어갈 수 없다 */
+  get hasRecord(): boolean {
+    return this.recordExists;
+  }
+
   get isBusy(): boolean {
     return this.busy;
   }
@@ -154,9 +163,10 @@ export class HarnessSession {
   /** resume이 있으면 그 기록으로 열고, 이어갈 수 없으면 error를 내고 새 대화로 연다 */
   async start(resume?: string): Promise<void> {
     if (this.closed || this.connection !== undefined) return;
+    const generation = ++this.generation;
     if (resume !== undefined) {
       const record = await this.openResumable(resume);
-      if (this.closed) return;
+      if (this.closed || generation !== this.generation) return;
       if (record !== undefined) {
         this.connectResumed(record);
         return;
@@ -219,27 +229,34 @@ export class HarnessSession {
     }
   }
 
-  /** resume이 없으면 새 대화, 있으면 그 기록으로 옮긴다. 이어갈 수 없으면 error를 내고 지금 세션을 둔다 */
-  async replace(resume?: string): Promise<void> {
+  /**
+   * resume이 없으면 새 대화, 있으면 그 기록으로 옮긴다. 옮겼으면 true.
+   * 이어갈 수 없으면 error를 내고 지금 세션을 두며 false. 기다리는 동안 더 나중의 교체가 시작되었어도 false.
+   */
+  async replace(resume?: string): Promise<boolean> {
     if (this.closed) throw new Error(CLOSED_MESSAGE);
     if (this.busy) throw new Error(BUSY_MESSAGE);
+    const generation = ++this.generation;
+    const superseded = (): boolean => this.closed || generation !== this.generation;
     let record: SessionRecord | undefined;
     if (resume !== undefined) {
       record = await this.openResumable(resume);
-      if (record === undefined || this.closed) return;
+      if (record === undefined || superseded()) return false;
     }
     await this.disconnect();
-    // 옛 연결을 닫는 동안 close되었으면 새 연결을 열지 않는다(실행기 하위 프로세스가 남지 않게).
-    if (this.closed) return;
+    // 옛 연결을 닫는 동안 close되었거나 다른 교체가 시작되었으면 새 연결을 열지 않는다(실행기 하위 프로세스가 남지 않게).
+    if (superseded()) return false;
     this.accumulatedCostUsd = 0;
     if (record === undefined) {
       this.currentSessionId = this.newSessionId();
       this.recordTarget = { header: this.newHeader(this.currentSessionId), reopen: false };
+      this.recordExists = false;
       this.hasTitle = false;
       this.connect(undefined);
     } else {
       this.connectResumed(record);
     }
+    return true;
   }
 
   async close(): Promise<void> {
@@ -248,7 +265,12 @@ export class HarnessSession {
     this.pendingInputs.length = 0;
     this.busy = false;
     await this.disconnect();
-    this.emit({ type: "session_closed", sessionId: this.currentSessionId, totalCostUsd: this.accumulatedCostUsd });
+    this.emit({
+      type: "session_closed",
+      sessionId: this.currentSessionId,
+      totalCostUsd: this.accumulatedCostUsd,
+      resumable: this.recordExists,
+    });
   }
 
   private newHeader(sessionId: string): RecordHeader {
@@ -300,6 +322,7 @@ export class HarnessSession {
     if (this.closed) return;
     this.currentSessionId = record.header.sessionId;
     this.recordTarget = { header: record.header, reopen: true };
+    this.recordExists = true;
     this.hasTitle = record.title !== undefined || record.entries.some((entry) => entry.type === "user");
     this.emit({ type: "history", entries: record.entries });
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState });
@@ -308,6 +331,15 @@ export class HarnessSession {
   /** 닫힌 세션에는 실행기 연결을 열지 않는다 */
   private connect(resume: RunnerState | undefined): void {
     if (this.closed) return;
+    // 교체 세대가 막지 못한 경우에도 옛 연결이 남지 않게 닫는다.
+    const previous = this.connection;
+    if (previous !== undefined) {
+      this.connection = undefined;
+      previous.hooksAbort.abort();
+      void previous.runnerSession.close().catch((error: unknown) => {
+        this.deps.onWarning(`실행기를 닫지 못했어요: ${errorText(error)}`);
+      });
+    }
     this.emit({
       type: "session_start",
       sessionId: this.currentSessionId,
@@ -571,6 +603,7 @@ export class HarnessSession {
         this.writer = this.recordTarget.reopen
           ? this.deps.records.reopen(this.recordTarget.header)
           : this.deps.records.create(this.recordTarget.header);
+        this.recordExists = true;
         const state = this.unwrittenRunnerState;
         this.unwrittenRunnerState = undefined;
         if (state !== undefined) this.writer.append(state);

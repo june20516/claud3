@@ -219,6 +219,13 @@ export function alwaysAllowLabel(toolName: string): string {
   return "같은 입력은 세션 동안 항상 허용";
 }
 
+/** 종료 안내. 기록이 있는 세션만 이어갈 id를 알린다(Ink와 같이 쓴다) */
+export function formatSessionClosed(event: Extract<HarnessEvent, { type: "session_closed" }>): string {
+  const cost = `누적 비용 ${usd(event.totalCostUsd)}`;
+  if (!event.resumable) return cost;
+  return `세션 ID: ${event.sessionId}  (이어서: claud3 --resume ${event.sessionId})\n${cost}`;
+}
+
 export function parseDecision(answer: string): PermissionDecision | undefined {
   switch (answer.trim().toLowerCase()) {
     case "y":
@@ -338,10 +345,7 @@ export function formatEvent(event: HarnessEvent, { width, depth = 0, label = "" 
     case "error":
       return `\n${styleText("red", `오류: ${event.message}`)}\n`;
     case "session_closed":
-      return (
-        `\n세션 ID: ${event.sessionId}  (이어서: claud3 --resume ${event.sessionId})\n` +
-        `누적 비용 ${usd(event.totalCostUsd)}\n`
-      );
+      return `\n${formatSessionClosed(event)}\n`;
   }
 }
 

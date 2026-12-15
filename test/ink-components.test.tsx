@@ -88,11 +88,13 @@ class FakeSession {
   readonly setPermissionMode = vi.fn(async (_mode: PermissionMode) => undefined);
   readonly interrupt = vi.fn(async () => undefined);
   readonly close = vi.fn(async () => {
-    this.emit({ type: "session_closed", sessionId: this.sessionId, totalCostUsd: this.totalCostUsd });
+    this.emit({ type: "session_closed", sessionId: this.sessionId, totalCostUsd: this.totalCostUsd, resumable: true });
   });
   readonly setModel = vi.fn(async () => undefined);
   readonly listModels = vi.fn(async () => []);
-  readonly replace = vi.fn(async (_resume?: string) => undefined);
+  readonly replace = vi.fn(async (_resume?: string) => true);
+  hasRecord = true;
+  requestedModel: string | undefined = undefined;
 
   onEvent(listener: (event: HarnessEvent) => void): void {
     this.listeners.push(listener);

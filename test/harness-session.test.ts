@@ -580,7 +580,9 @@ describe("입력과 턴", () => {
     await session.start();
     runner.last.end();
     await tick();
-    expect(ofType(events, "session_closed")).toEqual([{ type: "session_closed", sessionId: "h1", totalCostUsd: 0 }]);
+    expect(ofType(events, "session_closed")).toEqual([
+      { type: "session_closed", sessionId: "h1", totalCostUsd: 0, resumable: false },
+    ]);
   });
 });
 
@@ -986,6 +988,83 @@ describe("교체와 닫기", () => {
     expect(ofType(events, "text_delta")).toEqual([]);
   });
 
+  it("replace는 옮겼으면 true, 이어갈 수 없으면 false를 돌려준다", async () => {
+    const { records, session } = setup();
+    await session.start();
+    expect(await session.replace("없는-id")).toBe(false);
+    records.saved.set("s1", savedRecord(RUNNER_ID, { sdk: "x" }));
+    expect(await session.replace("s1")).toBe(true);
+    expect(await session.replace()).toBe(true);
+  });
+
+  it("기록이 만들어진 세션만 이어갈 수 있다고 알린다(hasRecord·session_closed.resumable)", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    expect(session.hasRecord).toBe(false);
+    session.send("하나");
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(session.hasRecord).toBe(true);
+    await session.replace();
+    expect(session.hasRecord).toBe(false);
+
+    records.saved.set("s1", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.replace("s1");
+    expect(session.hasRecord).toBe(true);
+    await session.close();
+    expect(ofType(events, "session_closed")).toEqual([
+      { type: "session_closed", sessionId: "s1", totalCostUsd: 0, resumable: true },
+    ]);
+  });
+
+  it("start(resume)가 기록을 읽는 동안 replace()하면 실행기 연결은 하나만 남는다", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s1", savedRecord(RUNNER_ID, { sdk: "x" }));
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const open = records.open.bind(records);
+    records.open = async (sessionId: string) => {
+      await gate;
+      return open(sessionId);
+    };
+    const starting = session.start("s1");
+    await tick();
+    const replacing = session.replace();
+    await tick();
+    release();
+    await Promise.all([starting, replacing]);
+    await tick();
+
+    const live = runner.sessions.filter((item) => item.close.mock.calls.length === 0);
+    expect(live).toHaveLength(1);
+    expect(session.sessionId).toBe(live[0]?.params.sessionId);
+  });
+
+  it("replace()를 두 번 겹쳐 불러도 실행기 연결은 하나만 남는다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    let releaseClose: () => void = () => {};
+    runner.last.close.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseClose = resolve;
+        }),
+    );
+    const first = session.replace();
+    await tick();
+    const second = session.replace();
+    await tick();
+    releaseClose();
+    await Promise.all([first, second]);
+    await tick();
+
+    const live = runner.sessions.filter((item) => item.close.mock.calls.length === 0);
+    expect(live).toHaveLength(1);
+    expect(session.sessionId).toBe(live[0]?.params.sessionId);
+  });
+
   it("close → 실행기 닫기, session_closed 한 번, 이후 입력 무시", async () => {
     const { runner, events, session } = setup({ initialTotalUsd: 0.5 });
     await session.start();
@@ -995,7 +1074,9 @@ describe("교체와 닫기", () => {
     await tick();
 
     expect(runner.last.close).toHaveBeenCalledTimes(1);
-    expect(ofType(events, "session_closed")).toEqual([{ type: "session_closed", sessionId: "h1", totalCostUsd: 0.5 }]);
+    expect(ofType(events, "session_closed")).toEqual([
+      { type: "session_closed", sessionId: "h1", totalCostUsd: 0.5, resumable: false },
+    ]);
     expect(runner.last.sent).toEqual([]);
   });
 });
