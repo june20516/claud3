@@ -12,6 +12,7 @@ import type { PersonaCreateDeps, PersonaCreateIo } from "../src/persona/create.j
 import type { ModelClient, StructuredRequest } from "../src/harness/model/client.js";
 import type { RunnerEvent } from "../src/harness/events.js";
 import type { Runner, RunnerOpenParams } from "../src/harness/runner.js";
+import type { HarnessToolResult } from "../src/harness/tools.js";
 import { validateProfile } from "../src/persona/profile.js";
 import type { PersonaDraft, PersonaProfile } from "../src/persona/profile.js";
 import { saveProfile } from "../src/persona/store.js";
@@ -48,7 +49,7 @@ interface FakeQueries {
   runner: Runner;
   /** 생성(도구 없는 구조화 호출) */
   modelClient: ModelClient;
-  research: { params: RunnerOpenParams; sent: string[]; interrupts: number; closes: number }[];
+  research: { params: RunnerOpenParams; sent: string[]; interrupts: number; closes: number; submitResults: HarnessToolResult[] }[];
   generation: StructuredRequest[];
 }
 
@@ -63,14 +64,14 @@ function fakeQueries(
     id: "fake",
     limits: [],
     open(params) {
-      const record = { params, sent: [] as string[], interrupts: 0, closes: 0 };
+      const record = { params, sent: [] as string[], interrupts: 0, closes: 0, submitResults: [] as HarnessToolResult[] };
       research.push(record);
       return {
         events: (async function* () {
           for (const step of steps) {
             onStep(step);
             if ("submit" in step) {
-              await params.config.tools[0]!.handler(step.submit, new AbortController().signal);
+              record.submitResults.push(await params.config.tools[0]!.handler(step.submit, new AbortController().signal));
             } else {
               yield step;
             }
@@ -305,7 +306,7 @@ describe("createPersona", () => {
   });
 
   it("조사가 예산을 넘기면 중단하고 비용을 더하며, 조사 없이 계속을 고르면 진행한다", async () => {
-    const queries = fakeQueries([{ submit: {} }, turnEnd(30000)]);
+    const queries = fakeQueries([toolStart("WebFetch"), turnEnd(30000)]);
     const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
     expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("error_max_budget_usd");
@@ -314,12 +315,68 @@ describe("createPersona", () => {
     expect(validateProfile(await savedProfile("naruto")).ok).toBe(true);
   });
 
+  it("턴 중 token_usage 추정이 예산을 넘기면 바로 중단하고, 이어 온 turn_end 비용을 합산한다", async () => {
+    const usage = (output: number): RunnerEvent => ({ type: "token_usage", input: 0, cacheRead: 0, cacheWrite: 0, output });
+    const queries = fakeQueries([usage(10000), usage(30000), turnEnd(31000)], undefined, (step) => {
+      if ("type" in step && step.type === "turn_end") {
+        expect(queries.research[0]!.interrupts).toBe(1);
+      }
+    });
+    const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(ask), deps(queries));
+    expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("error_max_budget_usd");
+    expect(costs[0]).toBeCloseTo(0.62);
+  });
+
+  it("중단 뒤 turn_end가 오지 않으면 마지막 token_usage 추정치를 비용으로 기록한다", async () => {
+    const usage: RunnerEvent = { type: "token_usage", input: 0, cacheRead: 0, cacheWrite: 0, output: 30000 };
+    const queries = fakeQueries([usage]);
+    const { ask } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(ask), deps(queries));
+    expect(costs[0]).toBeCloseTo(0.6);
+  });
+
+  it("WebSearch는 호출마다 고정 비용을 추정에 더한다", async () => {
+    const queries = fakeQueries([toolStart("WebSearch"), toolStart("WebSearch"), { submit: {} }, turnEnd(15000)]);
+    const { ask } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(ask), deps(queries));
+    expect(costs[0]).toBeCloseTo(0.32);
+  });
+
+  it("결과를 받은 뒤에는 예산을 넘겨도 버리지 않고, 그 즉시 조사를 끝낸다", async () => {
+    const queries = fakeQueries([{ submit: { summary: "열혈 닌자" } }, turnEnd(30000)]);
+    const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(ask), deps(queries));
+    expect(asked.some((question) => question.header === "조사 실패")).toBe(false);
+    expect(queries.research[0]).toMatchObject({ interrupts: 1, closes: 1 });
+    expect(costs[0]).toBeCloseTo(0.6);
+    expect(asked.find((question) => question.header === "성격")?.options[0]?.label).toBe("(조사) 열혈 닌자");
+  });
+
+  it("틀린 제출은 오류로 돌려 고치게 하고, 처음 유효한 제출만 쓴다", async () => {
+    const queries = fakeQueries([
+      { submit: "그냥 글" },
+      { submit: { summary: "첫 결과" } },
+      { submit: { summary: "둘째 결과" } },
+      turnEnd(0),
+    ]);
+    const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(ask), deps(queries));
+    const [invalid, first, second] = queries.research[0]!.submitResults;
+    expect(invalid?.isError).toBe(true);
+    expect(first?.isError).toBeFalsy();
+    expect(second?.isError).toBeFalsy();
+    expect(queries.research[0]!.interrupts).toBe(1);
+    expect(asked.find((question) => question.header === "성격")?.options[0]?.label).toBe("(조사) 첫 결과");
+  });
+
   it("도구 호출이 15번을 넘으면 중단하고 실패로 알린다", async () => {
     const fetches = Array.from({ length: 16 }, () => toolStart("WebFetch"));
-    const queries = fakeQueries([...fetches, turnEnd(0)]);
+    const queries = fakeQueries([...fetches, turnEnd(5000)]);
     const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
     expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("error_max_turns");
+    expect(costs[0]).toBeCloseTo(0.1);
     expect(queries.research[0]).toMatchObject({ interrupts: 1, closes: 1 });
     expect(printed).toContain("조사 중… (페이지 15개 읽음)");
   });
@@ -330,7 +387,8 @@ describe("createPersona", () => {
     const { ask, asked } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
     await createPersona("naruto", io(ask), deps(queries));
     expect(asked.some((question) => question.header === "조사 실패")).toBe(false);
-    expect(queries.research[0]!.interrupts).toBe(0);
+    // 한도 때문이 아니라 결과를 받아서 끝낸 interrupt 한 번뿐이다.
+    expect(queries.research[0]!.interrupts).toBe(1);
   });
 
   it("결과를 제출하지 않고 턴이 끝나면 결과 없음으로 알린다", async () => {
@@ -339,6 +397,31 @@ describe("createPersona", () => {
     await createPersona("naruto", io(ask), deps(queries));
     expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("no_result");
     expect(queries.research[0]!.closes).toBe(1);
+  });
+
+  it("턴이 오류로 끝나면 그 메시지를, turn_end 없이 이벤트가 끝나면 연결 끊김을 이유로 알린다", async () => {
+    const failed: RunnerEvent = { ...(turnEnd(0) as Extract<RunnerEvent, { type: "turn_end" }>), isError: true, errorMessage: "rate limited" };
+    const errored = fakeQueries([failed]);
+    const first = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(first.ask), deps(errored));
+    expect(first.asked.find((question) => question.header === "조사 실패")?.question).toContain("rate limited");
+
+    const cut = fakeQueries([toolStart("WebSearch")]);
+    const second = scriptedAsk({ "참고 자료": "나루토", "조사 실패": "조사 없이 계속", ...SURVEY_ANSWERS, 덮어쓰기: "덮어쓰기" });
+    await createPersona("naruto", io(second.ask), deps(cut));
+    const question = second.asked.find((item) => item.header === "조사 실패")?.question;
+    expect(question).toContain("disconnected");
+    expect(question).not.toContain("no_result");
+  });
+
+  it("이미 중단된 signal이면 세션을 열자마자 interrupt하고 입력을 보내지 않고 취소한다", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const queries = fakeQueries([{ submit: {} }, turnEnd(0)]);
+    const { ask } = scriptedAsk({ "참고 자료": "나루토" });
+    await createPersona("naruto", io(ask, controller.signal), deps(queries));
+    expect(printed.at(-1)).toBe("인격 만들기를 취소했습니다");
+    expect(queries.research[0]).toMatchObject({ interrupts: 1, closes: 1, sent: [] });
   });
 
   it("조사 결과의 형식이 맞는 필드만 설문에 미리 채운다", async () => {

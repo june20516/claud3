@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ModelCallError } from "../harness/model/client.js";
 import type { ModelClient } from "../harness/model/client.js";
 import { estimateCostUsd } from "../harness/pricing.js";
+import type { TokenUsage } from "../harness/events.js";
 import type { Runner, ToolPermissionDecision } from "../harness/runner.js";
 import { createSubmitResearchTool } from "../harness/tools.js";
 import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../types.js";
@@ -42,9 +43,16 @@ const VIDEO_HOSTS = ["youtube.com", "youtu.be", "vimeo.com", "tiktok.com", "twit
 /** 조사 한도: 도구 호출 횟수와 추정 비용(USD). 넘으면 중단한다. */
 const RESEARCH_MAX_TOOL_CALLS = 15;
 const RESEARCH_MAX_COST_USD = 0.5;
+/** WebSearch는 토큰 비용 밖에 호출마다 따로 청구되므로 추정에 더한다. */
+const WEB_SEARCH_COST_USD = 0.01;
+const RESEARCH_ALREADY_DONE_MESSAGE = "조사가 이미 끝났습니다. 더 제출하지 않아도 됩니다";
+const RESEARCH_INVALID_MESSAGE = "결과 형식이 맞지 않습니다. 필드를 가진 객체로 다시 제출해 주세요";
 const RESEARCH_TOOLS = ["WebSearch", "WebFetch"];
 const SUBMIT_RESEARCH = "submit_research";
-const RESEARCH_REASONS = { budget: "error_max_budget_usd", toolCalls: "error_max_turns", noResult: "no_result" } as const;
+const RESEARCH_REASONS = { budget: "error_max_budget_usd", toolCalls: "error_max_turns", noResult: "no_result",
+  turnError: "turn_error",
+  disconnected: "disconnected",
+} as const;
 const GENERATION_MODEL = "claude-opus-5-5";
 /** 방향별 성향·반응 예시 한 번의 출력 토큰 한도 */
 const GENERATION_MAX_TOKENS = 4096;
@@ -251,18 +259,33 @@ export async function researchPersona(
   signal: AbortSignal,
   onProgress: (pagesRead: number) => void,
 ): Promise<PersonaDraft> {
-  let submitted: unknown;
-  let hasSubmitted = false;
+  let draft: PersonaDraft | undefined;
+  /** 결과를 받았거나 한도를 넘겨 interrupt한 뒤. 이후 도구 호출·제출은 무시한다. */
+  let stopped = false;
+  let exceeded: string | undefined;
+  const submitTool = createSubmitResearchTool(RESEARCH_SCHEMA, (value) => {
+    draft = parseDraft(value);
+    stopped = true;
+    interrupt();
+  });
   const session = deps.runner.open({
     sessionId: randomUUID(),
     cwd: process.cwd(),
     config: {
       systemAppend: researchSystem(),
       tools: [
-        createSubmitResearchTool(RESEARCH_SCHEMA, (value) => {
-          submitted = value;
-          hasSubmitted = true;
-        }),
+        {
+          ...submitTool,
+          async handler(value, toolSignal) {
+            if (stopped) {
+              return { text: RESEARCH_ALREADY_DONE_MESSAGE };
+            }
+            if (!isRecord(value)) {
+              return { text: RESEARCH_INVALID_MESSAGE, isError: true };
+            }
+            return submitTool.handler(value, toolSignal);
+          },
+        },
       ],
       mcpServers: {},
       disabledBuiltinTools: [],
@@ -272,51 +295,90 @@ export async function researchPersona(
     permissionMode: () => "default",
     callbacks: { canUseTool: decideResearchTool, hook: async () => ({}) },
   });
-  const interrupt = (): void => void session.interrupt().catch(() => {});
-  signal.addEventListener("abort", interrupt, { once: true });
+  function interrupt(): void {
+    void session.interrupt().catch(() => {});
+  }
+  const stop = (reason?: string): void => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    exceeded = reason;
+    interrupt();
+  };
+
   let toolCalls = 0;
   let pagesRead = 0;
-  let costUsd = 0;
-  let exceeded: string | undefined;
+  let searches = 0;
+  /** 끝난 턴의 비용 */
+  let settledUsd = 0;
+  /** 진행 중인 턴의 마지막 토큰 사용량 */
+  let liveUsage: TokenUsage | undefined;
+  const estimatedUsd = (): number =>
+    settledUsd + (liveUsage === undefined ? 0 : estimateCostUsd("", liveUsage)) + searches * WEB_SEARCH_COST_USD;
+  const checkBudget = (): void => {
+    if (estimatedUsd() > RESEARCH_MAX_COST_USD) {
+      stop(RESEARCH_REASONS.budget);
+    }
+  };
+  let turnEnded = false;
+  let turnError: string | undefined;
+
+  signal.addEventListener("abort", interrupt, { once: true });
   try {
+    if (signal.aborted) {
+      interrupt();
+      throw new ResearchError("aborted", 0);
+    }
     session.send({ text: researchRequest(input), source: "human" });
     for await (const event of session.events) {
-      if (event.type === "tool_start" && event.name !== SUBMIT_RESEARCH) {
+      if (event.type === "tool_start" && event.name !== SUBMIT_RESEARCH && !stopped) {
         toolCalls += 1;
-        if (toolCalls > RESEARCH_MAX_TOOL_CALLS) {
-          exceeded = RESEARCH_REASONS.toolCalls;
-          interrupt();
-          break;
+        if (event.name === "WebSearch") {
+          searches += 1;
         }
-        if (event.name === "WebFetch") {
+        if (toolCalls > RESEARCH_MAX_TOOL_CALLS) {
+          stop(RESEARCH_REASONS.toolCalls);
+        } else if (event.name === "WebFetch") {
           pagesRead += 1;
           onProgress(pagesRead);
         }
-      }
-      if (event.type === "turn_end") {
-        costUsd += estimateCostUsd(event.model, event.usage);
-        if (costUsd > RESEARCH_MAX_COST_USD) {
-          exceeded = RESEARCH_REASONS.budget;
-          interrupt();
+        checkBudget();
+      } else if (event.type === "token_usage") {
+        liveUsage = event;
+        checkBudget();
+      } else if (event.type === "turn_end") {
+        settledUsd += estimateCostUsd(event.model, event.usage);
+        liveUsage = undefined;
+        turnEnded = true;
+        if (event.disconnected === true) {
+          turnEnded = false;
+        } else if (event.isError) {
+          turnError = event.errorMessage ?? "알 수 없는 오류";
         }
+        checkBudget();
         break;
       }
     }
   } catch (error) {
-    deps.onCost(costUsd);
+    deps.onCost(estimatedUsd());
     throw error;
   } finally {
     signal.removeEventListener("abort", interrupt);
     await session.close();
   }
+  const costUsd = estimatedUsd();
   deps.onCost(costUsd);
+  if (draft !== undefined) {
+    return draft;
+  }
   if (exceeded !== undefined) {
     throw new ResearchError(exceeded, costUsd);
   }
-  if (!hasSubmitted) {
-    throw new ResearchError(RESEARCH_REASONS.noResult, costUsd);
+  if (turnError !== undefined) {
+    throw new ResearchError(`${RESEARCH_REASONS.turnError}: ${turnError}`, costUsd);
   }
-  return parseDraft(submitted);
+  throw new ResearchError(turnEnded ? RESEARCH_REASONS.noResult : RESEARCH_REASONS.disconnected, costUsd);
 }
 
 /** 모델이 반응 수치를 ±REACTION_LIMIT 밖으로 내도 받을 수 있게 정수로 반올림해 범위에 맞춘다(schema의 범위 제약은 API에 보내지 못한다). */
