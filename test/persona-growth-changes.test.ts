@@ -204,6 +204,38 @@ describe("validateProposedOps 거부", () => {
   });
 });
 
+describe("validateProposedOps 묶음 안 누적", () => {
+  it("add로 생긴 항목을 같은 묶음의 remove가 찾는다", () => {
+    const profile = loadProfile();
+    const result = validateProposedOps(
+      [
+        { op: "add", path: "catchphrases", item: "새말-X" },
+        { op: "remove", path: "catchphrases", item: "새말-X" },
+      ],
+      profile,
+      profile,
+      3,
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.ops.map((op) => op.op)).toEqual(["add", "remove"]);
+  });
+
+  it("같은 항목 add 두 번이면 둘째가 거부된다", () => {
+    const profile = loadProfile();
+    const result = validateProposedOps(
+      [
+        { op: "add", path: "catchphrases", item: "새말-X" },
+        { op: "add", path: "catchphrases", item: "새말-X" },
+      ],
+      profile,
+      profile,
+      3,
+    );
+    expect(result.ops).toHaveLength(1);
+    expect(result.errors).toEqual(["ops[1].item: 이미 있는 항목입니다"]);
+  });
+});
+
 describe("validateProposedOps 채우기", () => {
   it("set에 before(current)와 base(원본)를 채우고 앞뒤 공백을 자른다", () => {
     const original = withSummary(loadProfile(), "A");
