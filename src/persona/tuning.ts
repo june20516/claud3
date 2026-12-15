@@ -57,6 +57,17 @@ export const CPU_BUSY_RATIO = 0.8;
 export const CPU_SAMPLE_MS = 200;
 /** 반응 하나의 stress·dopamine 절댓값 상한. */
 export const REACTION_LIMIT = 40;
+/** 성장: 성격 서술 변경 연산의 글자 수 상한(코드 포인트). */
+export const GROWTH_SUMMARY_MAX = 200;
+export const GROWTH_TENDENCY_MAX = 100;
+/** 문자열 항목, examples의 line·action, reactions의 note·키워드 하나. */
+export const GROWTH_ITEM_MAX = 100;
+export const GROWTH_MESSAGE_MAX = 400;
+export const GROWTH_NOTE_MAX = 200;
+export const GROWTH_EVIDENCE_MAX = 3;
+export const GROWTH_DRAFT_MEMORIES = 20;
+export const GROWTH_RECENT_HISTORY = 5;
+export const GROWTH_DRAFT_MAX_FAILURES = 3;
 export const JUDGE_TIMEOUT_MS = 10_000;
 /** 대상 판단기에 넘기는 사용자 입력·최근 입력 하나의 최대 글자 수. 키워드가 잘린 뒤쪽에 있으면 판단기가 볼 수 없어 반영되지 않는다(실패 시 미반영과 같은 방향). */
 export const TONE_PROMPT_MAX = 1_000;
