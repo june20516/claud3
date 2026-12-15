@@ -40,7 +40,7 @@ const DEFAULT_WORK_HOURS_LABEL = "09~18시 월~금";
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const VIDEO_HOSTS = ["youtube.com", "youtu.be", "vimeo.com", "tiktok.com", "twitch.tv"];
 const RESEARCH_LIMITS = { maxTurns: 15, maxBudgetUsd: 0.5 } as const;
-const GENERATION_MODEL = "claude-sonnet-5-5";
+const GENERATION_MODEL = "claude-opus-5-5";
 /** 방향별 성향·반응 예시 한 번의 출력 토큰 한도 */
 const GENERATION_MAX_TOKENS = 4096;
 

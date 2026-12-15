@@ -207,7 +207,7 @@ describe("createPersona", () => {
     await createPersona("rapi", io(ask), deps(queries));
     expect(queries.research).toHaveLength(0);
     expect(queries.generation).toHaveLength(1);
-    expect(queries.generation[0]).toMatchObject({ model: "claude-sonnet-5-5", maxTokens: 4096 });
+    expect(queries.generation[0]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096 });
     expect(queries.generation[0]!.schema).toMatchObject({ required: ["directions", "reactions"] });
     expect(queries.generation[0]!.signal).toBeInstanceOf(AbortSignal);
     const saved = await savedProfile("rapi");
