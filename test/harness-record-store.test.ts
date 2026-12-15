@@ -215,14 +215,47 @@ describe("findBySdkSessionId", () => {
     await b.flush();
     await mkdir(join(dir, "sessions", "empty"), { recursive: true });
 
-    expect(await store.findBySdkSessionId()).toEqual(new Set(["sdk-1", "sdk-2"]));
+    expect((await store.findBySdkSessionId()).ids).toEqual(new Set(["sdk-1", "sdk-2"]));
     const c = store.create({ ...headerOf("c"), cwd: "/third" });
     c.append({ type: "runner_state", state: { sdkSessionId: "sdk-3" } });
     await c.flush();
-    expect(await store.findBySdkSessionId()).toEqual(new Set(["sdk-1", "sdk-2", "sdk-3"]));
+    expect((await store.findBySdkSessionId()).ids).toEqual(new Set(["sdk-1", "sdk-2", "sdk-3"]));
   });
 
   it("기록 폴더가 없으면 빈 집합", async () => {
-    expect(await makeStore().findBySdkSessionId()).toEqual(new Set());
+    expect((await makeStore().findBySdkSessionId()).ids).toEqual(new Set());
+  });
+
+  it("넘긴 캐시와 크기·수정 시각이 같은 파일은 읽지 않고 캐시의 id를 쓰고, 바뀐 파일은 다시 읽는다", async () => {
+    const store = makeStore();
+    const a = store.create(headerOf("a", { runner: { id: "claude-sdk", state: { sdkSessionId: "sdk-1" } } }));
+    await a.flush();
+    const first = await store.findBySdkSessionId();
+    const key = Object.keys(first.cache)[0] ?? "";
+    expect(first.cache[key]).toMatchObject({ sdkSessionIds: ["sdk-1"] });
+
+    const faked = { [key]: { ...first.cache[key]!, sdkSessionIds: ["캐시에서"] } };
+    expect((await store.findBySdkSessionId(faked)).ids).toEqual(new Set(["캐시에서"]));
+
+    const reopened = store.reopen(headerOf("a"));
+    reopened.append({ type: "runner_state", state: { sdkSessionId: "sdk-9" } });
+    await reopened.flush();
+    expect((await store.findBySdkSessionId(faked)).ids).toEqual(new Set(["sdk-1", "sdk-9"]));
+  });
+
+  it("없어진 파일의 캐시는 버린다", async () => {
+    const stale = { "gone/x.jsonl": { size: 1, mtimeMs: 1, sdkSessionIds: ["옛것"] } };
+    const scan = await makeStore().findBySdkSessionId(stale);
+    expect(scan.ids).toEqual(new Set());
+    expect(scan.cache).toEqual({});
+  });
+});
+
+describe("has", () => {
+  it("기록 파일이 있는지만 본다", async () => {
+    const store = makeStore();
+    expect(await store.has("s1", CWD)).toBe(false);
+    await store.writeWhole(headerOf("s1"), []);
+    expect(await store.has("s1", CWD)).toBe(true);
   });
 });

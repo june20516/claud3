@@ -4,12 +4,12 @@
  * SDK 메시지 해석은 SDK 타입 없이 unknown을 좁혀서 한다 (하네스는 SDK를 import하지 않는다).
  */
 import { createReadStream } from "node:fs";
-import { readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type HeldLock, withFileLock } from "../fileLock.js";
 import { isRecord } from "../guards.js";
-import type { RecordStore, SessionRecord } from "./store.js";
+import type { OwnerCache, RecordStore, SessionRecord } from "./store.js";
 import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./types.js";
 
 const SDK_ENTRYPOINT = "sdk-ts";
@@ -52,11 +52,20 @@ interface Mark {
   lastUuid: string;
   /** 옮기기가 기록에 마지막으로 쓴 항목 id. 기록의 마지막 항목이 이것과 다르면 하네스가 이어 쓴 것이다. */
   lastEntryId?: string;
+  /** 하네스 기록의 cwd. 다시 읽지 않고 기록 파일이 있는지 볼 때 쓴다 */
+  cwd?: string;
+  /** 마지막으로 본 SDK 파일의 크기·수정 시각. 그대로면 다시 읽지 않는다 */
+  sdkSize?: number;
+  sdkMtimeMs?: number;
+  /** 하네스가 이어 쓰기 시작한 기록. 더는 옮기지 않으므로 SDK 파일을 읽지 않는다 */
+  harnessOwned?: true;
 }
 
 /** 표시 파일 `<configDir>/sessions/.migrated.json`의 모양 */
 interface MarksFile {
   files: Record<string, Mark>;
+  /** 하네스 기록 파일별 SDK 세션 id 캐시 (`RecordStore.findBySdkSessionId`) */
+  owners?: OwnerCache;
 }
 
 type SdkLine = Record<string, unknown>;
@@ -64,7 +73,8 @@ type ContentEntry = Extract<RecordEntry, { id: string }>;
 
 type Outcome =
   | { kind: "migrated"; mark: Mark }
-  | { kind: "skipped" }
+  /** mark가 있으면 표시를 그 값으로 바꾼다(캐시 갱신) */
+  | { kind: "skipped"; mark?: Mark }
   | { kind: "failed"; reason: string }
   /** 표시는 있는데 하네스 기록 파일이 없어졌다 */
   | { kind: "missing" };
@@ -540,15 +550,47 @@ function cwdOf(lines: SdkLine[]): string {
 
 interface LoadedMarks {
   files: Map<string, Mark>;
+  owners: OwnerCache | undefined;
   broken: boolean;
+}
+
+function optionalNumber(value: Record<string, unknown>, key: string): number | undefined {
+  const field = value[key];
+  return typeof field === "number" ? field : undefined;
 }
 
 function parseMark(value: unknown): Mark | undefined {
   if (!isRecord(value) || typeof value.lastUuid !== "string") {
     return undefined;
   }
-  const { lastEntryId } = value;
-  return typeof lastEntryId === "string" ? { lastUuid: value.lastUuid, lastEntryId } : { lastUuid: value.lastUuid };
+  const mark: Mark = { lastUuid: value.lastUuid };
+  const lastEntryId = stringField(value, "lastEntryId");
+  const cwd = stringField(value, "cwd");
+  const sdkSize = optionalNumber(value, "sdkSize");
+  const sdkMtimeMs = optionalNumber(value, "sdkMtimeMs");
+  if (lastEntryId !== undefined) mark.lastEntryId = lastEntryId;
+  if (cwd !== undefined) mark.cwd = cwd;
+  if (sdkSize !== undefined) mark.sdkSize = sdkSize;
+  if (sdkMtimeMs !== undefined) mark.sdkMtimeMs = sdkMtimeMs;
+  if (value.harnessOwned === true) mark.harnessOwned = true;
+  return mark;
+}
+
+/** 모양이 맞는 항목만 남긴다. 모두 맞지 않아도 빈 캐시일 뿐이다(전체를 다시 읽는다) */
+function parseOwners(value: unknown): OwnerCache | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const owners: OwnerCache = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (!isRecord(entry) || !Array.isArray(entry.sdkSessionIds)) continue;
+    const size = optionalNumber(entry, "size");
+    const mtimeMs = optionalNumber(entry, "mtimeMs");
+    const ids = entry.sdkSessionIds.filter((id): id is string => typeof id === "string");
+    if (size === undefined || mtimeMs === undefined) continue;
+    owners[key] = { size, mtimeMs, sdkSessionIds: ids };
+  }
+  return owners;
 }
 
 async function readMarks(path: string, onWarning: (message: string) => void): Promise<LoadedMarks> {
@@ -556,12 +598,12 @@ async function readMarks(path: string, onWarning: (message: string) => void): Pr
   try {
     raw = await readFile(path, "utf8");
   } catch {
-    return { files: new Map(), broken: false };
+    return { files: new Map(), owners: undefined, broken: false };
   }
   const value = parseJson(raw);
   if (value === undefined || !isRecord(value.files)) {
     onWarning(`옮기기 표시 파일을 읽지 못해 처음부터 확인해요: ${path}`);
-    return { files: new Map(), broken: true };
+    return { files: new Map(), owners: undefined, broken: true };
   }
   const files = new Map<string, Mark>();
   for (const [sessionId, entry] of Object.entries(value.files)) {
@@ -570,12 +612,12 @@ async function readMarks(path: string, onWarning: (message: string) => void): Pr
       files.set(sessionId, mark);
     }
   }
-  return { files, broken: false };
+  return { files, owners: parseOwners(value.owners), broken: false };
 }
 
 /** 임시 파일에 쓰고 rename해 반쯤 쓴 표시 파일이 남지 않게 한다 */
-async function writeMarks(path: string, files: Map<string, Mark>): Promise<void> {
-  const body: MarksFile = { files: Object.fromEntries(files) };
+async function writeMarks(path: string, files: Map<string, Mark>, owners: OwnerCache | undefined): Promise<void> {
+  const body: MarksFile = { files: Object.fromEntries(files), ...(owners === undefined ? {} : { owners }) };
   const temp = `${path}.${process.pid}.tmp`;
   await writeFile(temp, `${JSON.stringify(body, null, 2)}\n`, "utf8");
   await rename(temp, path);
@@ -628,7 +670,40 @@ async function writeEntries(
   }
 }
 
+interface FileStamp {
+  sdkSize: number;
+  sdkMtimeMs: number;
+}
+
+/** 읽기 전에 잰다. 읽는 동안 파일이 바뀌면 다음 시작에 값이 달라 다시 읽는다 */
+async function stampOf(path: string): Promise<FileStamp> {
+  const { size, mtimeMs } = await stat(path);
+  return { sdkSize: size, sdkMtimeMs: mtimeMs };
+}
+
+function markOf(lastUuid: string, lastEntryId: string | undefined, cwd: string, stamp: FileStamp): Mark {
+  return { lastUuid, ...(lastEntryId === undefined ? {} : { lastEntryId }), cwd, ...stamp };
+}
+
+/**
+ * 표시 뒤로 SDK 파일을 다시 읽을 필요가 없는지: 하네스가 주인이 되었거나 크기·수정 시각이 그대로이고,
+ * 하네스 기록 파일도 그대로 있다(없어졌으면 처음부터 다시 옮긴다).
+ */
+async function unchangedSinceMark(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<boolean> {
+  if (mark.cwd === undefined) {
+    return false;
+  }
+  if (mark.harnessOwned !== true) {
+    const stamp = await stampOf(file.path);
+    if (stamp.sdkSize !== mark.sdkSize || stamp.sdkMtimeMs !== mark.sdkMtimeMs) {
+      return false;
+    }
+  }
+  return deps.records.has(file.sessionId, mark.cwd);
+}
+
 async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
+  const stamp = await stampOf(file.path);
   const allLines = await readSdkLines(file.path);
   const lines = readable(allLines);
   const lastUuid = lastUuidOf(lines);
@@ -652,12 +727,12 @@ async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
   };
   const entries = convertLines(lines, createdAt, { usedIds: new Set(), ...lineContextOf(lines) });
   await writeEntries(deps, header, entries, sdkTitleOf(lines), true);
-  const lastEntryId = lastEntryOf(entries)?.id;
-  return { kind: "migrated", mark: lastEntryId === undefined ? { lastUuid } : { lastUuid, lastEntryId } };
+  return { kind: "migrated", mark: markOf(lastUuid, lastEntryOf(entries)?.id, cwd, stamp) };
 }
 
 /** 이미 옮긴 세션: 표시한 마지막 uuid 다음 줄부터 이어 붙인다 */
 async function appendNew(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<Outcome> {
+  const stamp = await stampOf(file.path);
   const allLines = await readSdkLines(file.path);
   const lines = readable(allLines);
   const cwd = cwdOf(lines);
@@ -666,7 +741,7 @@ async function appendNew(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<
     return { kind: "missing" };
   }
   if (harnessOwns(record, mark)) {
-    return { kind: "skipped" };
+    return { kind: "skipped", mark: { ...mark, cwd, harnessOwned: true } };
   }
   const markedIndex = allLines.findIndex((line) => line?.uuid === mark.lastUuid);
   if (markedIndex < 0) {
@@ -676,15 +751,14 @@ async function appendNew(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<
   const newLines = readable(newAllLines);
   const lastUuid = lastUuidOf(newLines);
   if (lastUuid === undefined) {
-    return { kind: "skipped" };
+    return { kind: "skipped", mark: { ...mark, cwd, ...stamp } };
   }
   warnBrokenLines(deps, file, newAllLines);
   const fallbackAt = stringField(allLines[markedIndex] ?? {}, "timestamp") ?? record.header.createdAt;
   const usedIds = new Set(record.entries.flatMap(idsOfEntry));
   const entries = convertLines(newLines, fallbackAt, { usedIds, ...lineContextOf(lines) });
   await writeEntries(deps, record.header, entries, sdkTitleOf(lines), false);
-  const lastEntryId = lastEntryOf(entries)?.id ?? mark.lastEntryId;
-  return { kind: "migrated", mark: lastEntryId === undefined ? { lastUuid } : { lastUuid, lastEntryId } };
+  return { kind: "migrated", mark: markOf(lastUuid, lastEntryOf(entries)?.id ?? mark.lastEntryId, cwd, stamp) };
 }
 
 /** 옮길 대상이 아니면(CLI 세션 등) undefined */
@@ -695,6 +769,9 @@ async function migrateOne(
   owned: Set<string>,
 ): Promise<Outcome | undefined> {
   if (mark !== undefined) {
+    if (await unchangedSinceMark(deps, file, mark)) {
+      return { kind: "skipped" };
+    }
     const appended = await appendNew(deps, file, mark);
     // 기록 파일이 없어졌으면 표시를 무시하고 처음부터 옮긴다(성공하면 표시를 덮어쓴다)
     if (appended.kind !== "missing") {
@@ -714,7 +791,11 @@ async function migrateOne(
 async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock): Promise<MigrateResult> {
   const marksPath = join(sessionsDir, MARKS_FILE);
   const marks = await readMarks(marksPath, deps.onWarning);
-  const owned = await deps.records.findBySdkSessionId();
+  const scan = await deps.records.findBySdkSessionId(marks.owners);
+  const owned = scan.ids;
+  // 하네스 기록 캐시가 바뀌었으면 끝에 표시 파일에 남긴다(다음 시작은 바뀐 기록만 읽는다)
+  const ownersChanged = JSON.stringify(scan.cache) !== JSON.stringify(marks.owners ?? {});
+  marks.owners = scan.cache;
   const result: MigrateResult = { migrated: 0, skipped: 0, failed: 0 };
   let marksWritten = false;
   let marksWarned = false;
@@ -722,7 +803,7 @@ async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock
   // 다음 시작에서 이미 옮긴 기록을 하네스 소유로 잘못 보지 않는다.
   const saveMarks = async (): Promise<void> => {
     try {
-      await writeMarks(marksPath, marks.files);
+      await writeMarks(marksPath, marks.files, marks.owners);
       marksWritten = true;
     } catch (error) {
       if (!marksWarned) deps.onWarning(`옮기기 표시 파일을 쓰지 못했어요: ${errorText(error)}`);
@@ -747,6 +828,10 @@ async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock
         break;
       case "skipped":
         result.skipped++;
+        if (outcome.mark !== undefined && JSON.stringify(outcome.mark) !== JSON.stringify(marks.files.get(file.sessionId))) {
+          marks.files.set(file.sessionId, outcome.mark);
+          await saveMarks();
+        }
         break;
       case "failed":
         result.failed++;
@@ -757,8 +842,8 @@ async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock
     }
   }
 
-  // 깨진 표시 파일은 옮긴 세션이 없어도 고쳐 쓴다
-  if (marks.broken && !marksWritten) {
+  // 깨진 표시 파일은 옮긴 세션이 없어도 고쳐 쓴다. 하네스 기록 캐시가 바뀌었을 때도 쓴다.
+  if ((marks.broken || ownersChanged) && !marksWritten) {
     await saveMarks();
   }
   return result;

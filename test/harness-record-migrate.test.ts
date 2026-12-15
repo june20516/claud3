@@ -1,4 +1,4 @@
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -62,8 +62,20 @@ function idsOf(entries: RecordEntry[]): (string | undefined)[] {
 
 const marksPath = () => join(configDir, "sessions", ".migrated.json");
 
+async function readRawMarks(): Promise<{ files: Record<string, Record<string, unknown>>; owners?: unknown }> {
+  return JSON.parse(await readFile(marksPath(), "utf8")) as { files: Record<string, Record<string, unknown>>; owners?: unknown };
+}
+
+/** 표시 파일의 옮긴 위치(마지막 uuid·항목 id)만. 캐시 값(SDK 파일 크기·시각 등)은 뺀다 */
 async function readMarks(): Promise<unknown> {
-  return JSON.parse(await readFile(marksPath(), "utf8"));
+  const raw = await readRawMarks();
+  const files = Object.fromEntries(
+    Object.entries(raw.files).map(([sessionId, mark]) => [
+      sessionId,
+      mark.lastEntryId === undefined ? { lastUuid: mark.lastUuid } : { lastUuid: mark.lastUuid, lastEntryId: mark.lastEntryId },
+    ]),
+  );
+  return { files };
 }
 
 function sdkLine(uuid: string, extra: Record<string, unknown>): string {
@@ -510,6 +522,49 @@ describe("이어 붙이기와 표시 파일", () => {
 
   it("SDK 프로젝트 폴더가 없으면 아무것도 하지 않는다", async () => {
     expect(await migrate()).toEqual({ migrated: 0, skipped: 0, failed: 0 });
+  });
+});
+
+describe("시작 때 다시 읽기 줄이기 (표시 파일의 캐시)", () => {
+  it("옮긴 SDK 파일의 크기·수정 시각이 그대로면 다시 읽지 않는다", async () => {
+    const path = await placeFixture("basic.jsonl", "sdk-1");
+    await migrate();
+    expect((await readRawMarks()).files["sdk-1"]).toMatchObject({ cwd: CWD, sdkSize: expect.any(Number), sdkMtimeMs: expect.any(Number) });
+    // 읽으면 실패하도록 막는다(권한 변경은 크기·수정 시각을 바꾸지 않는다)
+    await chmod(path, 0o000);
+
+    expect(await migrate()).toEqual({ migrated: 0, skipped: 1, failed: 0 });
+    expect(warnings).toEqual([]);
+    await chmod(path, 0o644);
+  });
+
+  it("하네스가 주인이 된 세션은 표시해 두고, 다음엔 SDK 파일이 늘어도 읽지 않는다", async () => {
+    const path = await placeFixture("basic.jsonl", "sdk-1");
+    await migrate();
+    const record = await records.open("sdk-1", CWD);
+    if (record === undefined) throw new Error("기록 없음");
+    const writer = records.reopen(record.header);
+    writer.append({ type: "runner_state", state: { sdkSessionId: "sdk-1" } });
+    await writer.flush();
+    await appendFile(path, `${NEW_LINE}\n`);
+    expect(await migrate()).toEqual({ migrated: 0, skipped: 1, failed: 0 });
+    expect((await readRawMarks()).files["sdk-1"]).toMatchObject({ harnessOwned: true });
+
+    await appendFile(path, `${NEW_LINE.replace('"uuid":"a9"', '"uuid":"a10"')}\n`);
+    await chmod(path, 0o000);
+    expect(await migrate()).toEqual({ migrated: 0, skipped: 1, failed: 0 });
+    expect(warnings).toEqual([]);
+    await chmod(path, 0o644);
+  });
+
+  it("하네스 기록의 SDK 세션 id 목록을 표시 파일에 두고 다음 시작에 넘긴다", async () => {
+    await placeFixture("basic.jsonl", "sdk-1");
+    await migrate();
+    const owners = (await readRawMarks()).owners;
+    expect(owners).toBeDefined();
+    const scan = vi.spyOn(records, "findBySdkSessionId");
+    await migrate();
+    expect(scan).toHaveBeenCalledWith(owners);
   });
 });
 

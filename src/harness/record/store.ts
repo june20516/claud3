@@ -1,5 +1,5 @@
 import { appendFile, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isRecord } from "../guards.js";
 import { parseRecordLine, projectKey } from "./types.js";
 import type { RecordEntry, RecordHeader } from "./types.js";
@@ -27,6 +27,22 @@ export interface RecordSummary {
   runnerId: string;
 }
 
+/** 하네스 기록 파일 하나에서 찾은 SDK 세션 id. 크기·수정 시각이 같으면 다시 읽지 않는다 */
+export interface OwnerCacheEntry {
+  size: number;
+  mtimeMs: number;
+  sdkSessionIds: string[];
+}
+
+/** 키는 `<프로젝트 폴더>/<파일 이름>` */
+export type OwnerCache = Record<string, OwnerCacheEntry>;
+
+export interface OwnerScan {
+  ids: Set<string>;
+  /** 이번에 본 파일들의 캐시. 다음 호출에 넘긴다 */
+  cache: OwnerCache;
+}
+
 export interface RecordWriter {
   /** 동기로 부르고 쓰기는 안에서 순서대로 한다. 실패는 던지지 않고 경고만 한다. */
   append(entry: RecordEntry): void;
@@ -47,8 +63,13 @@ export interface RecordStore {
   appendWhole(header: RecordHeader, entries: RecordEntry[]): Promise<void>;
   open(sessionId: string, cwd: string): Promise<SessionRecord | undefined>;
   list(cwd: string, limit: number): Promise<RecordSummary[]>;
-  /** 모든 프로젝트의 기록 머리와 모든 `runner_state`에 적힌 SDK 세션 id 집합 */
-  findBySdkSessionId(): Promise<Set<string>>;
+  /**
+   * 모든 프로젝트의 기록 머리와 모든 `runner_state`에 적힌 SDK 세션 id 집합.
+   * previous에 있고 크기·수정 시각이 같은 파일은 읽지 않고 캐시의 id를 쓴다.
+   */
+  findBySdkSessionId(previous?: OwnerCache): Promise<OwnerScan>;
+  /** 기록 파일이 있는지 (내용은 읽지 않는다) */
+  has(sessionId: string, cwd: string): Promise<boolean>;
 }
 
 interface ParsedFile {
@@ -140,6 +161,33 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
     } catch {
       return [];
     }
+  }
+
+  /** 캐시와 크기·수정 시각이 같으면 캐시를, 아니면 파일을 읽어 SDK 세션 id를 모은다. 읽을 수 없으면 undefined */
+  async function ownerEntryOf(filePath: string, cached: OwnerCacheEntry | undefined): Promise<OwnerCacheEntry | undefined> {
+    let size: number;
+    let mtimeMs: number;
+    try {
+      ({ size, mtimeMs } = await stat(filePath));
+    } catch {
+      return undefined;
+    }
+    if (cached !== undefined && cached.size === size && cached.mtimeMs === mtimeMs) {
+      return cached;
+    }
+    const parsed = await readParsed(filePath);
+    if (parsed === undefined) {
+      return undefined;
+    }
+    const runnerStates = parsed.entries.flatMap((entry) => (entry.type === "runner_state" ? [entry.state] : []));
+    const sdkSessionIds = new Set<string>();
+    for (const state of [parsed.header.runner.state, ...runnerStates]) {
+      const id = sdkSessionIdOf(state);
+      if (id !== undefined) {
+        sdkSessionIds.add(id);
+      }
+    }
+    return { size, mtimeMs, sdkSessionIds: [...sdkSessionIds] };
   }
 
   function writerFor(header: RecordHeader, writeHeader: boolean): RecordWriter {
@@ -258,30 +306,38 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
       return summaries;
     },
 
-    async findBySdkSessionId() {
-      const found = new Set<string>();
+    async findBySdkSessionId(previous = {}) {
+      const ids = new Set<string>();
+      const cache: OwnerCache = {};
       let projects: string[];
       try {
         projects = await readdir(sessionsDir);
       } catch {
-        return found;
+        return { ids, cache };
       }
       for (const project of projects) {
         for (const filePath of await jsonlFilesIn(join(sessionsDir, project))) {
-          const parsed = await readParsed(filePath);
-          if (parsed === undefined) {
+          const key = `${project}/${basename(filePath)}`;
+          const entry = await ownerEntryOf(filePath, previous[key]);
+          if (entry === undefined) {
             continue;
           }
-          const runnerStates = parsed.entries.flatMap((entry) => (entry.type === "runner_state" ? [entry.state] : []));
-          for (const state of [parsed.header.runner.state, ...runnerStates]) {
-            const id = sdkSessionIdOf(state);
-            if (id !== undefined) {
-              found.add(id);
-            }
+          cache[key] = entry;
+          for (const id of entry.sdkSessionIds) {
+            ids.add(id);
           }
         }
       }
-      return found;
+      return { ids, cache };
+    },
+
+    async has(sessionId, cwd) {
+      try {
+        await stat(filePathOf(sessionId, cwd));
+        return true;
+      } catch {
+        return false;
+      }
     },
   };
 }

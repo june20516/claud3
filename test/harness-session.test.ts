@@ -113,7 +113,11 @@ class FakeRecordStore implements RecordStore {
   }
 
   async findBySdkSessionId() {
-    return new Set<string>();
+    return { ids: new Set<string>(), cache: {} };
+  }
+
+  async has(sessionId: string): Promise<boolean> {
+    return this.saved.has(sessionId);
   }
 
   get last(): WrittenRecord {
