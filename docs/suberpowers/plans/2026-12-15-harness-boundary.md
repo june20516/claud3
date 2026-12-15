@@ -330,8 +330,8 @@
 
 ### Task 15: 경계 검증과 마무리
 
-- [ ] **Step 1:** `rg -l "@anthropic-ai/claude-agent-sdk" src | rg -v "^src/runner/claudeSdk/"` → 출력 없음
-- [ ] **Step 2:** `npm test && npm run typecheck && npm run build` → 통과
-- [ ] **Step 3:** 실제 실행 확인(`npm run dev -- --persona <인격>`): 대화 한 턴, 도구 권한 질문, 계획 모드에서 `submit_plan` 승인, `ask_user` 질문, 서브에이전트 한 번, `/resume`으로 옮긴 예전 세션 이어가기, `/compact`. 확인 결과를 `docs/suberpowers/notes/probe-results.md` 경계 probe 절 끝에 적는다
-- [ ] **Step 4:** `docs/architecture/boundary-inventory.md`의 각 줄 "경계에서의 자리"를 "완료(파일)"로 고치고, `docs/roadmap.md` 1단계에 경계 만들기 완료를 적는다
-- [ ] **Step 5:** commit `docs: 경계 만들기 완료 기록`
+- [x] **Step 1:** `rg -l "@anthropic-ai/claude-agent-sdk" src | rg -v "^src/runner/claudeSdk/"` → 출력 없음
+- [x] **Step 2:** `npm test && npm run typecheck && npm run build` → 통과
+- [ ] **Step 3:** (사용자 확인 대기) 실제 실행 확인(`npm run dev -- --persona <인격>`): 대화 한 턴, 도구 권한 질문, 계획 모드에서 `submit_plan` 승인, `ask_user` 질문, 서브에이전트 한 번, `/resume`으로 옮긴 예전 세션 이어가기, `/compact`. 확인 결과를 `docs/suberpowers/notes/probe-results.md` 경계 probe 절 끝에 적는다
+- [x] **Step 4:** `docs/architecture/boundary-inventory.md`의 각 줄 "경계에서의 자리"를 "완료(파일)"로 고치고, `docs/roadmap.md` 1단계에 경계 만들기 완료를 적는다
+- [x] **Step 5:** commit `docs: 경계 만들기 완료 기록`

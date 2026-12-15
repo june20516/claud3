@@ -86,3 +86,15 @@ GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratc
 - 한 일: scratchpad에 `@anthropic-ai/sdk`를 설치하고(저장소 `package.json`은 그대로), `buildRecordPrompt` 결과를 `client.messages.create({ output_config: { format: { type: "json_schema", schema } } })`로 보냈다. 요청 모양은 context7 문서(`OutputConfig.format`: `{ type: "json_schema", schema }`)를 따랐다.
 - 관찰: `RECORD_SCHEMA`를 그대로 보내자 400이 났다: `output_config.format.schema: For 'array' type, property 'maxItems' is not supported`. `maxItems`를 뺀 schema로 다시 보내자 성공했고(`stop_reason: end_turn`) 응답 본문이 JSON 문자열이었다. `parseRecordOutput(JSON.parse(text))`가 경험 1개(`summary`·`feeling`·`importance: 2`·`relationship {intimacy: 1, trust: 2}`)를 돌려줬다. 정수 `enum`(`-3..3`, `1..3`)은 거부되지 않았다.
 - 결론: 통과. 단 API 직접 호출용 schema에서는 `maxItems`를 빼야 한다(`parseRecordOutput`이 앞 3개로 자르므로 의미는 유지). SDK `query()`의 `outputFormat` 경로와 schema 제약이 다를 수 있으니 실행기에서 두 경로를 따로 취급해야 한다.
+
+### 사용자 확인 대기 (경계 만들기 마무리)
+
+`npm run dev -- --persona <인격>`으로 직접 확인하고 결과를 여기에 적는다.
+
+- [ ] 대화 한 턴
+- [ ] 도구 권한 질문
+- [ ] 계획 모드에서 `submit_plan` 승인
+- [ ] `ask_user` 질문
+- [ ] 서브에이전트 한 번
+- [ ] `/resume`으로 옮긴 예전 세션 이어가기
+- [ ] `/compact`
