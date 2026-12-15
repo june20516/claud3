@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ModelCallError } from "../harness/model/client.js";
 import type { ModelClient } from "../harness/model/client.js";
 import { estimateCostUsd } from "../harness/pricing.js";
-import type { TokenUsage } from "../harness/events.js";
+import type { RunnerEvent, TokenUsage } from "../harness/events.js";
 import type { Runner, ToolPermissionDecision } from "../harness/runner.js";
 import { createSubmitResearchTool } from "../harness/tools.js";
 import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../types.js";
@@ -236,13 +236,20 @@ export function linkedAbortController(signal: AbortSignal): AbortController {
   return controller;
 }
 
-/** 조사가 결과를 내지 못했을 때. 쓴 비용도 함께 담는다. reason은 실패 안내 문구에 그대로 들어간다. */
 const FAILURE_TEXTS: Record<string, string> = {
   error_max_turns: "도구 호출 횟수 초과",
   error_max_budget_usd: "예산 초과",
   no_result: "결과를 내지 않음",
   disconnected: "연결이 끊김",
   aborted: "취소됨",
+};
+/** 생성 단계(ModelClient) 실패 코드. 모르는 코드(다른 stop_reason 등)는 그대로 보인다. */
+const MODEL_FAILURE_TEXTS: Record<string, string> = {
+  refusal: "모델이 답을 거절함",
+  max_tokens: "출력 길이 한도 초과",
+  invalid_json: "답의 JSON 형식이 틀림",
+  no_text: "답에 글이 없음",
+  invalid_output: "만든 내용의 형식이 틀림",
 };
 const TURN_ERROR_PREFIX = "turn_error: ";
 
@@ -254,6 +261,7 @@ export function describeResearchFailure(reason: string): string {
   return FAILURE_TEXTS[reason] ?? reason;
 }
 
+/** 조사가 결과를 내지 못했을 때. 쓴 비용도 함께 담는다. reason은 내부 코드이고, 사용자에게는 describeResearchFailure로 바꿔 보인다. */
 export class ResearchError extends Error {
   constructor(
     readonly reason: string,
@@ -363,6 +371,7 @@ export async function researchPersona(
   let turnEnded = false;
   let turnError: string | undefined;
 
+  let events: AsyncIterator<RunnerEvent> | undefined;
   signal.addEventListener("abort", interrupt, { once: true });
   try {
     if (signal.aborted) {
@@ -370,7 +379,7 @@ export async function researchPersona(
       throw new ResearchError("aborted", 0);
     }
     session.send({ text: researchRequest(input), source: "human" });
-    const events = session.events[Symbol.asyncIterator]();
+    events = session.events[Symbol.asyncIterator]();
     for (;;) {
       const next = await Promise.race([events.next(), deadline]);
       if (next === "timeout" || next.done === true) {
@@ -411,6 +420,8 @@ export async function researchPersona(
   } finally {
     signal.removeEventListener("abort", interrupt);
     clearTimeout(deadlineTimer);
+    // 대기 중인 next가 있을 수 있어 return을 기다리지 않는다.
+    void Promise.resolve(events?.return?.()).catch(() => {});
     await session.close();
   }
   const costUsd = estimatedUsd();
@@ -664,7 +675,7 @@ export function errorReason(error: unknown): string {
     return describeResearchFailure(error.reason);
   }
   if (error instanceof ModelCallError) {
-    return error.reason;
+    return MODEL_FAILURE_TEXTS[error.reason] ?? error.reason;
   }
   return error instanceof Error ? error.message : String(error);
 }

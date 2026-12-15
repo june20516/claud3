@@ -243,7 +243,7 @@ describe("createConditionSheet", () => {
   it("ModelCallError는 reason을 보이고 비용을 기록한다", async () => {
     const { client, requests } = fakeModelClient({ failure: "max_tokens", costUsd: 0.03 });
     await createConditionSheet("rapi", io([]).io, deps(client));
-    expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: max_tokens");
+    expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 출력 길이 한도 초과");
     expect(costs).toEqual([0.03]);
     expect(requests).toHaveLength(1);
   });
@@ -253,7 +253,7 @@ describe("createConditionSheet", () => {
     await createConditionSheet("rapi", io([]).io, deps(client));
     expect(requests).toHaveLength(2);
     expect(costs).toEqual([0.02, 0.03]);
-    expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: max_tokens");
+    expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 출력 길이 한도 초과");
   });
 
   it("저장 질문에 공백만 답하면 요청 없이 다시 만든다", async () => {

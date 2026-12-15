@@ -244,27 +244,33 @@ const DRAFT_FIELD_CHECKS: Record<keyof PersonaDraft, (value: unknown, issues: Is
   reactions: checkReactions,
 };
 
-/** 조사 결과처럼 믿을 수 없는 값에서 형식이 맞는 최상위 필드만 남긴다. */
-/** parseDraft가 버릴 필드 이름(있는데 형식이 틀린 것). 모르는 필드는 세지 않는다. */
-export function rejectedDraftFields(value: unknown): string[] {
+/** 조사 결과처럼 믿을 수 없는 값을 필드별로 검사해, 형식이 맞는 필드(draft)와 버린 필드 이름(rejected)으로 나눈다. 모르는 필드는 어디에도 담지 않는다. */
+function splitDraft(value: unknown): { draft: PersonaDraft; rejected: string[] } {
   if (!isRecord(value)) {
-    return [];
-  }
-  return Object.entries(DRAFT_FIELD_CHECKS)
-    .filter(([key, check]) => key in value && !isFieldValid((issues) => check(value[key], issues)))
-    .map(([key]) => key);
-}
-
-export function parseDraft(value: unknown): PersonaDraft {
-  if (!isRecord(value)) {
-    return {};
+    return { draft: {}, rejected: [] };
   }
   const draft: UnknownRecord = {};
+  const rejected: string[] = [];
   for (const [key, check] of Object.entries(DRAFT_FIELD_CHECKS)) {
-    if (key in value && isFieldValid((issues) => check(value[key], issues))) {
+    if (!(key in value)) {
+      continue;
+    }
+    if (isFieldValid((issues) => check(value[key], issues))) {
       draft[key] = value[key];
+    } else {
+      rejected.push(key);
     }
   }
   // 각 필드를 PersonaProfile과 같은 검사로 확인한 것만 담았다.
-  return draft as PersonaDraft;
+  return { draft: draft as PersonaDraft, rejected };
+}
+
+/** 조사 결과처럼 믿을 수 없는 값에서 형식이 맞는 최상위 필드만 남긴다. */
+export function parseDraft(value: unknown): PersonaDraft {
+  return splitDraft(value).draft;
+}
+
+/** parseDraft가 버릴 필드 이름(있는데 형식이 틀린 것). */
+export function rejectedDraftFields(value: unknown): string[] {
+  return splitDraft(value).rejected;
 }

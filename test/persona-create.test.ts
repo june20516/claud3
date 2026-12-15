@@ -7,11 +7,13 @@ import {
   buildSurveyQuestions,
   createPersona,
   describeResearchFailure,
+  errorReason,
   parseResearchInput,
   researchPersona,
   ResearchError,
 } from "../src/persona/create.js";
 import type { PersonaCreateDeps, PersonaCreateIo } from "../src/persona/create.js";
+import { ModelCallError } from "../src/harness/model/client.js";
 import type { ModelClient, StructuredRequest } from "../src/harness/model/client.js";
 import type { RunnerEvent } from "../src/harness/events.js";
 import type { Runner, RunnerOpenParams } from "../src/harness/runner.js";
@@ -52,8 +54,21 @@ interface FakeQueries {
   runner: Runner;
   /** 생성(도구 없는 구조화 호출) */
   modelClient: ModelClient;
-  research: { params: RunnerOpenParams; sent: string[]; interrupts: number; closes: number; submitResults: HarnessToolResult[] }[];
+  research: { params: RunnerOpenParams; sent: string[]; interrupts: number; closes: number; returns: number; submitResults: HarnessToolResult[] }[];
   generation: StructuredRequest[];
+}
+
+/** 이 반복자가 return으로 정리되는 횟수를 센다. */
+function iterable(record: { returns: number }, source: AsyncGenerator<RunnerEvent>): AsyncIterable<RunnerEvent> {
+  return {
+    [Symbol.asyncIterator]: () => ({
+      next: () => source.next(),
+      return: async () => {
+        record.returns += 1;
+        return { done: true, value: undefined };
+      },
+    }),
+  };
 }
 
 /** 조사는 정해진 걸음을, 생성은 정해진 응답을 낸다. onStep은 걸음을 내기 직전에 불린다. */
@@ -67,10 +82,10 @@ function fakeQueries(
     id: "fake",
     limits: [],
     open(params) {
-      const record = { params, sent: [] as string[], interrupts: 0, closes: 0, submitResults: [] as HarnessToolResult[] };
+      const record = { params, sent: [] as string[], interrupts: 0, closes: 0, returns: 0, submitResults: [] as HarnessToolResult[] };
       research.push(record);
       return {
-        events: (async function* () {
+        events: iterable(record, (async function* () {
           for (const step of steps) {
             onStep(step);
             if ("hang" in step) {
@@ -81,7 +96,7 @@ function fakeQueries(
               yield step;
             }
           }
-        })(),
+        })()),
         send: (input) => void record.sent.push(input.text),
         interrupt: async () => void (record.interrupts += 1),
         permissionModeChanged: () => {},
@@ -479,6 +494,38 @@ describe("createPersona", () => {
     });
   });
 
+  it("조사가 끝나면 events 반복자를 정리한다(대기 중이어도 기다리지 않는다)", async () => {
+    const done = fakeQueries([{ submit: { summary: "x" } }, turnEnd(0)]);
+    const first = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(first.ask), deps(done));
+    expect(done.research[0]!.returns).toBe(1);
+
+    vi.useFakeTimers();
+    try {
+      const hanging = fakeQueries([toolStart("WebSearch"), { hang: true }]);
+      const controller = new AbortController();
+      const result = researchPersona({ characterName: "나루토", links: [] }, deps(hanging), controller.signal, () => {}).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(5000);
+      await result;
+      expect(hanging.research[0]!.returns).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("생성 단계 실패 코드도 한국어 문구로 보이고 모르는 코드는 그대로 둔다", () => {
+    expect(errorReason(new ModelCallError("refusal", 0))).toBe("모델이 답을 거절함");
+    expect(errorReason(new ModelCallError("max_tokens", 0))).toBe("출력 길이 한도 초과");
+    expect(errorReason(new ModelCallError("invalid_json", 0))).toBe("답의 JSON 형식이 틀림");
+    expect(errorReason(new ModelCallError("no_text", 0))).toBe("답에 글이 없음");
+    expect(errorReason(new ModelCallError("invalid_output", 0))).toBe("만든 내용의 형식이 틀림");
+    expect(errorReason(new ModelCallError("weird_code", 0))).toBe("weird_code");
+  });
+
   it("실패 이유는 코드 대신 한국어 문구로 보인다", () => {
     expect(describeResearchFailure("error_max_turns")).toBe("도구 호출 횟수 초과");
     expect(describeResearchFailure("error_max_budget_usd")).toBe("예산 초과");
@@ -549,7 +596,7 @@ describe("createPersona", () => {
     const { ask, asked } = scriptedAsk({ "참고 자료": "없음", ...SURVEY_ANSWERS, "생성 실패": "다시 시도" });
     await createPersona("rapi", io(ask), deps(queries));
     const failed = asked.find((question) => question.header === "생성 실패");
-    expect(failed?.question).toContain("max_tokens");
+    expect(failed?.question).toContain("출력 길이 한도 초과");
     expect(costs).toEqual([0.04, 0.02, 0.02]);
   });
 
