@@ -19,12 +19,17 @@ export const DEFAULT_PRICE_TABLE: PriceTable = {
   "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
 };
 
+/** 키 바로 뒤 글자가 숫자면 다른 모델(`claude-opus-5-50`)이라 접두어로 보지 않는다 */
+function isPrefixOfModel(key: string, model: string): boolean {
+  return model.startsWith(key) && !/\d/.test(model.charAt(key.length));
+}
+
 /** 같은 키 → 접두어가 가장 길게 맞는 키 → Opus 5.5 (비용을 낮게 잡지 않기 위해) */
 function findPrice(model: string, table: PriceTable): ModelPrice {
   const exact = table[model];
   if (exact !== undefined) return exact;
   const prefix = Object.keys(table)
-    .filter((key) => model.startsWith(key))
+    .filter((key) => isPrefixOfModel(key, model))
     .sort((a, b) => b.length - a.length)[0];
   return prefix === undefined ? OPUS_5_5 : table[prefix];
 }

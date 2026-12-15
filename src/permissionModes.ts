@@ -1,7 +1,13 @@
+import type { PermissionMode } from "./harness/events.js";
+
 /** 사용자에게 노출하는 권한 모드. 배열 순서가 Shift+Tab 순환 순서다. */
-export const PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto"] as const;
+export const PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto"] as const satisfies readonly PermissionMode[];
 
 export type SelectablePermissionMode = (typeof PERMISSION_MODES)[number];
+
+/** 하네스 `PermissionMode`의 모든 값이 목록에 있어야 컴파일된다 (어긋나면 `never`가 아니라 오류) */
+const _allModesListed: Exclude<PermissionMode, SelectablePermissionMode> extends never ? true : never = true;
+void _allModesListed;
 
 export const PERMISSION_MODE_DESCRIPTIONS: Record<SelectablePermissionMode, string> = {
   default: "위험한 도구는 매번 묻기",

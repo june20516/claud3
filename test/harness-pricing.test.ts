@@ -28,6 +28,15 @@ describe("estimateCostUsd", () => {
     expect(estimateCostUsd("claude-opus-5-5-x", { ...none, input: 1_000_000 }, table)).toBeCloseTo(2);
   });
 
+  it("키 바로 뒤가 숫자면 접두어로 보지 않고 Opus 5.5 가격으로 폴백한다", () => {
+    const usage = { ...none, input: 1_000_000 };
+    expect(estimateCostUsd("claude-sonnet-5-50", usage)).toBeCloseTo(4);
+    expect(estimateCostUsd("claude-opus-5-5-20260101", usage)).toBeCloseTo(4);
+    const table = { "claude-x-1": { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } };
+    expect(estimateCostUsd("claude-x-10", usage, table)).toBeCloseTo(4);
+    expect(estimateCostUsd("claude-x-1[1m]", usage, table)).toBeCloseTo(1);
+  });
+
   it("모르는 모델은 Opus 5.5 가격을 쓴다", () => {
     expect(estimateCostUsd("x-model", { ...none, output: 1_000_000 })).toBeCloseTo(20);
   });
