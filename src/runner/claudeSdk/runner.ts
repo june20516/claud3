@@ -12,7 +12,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { AsyncQueue } from "../../asyncQueue.js";
-import type { PermissionMode, RunnerEvent } from "../../harness/events.js";
+import type { PermissionMode, RunnerEvent, UsageByModel } from "../../harness/events.js";
 import { isRecord } from "../../harness/guards.js";
 import type {
   ModelOption,
@@ -23,7 +23,7 @@ import type {
   UserInput,
 } from "../../harness/runner.js";
 import { summarizeToolInput } from "../../harness/toolSummary.js";
-import { createEventMapper, type EventMapper } from "./events.js";
+import { createEventMapper, readUsageByModel, type EventMapper } from "./events.js";
 import { createSdkHooks } from "./hooks.js";
 import { HARNESS_SERVER_NAME, createHarnessMcpServer, displayToolName, sdkToolName } from "./tools.js";
 
@@ -74,6 +74,15 @@ function resumeIdOf(state: RunnerState | undefined): string | undefined {
   return typeof sdkSessionId === "string" ? sdkSessionId : undefined;
 }
 
+/**
+ * 이어가기 상태에 저장한 modelUsage 누적값(비용 차이의 기준). 새 대화는 0부터라 빈 객체,
+ * 이어가기인데 저장한 값이 없으면 undefined(첫 result는 저장된 누적값을 싣고 와 기준을 모른다).
+ */
+function modelUsageBaselineOf(state: RunnerState | undefined): UsageByModel | undefined {
+  if (resumeIdOf(state) === undefined) return {};
+  return isRecord(state?.value) ? readUsageByModel(state.value.modelUsage) : undefined;
+}
+
 /** 같은 지점은 baseOptions 훅을 먼저 두고 하네스 훅을 뒤에 붙인다. */
 function mergeHooks(base: SdkHooks | undefined, harness: SdkHooks): SdkHooks {
   const merged: SdkHooks = { ...base };
@@ -99,6 +108,8 @@ class ClaudeSdkSession implements RunnerSession {
   private turnInFlight = false;
   private closed = false;
   private sdkSessionId: string | undefined;
+  /** 마지막 result의 modelUsage 누적값. 다시 연결할 때와 이어가기 상태에 쓴다 */
+  private modelUsageBaseline: UsageByModel | undefined;
   private model: string | undefined;
   /** 지금 연결의 SDK 권한 모드 */
   private sdkMode: SdkPermissionMode = "default";
@@ -112,6 +123,7 @@ class ClaudeSdkSession implements RunnerSession {
     private readonly params: RunnerOpenParams,
   ) {
     this.sdkSessionId = resumeIdOf(params.resume);
+    this.modelUsageBaseline = modelUsageBaselineOf(params.resume);
     this.model = params.model;
     this.query = this.connect(this.sdkSessionId, false);
   }
@@ -160,9 +172,13 @@ class ClaudeSdkSession implements RunnerSession {
   }
 
   state(): RunnerState | undefined {
-    return this.sdkSessionId === undefined
-      ? undefined
-      : { runnerId: CLAUDE_SDK_RUNNER_ID, value: { sdkSessionId: this.sdkSessionId } };
+    if (this.sdkSessionId === undefined) return undefined;
+    const baseline = this.modelUsageBaseline;
+    const hasBaseline = baseline !== undefined && Object.keys(baseline).length > 0;
+    return {
+      runnerId: CLAUDE_SDK_RUNNER_ID,
+      value: { sdkSessionId: this.sdkSessionId, ...(hasBaseline ? { modelUsage: baseline } : {}) },
+    };
   }
 
   async close(): Promise<void> {
@@ -245,7 +261,7 @@ class ClaudeSdkSession implements RunnerSession {
 
   private connect(resume: string | undefined, hasReconnected: boolean): SdkQuery {
     this.input = new AsyncQueue<SDKUserMessage>();
-    this.mapper = createEventMapper();
+    this.mapper = createEventMapper({ modelUsageBaseline: this.modelUsageBaseline });
     this.sdkMode = sdkModeOf(this.params.permissionMode());
     const query = this.deps.queryFn({ prompt: this.input, options: this.buildOptions(resume) });
     this.query = query;
@@ -342,6 +358,15 @@ class ClaudeSdkSession implements RunnerSession {
       }
       this.emit(event);
     }
+    if (message.type === "result") this.updateModelUsageBaseline();
+  }
+
+  /** 누적값이 바뀌었으면 이어가기 상태에 담도록 알린다 */
+  private updateModelUsageBaseline(): void {
+    const totals = this.mapper.modelUsageTotals();
+    if (totals === this.modelUsageBaseline) return;
+    this.modelUsageBaseline = totals;
+    if (this.sdkSessionId !== undefined) this.emit({ type: "runner_state" });
   }
 
   /** 턴 중이었으면 isError turn_end로 턴을 닫아 하네스가 다음 입력을 받게 한다. */

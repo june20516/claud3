@@ -33,7 +33,7 @@ function withoutUsage(events: RunnerEvent[]): RunnerEvent[] {
 const ZERO_USAGE = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
 describe("createEventMapper", () => {
-  it("fixture turn1: text_delta 합이 'one', turn_end 1개(fixture의 usage·init 모델)", () => {
+  it("fixture turn1: text_delta 합이 'one', turn_end 1개(fixture의 usage·modelUsage·init 모델)", () => {
     const events = mapAll(loadFixture("probe-turn1.json"));
 
     const text = events.flatMap((event) => (event.type === "text_delta" ? [event.text] : [])).join("");
@@ -45,6 +45,9 @@ describe("createEventMapper", () => {
         usage: { input: 2, cacheRead: 11354, cacheWrite: 17217, output: 3 },
         model: "claude-haiku-5-5",
         isError: false,
+        usageByModel: {
+          "claude-haiku-5-5": { input: 2, cacheRead: 11354, cacheWrite: 17217, output: 3, webSearchRequests: 0 },
+        },
       },
     ]);
   });
@@ -314,6 +317,99 @@ describe("createEventMapper", () => {
       expect(events[0]).toMatchObject({ isError: true, errorMessage: "a\nb" });
       expect(events[1]).toMatchObject({ isError: true, errorMessage: "error_max_turns" });
     });
+  });
+});
+
+function modelUsage(input: number, output: number, extra: Record<string, number | string> = {}) {
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    cacheReadInputTokens: 0,
+    cacheCreationInputTokens: 0,
+    webSearchRequests: 0,
+    costUSD: 0,
+    contextWindow: 200000,
+    maxOutputTokens: 32000,
+    ...extra,
+  };
+}
+
+describe("turn_end의 모델별 사용량 (result.modelUsage, query 안 누적)", () => {
+  it("새 연결의 첫 턴은 modelUsage 전체가 이번 턴 몫이다. 서브에이전트 모델도 들어간다", () => {
+    const mapper = createEventMapper();
+    const events = mapper.map(
+      resultMessage({
+        modelUsage: {
+          "claude-opus-5-5": modelUsage(100, 10, { webSearchRequests: 2 }),
+          "claude-haiku-5-5": modelUsage(50, 5, { cacheReadInputTokens: 7, cacheCreationInputTokens: 3 }),
+        },
+      }),
+    );
+    expect(events[0]).toMatchObject({
+      type: "turn_end",
+      usageByModel: {
+        "claude-opus-5-5": { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, webSearchRequests: 2 },
+        "claude-haiku-5-5": { input: 50, output: 5, cacheRead: 7, cacheWrite: 3, webSearchRequests: 0 },
+      },
+    });
+    expect(mapper.modelUsageTotals()).toEqual({
+      "claude-opus-5-5": { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, webSearchRequests: 2 },
+      "claude-haiku-5-5": { input: 50, output: 5, cacheRead: 7, cacheWrite: 3, webSearchRequests: 0 },
+    });
+  });
+
+  it("두 번째 턴은 직전 누적값과의 차이만 내고, 늘지 않은 모델은 뺀다", () => {
+    const mapper = createEventMapper();
+    mapper.map(resultMessage({ modelUsage: { opus: modelUsage(100, 10), haiku: modelUsage(50, 5) } }));
+    const events = mapper.map(resultMessage({ modelUsage: { opus: modelUsage(130, 14), haiku: modelUsage(50, 5) } }));
+    expect(events[0]).toMatchObject({
+      type: "turn_end",
+      usageByModel: { opus: { input: 30, output: 4, cacheRead: 0, cacheWrite: 0, webSearchRequests: 0 } },
+    });
+  });
+
+  it("canonicalModel이 있으면 그 이름으로 모으고 같은 이름은 더한다", () => {
+    const events = mapAll([
+      resultMessage({
+        modelUsage: {
+          "opus-alias": modelUsage(1, 1, { canonicalModel: "claude-opus-5-5" }),
+          "claude-opus-5-5": modelUsage(2, 2),
+        },
+      }),
+    ]);
+    expect(events[0]).toMatchObject({
+      usageByModel: { "claude-opus-5-5": { input: 3, output: 3, cacheRead: 0, cacheWrite: 0, webSearchRequests: 0 } },
+    });
+  });
+
+  it("기준이 없으면(이어가기의 첫 result는 저장된 누적값이 실려 옴) usageByModel 없이 usage로 대체하고, 그다음 턴부터 차이를 낸다", () => {
+    const mapper = createEventMapper({ modelUsageBaseline: undefined });
+    const usage = { input_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 };
+    const first = mapper.map(resultMessage({ usage, modelUsage: { opus: modelUsage(1000, 100) } }));
+    expect(first[0]).toMatchObject({ type: "turn_end", usage: { input: 5, output: 1 } });
+    expect(first[0]).not.toHaveProperty("usageByModel");
+    const second = mapper.map(resultMessage({ usage, modelUsage: { opus: modelUsage(1010, 102) } }));
+    expect(second[0]).toMatchObject({ usageByModel: { opus: { input: 10, output: 2 } } });
+  });
+
+  it("넘겨받은 기준이 있으면 첫 result부터 차이를 낸다", () => {
+    const baseline = { opus: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, webSearchRequests: 0 } };
+    const mapper = createEventMapper({ modelUsageBaseline: baseline });
+    const events = mapper.map(resultMessage({ modelUsage: { opus: modelUsage(1004, 101) } }));
+    expect(events[0]).toMatchObject({ usageByModel: { opus: { input: 4, output: 1 } } });
+  });
+
+  it("누적값이 기준보다 줄면(오류 result의 0 등) usage로 대체하고 기준은 그대로 둔다", () => {
+    const mapper = createEventMapper();
+    mapper.map(resultMessage({ modelUsage: { opus: modelUsage(100, 10) } }));
+    const zeroed = mapper.map(resultMessage({ modelUsage: {} }));
+    expect(zeroed[0]).not.toHaveProperty("usageByModel");
+    const next = mapper.map(resultMessage({ modelUsage: { opus: modelUsage(120, 12) } }));
+    expect(next[0]).toMatchObject({ usageByModel: { opus: { input: 20, output: 2 } } });
+  });
+
+  it("modelUsage가 없으면 usageByModel을 내지 않는다", () => {
+    expect(mapAll([resultMessage()])[0]).not.toHaveProperty("usageByModel");
   });
 });
 

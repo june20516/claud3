@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PRICE_TABLE, estimateCostUsd } from "../src/harness/pricing.js";
+import { DEFAULT_PRICE_TABLE, WEB_SEARCH_USD_PER_REQUEST, estimateCostUsd, estimateModelUsageCostUsd } from "../src/harness/pricing.js";
 import type { TokenUsage } from "../src/harness/events.js";
 
 const none: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
@@ -48,5 +48,20 @@ describe("estimateCostUsd", () => {
       "claude-opus-5-5",
       "claude-sonnet-5-5",
     ]);
+  });
+});
+
+describe("estimateModelUsageCostUsd", () => {
+  it("모델마다 그 모델 가격을 쓰고, 웹 검색 요청 수 × 요청당 가격을 더한다", () => {
+    const cost = estimateModelUsageCostUsd({
+      "claude-opus-5-5": { ...none, input: 1_000_000, webSearchRequests: 3 },
+      "claude-haiku-5-5": { ...none, output: 1_000_000, webSearchRequests: 0 },
+    });
+    expect(WEB_SEARCH_USD_PER_REQUEST).toBe(0.01);
+    expect(cost).toBeCloseTo(4 + 0.5 + 0.03);
+  });
+
+  it("빈 사용량은 0", () => {
+    expect(estimateModelUsageCostUsd({})).toBe(0);
   });
 });

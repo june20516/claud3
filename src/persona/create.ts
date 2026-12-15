@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ModelCallError } from "../harness/model/client.js";
 import type { ModelClient } from "../harness/model/client.js";
-import { estimateCostUsd } from "../harness/pricing.js";
+import { WEB_SEARCH_USD_PER_REQUEST, estimateCostUsd } from "../harness/pricing.js";
 import type { RunnerEvent, TokenUsage } from "../harness/events.js";
 import type { Runner, ToolPermissionDecision } from "../harness/runner.js";
 import { createSubmitResearchTool } from "../harness/tools.js";
@@ -43,8 +43,6 @@ const VIDEO_HOSTS = ["youtube.com", "youtu.be", "vimeo.com", "tiktok.com", "twit
 /** 조사 한도: 도구 호출 횟수와 추정 비용(USD). 넘으면 중단한다. */
 const RESEARCH_MAX_TOOL_CALLS = 15;
 const RESEARCH_MAX_COST_USD = 0.5;
-/** WebSearch는 토큰 비용 밖에 호출마다 따로 청구되므로 추정에 더한다. */
-const WEB_SEARCH_COST_USD = 0.01;
 const RESEARCH_ALREADY_DONE_MESSAGE = "조사가 이미 끝났습니다. 더 제출하지 않아도 됩니다";
 /** interrupt 뒤 turn_end를 기다리는 최대 시간(ms) */
 const INTERRUPT_WAIT_MS = 5000;
@@ -356,13 +354,14 @@ export async function researchPersona(
 
   let toolCalls = 0;
   let pagesRead = 0;
+  /** WebSearch는 토큰 비용 밖에 호출마다 따로 청구되므로 추정에 더한다(turn_end의 모델별 사용량은 쓰지 않아 두 번 세지 않는다). */
   let searches = 0;
   /** 끝난 턴의 비용 */
   let settledUsd = 0;
   /** 진행 중인 턴의 마지막 토큰 사용량 */
   let liveUsage: TokenUsage | undefined;
   const estimatedUsd = (): number =>
-    settledUsd + (liveUsage === undefined ? 0 : estimateCostUsd("", liveUsage)) + searches * WEB_SEARCH_COST_USD;
+    settledUsd + (liveUsage === undefined ? 0 : estimateCostUsd("", liveUsage)) + searches * WEB_SEARCH_USD_PER_REQUEST;
   const checkBudget = (): void => {
     if (estimatedUsd() > RESEARCH_MAX_COST_USD) {
       stop(RESEARCH_REASONS.budget);

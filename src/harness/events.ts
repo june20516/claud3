@@ -12,6 +12,14 @@ export interface TokenUsage {
   output: number;
 }
 
+/** 모델 하나의 사용량. 웹 검색 요청 수는 토큰과 따로 값이 매겨진다 */
+export interface ModelTokenUsage extends TokenUsage {
+  webSearchRequests: number;
+}
+
+/** 모델 id → 사용량 */
+export type UsageByModel = Record<string, ModelTokenUsage>;
+
 export type TodoStatus = "pending" | "in_progress" | "done";
 
 /** 실행기가 내는 이벤트 */
@@ -28,8 +36,20 @@ export type RunnerEvent =
   | { type: "compact_done"; trigger: "manual" | "auto"; preTokens: number; postTokens?: number }
   | { type: "compact_failed"; message: string }
   | { type: "error"; message: string }
-  /** disconnected: 연결이 끊겨 실행기가 턴을 닫았을 때만 true. 하네스는 보관한 입력을 버린다 */
-  | { type: "turn_end"; usage: TokenUsage; model: string; isError: boolean; errorMessage?: string; disconnected?: true }
+  /**
+   * usage: 본 대화(메인 루프)의 토큰. 화면 표시용이다.
+   * usageByModel: 이번 턴의 모델별 사용량(서브에이전트·압축 등 포함). 있으면 하네스는 비용을 이것으로 낸다.
+   * disconnected: 연결이 끊겨 실행기가 턴을 닫았을 때만 true. 하네스는 보관한 입력을 버린다
+   */
+  | {
+      type: "turn_end";
+      usage: TokenUsage;
+      model: string;
+      isError: boolean;
+      errorMessage?: string;
+      usageByModel?: UsageByModel;
+      disconnected?: true;
+    }
   /** 실행기 상태(이어가기용)가 바뀌었음을 알린다 */
   | { type: "runner_state" };
 

@@ -1,4 +1,4 @@
-import type { TokenUsage } from "./events.js";
+import type { TokenUsage, UsageByModel } from "./events.js";
 
 /** 1M 토큰당 USD */
 export interface ModelPrice {
@@ -7,6 +7,9 @@ export interface ModelPrice {
   cacheRead: number;
   cacheWrite: number;
 }
+
+/** 웹 검색 요청 하나의 가격(USD). 토큰 가격과 따로 붙는다 */
+export const WEB_SEARCH_USD_PER_REQUEST = 0.01;
 
 export type PriceTable = Record<string, ModelPrice>;
 
@@ -43,4 +46,13 @@ export function estimateCostUsd(model: string, usage: TokenUsage, table: PriceTa
       usage.cacheWrite * price.cacheWrite) /
     1_000_000
   );
+}
+
+/** 모델마다 그 모델 가격으로 토큰 비용을 내고, 웹 검색 요청 비용을 더한다 */
+export function estimateModelUsageCostUsd(usageByModel: UsageByModel, table: PriceTable = DEFAULT_PRICE_TABLE): number {
+  let total = 0;
+  for (const [model, usage] of Object.entries(usageByModel)) {
+    total += estimateCostUsd(model, usage, table) + usage.webSearchRequests * WEB_SEARCH_USD_PER_REQUEST;
+  }
+  return total;
 }

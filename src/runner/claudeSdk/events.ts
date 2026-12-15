@@ -1,6 +1,6 @@
 /** SDK 메시지 → `RunnerEvent` 변환 (I/O 없음). 비용은 계산하지 않는다(하네스 몫). */
 import type { SDKMessage, SDKResultMessage, SDKStatusMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { RunnerEvent, TokenUsage } from "../../harness/events.js";
+import type { ModelTokenUsage, RunnerEvent, TokenUsage, UsageByModel } from "../../harness/events.js";
 import { isRecord } from "../../harness/guards.js";
 import { summarizeToolInput } from "../../harness/toolSummary.js";
 import { displayToolName } from "./tools.js";
@@ -73,12 +73,98 @@ function resultUsage(message: SDKResultMessage): TokenUsage | undefined {
   };
 }
 
+const USAGE_FIELDS = ["input", "cacheRead", "cacheWrite", "output", "webSearchRequests"] as const;
+
+/** SDK `ModelUsage` 하나를 읽는다 */
+function modelTokenUsage(value: Record<string, unknown>): ModelTokenUsage {
+  return {
+    input: numberField(value, "inputTokens"),
+    cacheRead: numberField(value, "cacheReadInputTokens"),
+    cacheWrite: numberField(value, "cacheCreationInputTokens"),
+    output: numberField(value, "outputTokens"),
+    webSearchRequests: numberField(value, "webSearchRequests"),
+  };
+}
+
+function addUsage(a: ModelTokenUsage | undefined, b: ModelTokenUsage): ModelTokenUsage {
+  if (a === undefined) return b;
+  return {
+    input: a.input + b.input,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+    output: a.output + b.output,
+    webSearchRequests: a.webSearchRequests + b.webSearchRequests,
+  };
+}
+
+/** result의 modelUsage(query 안 누적)를 가격표 이름(canonicalModel, 없으면 키)별로 모은다. 없으면 undefined */
+function resultModelUsage(message: SDKResultMessage): UsageByModel | undefined {
+  const raw: unknown = message.modelUsage;
+  if (!isRecord(raw)) return undefined;
+  const totals: UsageByModel = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isRecord(value)) continue;
+    const model = stringField(value, "canonicalModel") || key;
+    totals[model] = addUsage(totals[model], modelTokenUsage(value));
+  }
+  return totals;
+}
+
+const ZERO_MODEL_USAGE: ModelTokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, webSearchRequests: 0 };
+
+/**
+ * 누적값 − 기준 = 이번 턴 몫. 늘지 않은 모델은 뺀다.
+ * 어느 값이든 기준보다 줄었으면(오류 result의 0 등) 믿을 수 없어 undefined.
+ */
+function usageDifference(totals: UsageByModel, baseline: UsageByModel): UsageByModel | undefined {
+  const models = new Set([...Object.keys(totals), ...Object.keys(baseline)]);
+  const difference: UsageByModel = {};
+  for (const model of models) {
+    const now = totals[model] ?? ZERO_MODEL_USAGE;
+    const before = baseline[model] ?? ZERO_MODEL_USAGE;
+    const diff = { ...ZERO_MODEL_USAGE };
+    for (const field of USAGE_FIELDS) {
+      diff[field] = now[field] - before[field];
+      if (diff[field] < 0) return undefined;
+    }
+    if (USAGE_FIELDS.some((field) => diff[field] > 0)) difference[model] = diff;
+  }
+  return difference;
+}
+
+/** 실행기 상태에 저장했던 모델별 누적값을 읽는다. 모양이 다르면 undefined */
+export function readUsageByModel(value: unknown): UsageByModel | undefined {
+  if (!isRecord(value)) return undefined;
+  const totals: UsageByModel = {};
+  for (const [model, usage] of Object.entries(value)) {
+    if (!isRecord(usage) || !USAGE_FIELDS.every((field) => typeof usage[field] === "number")) return undefined;
+    totals[model] = {
+      input: numberField(usage, "input"),
+      cacheRead: numberField(usage, "cacheRead"),
+      cacheWrite: numberField(usage, "cacheWrite"),
+      output: numberField(usage, "output"),
+      webSearchRequests: numberField(usage, "webSearchRequests"),
+    };
+  }
+  return totals;
+}
+
 function withAgent<T extends RunnerEvent>(event: T, agentId: string | null): T {
   return agentId === null ? event : { ...event, agentId };
 }
 
+export interface EventMapperOptions {
+  /**
+   * 직전 result의 modelUsage 누적값. 새 query는 0부터 세므로 빈 객체(기본값)다.
+   * undefined면 기준을 모른다(이어가기의 첫 result는 저장된 누적값을 싣고 온다): 첫 result는 usage로 대체한다.
+   */
+  modelUsageBaseline?: UsageByModel | undefined;
+}
+
 export interface EventMapper {
   map(message: SDKMessage): RunnerEvent[];
+  /** 마지막으로 받은 modelUsage 누적값(다음 연결의 기준). 아직 모르면 undefined */
+  modelUsageTotals(): UsageByModel | undefined;
   /** 서브에이전트가 부른 도구면 그 서브에이전트 id(부른 Agent 도구의 toolUseId) */
   agentOf(toolUseId: string): string | undefined;
 }
@@ -88,8 +174,9 @@ export interface EventMapper {
  * 최상위 글·생각은 stream_event에서만 낸다(최상위 assistant 메시지의 글은 중복이다).
  * 서브에이전트의 stream_event는 오지 않으므로 서브에이전트 글은 assistant 메시지에서 통째로 낸다.
  */
-export function createEventMapper(): EventMapper {
+export function createEventMapper(options: EventMapperOptions = { modelUsageBaseline: {} }): EventMapper {
   let model = "";
+  let modelUsageBaseline = options.modelUsageBaseline;
   // 이번 턴의 토큰. 턴 안의 API 호출(도구 사용마다 한 번)을 모두 더한다.
   let turnUsage: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   /** 진행 중인 응답에서 받은 글자 수. message_delta의 정확한 값이 오기 전까지 토큰을 추정한다. */
@@ -179,13 +266,36 @@ export function createEventMapper(): EventMapper {
     });
   }
 
+  /** 이번 턴의 모델별 사용량. 기준을 모르거나 믿을 수 없으면 undefined(하네스가 usage로 추정한다) */
+  function turnUsageByModel(message: SDKResultMessage): UsageByModel | undefined {
+    const totals = resultModelUsage(message);
+    if (totals === undefined) return undefined;
+    if (modelUsageBaseline === undefined) {
+      modelUsageBaseline = totals;
+      return undefined;
+    }
+    const difference = usageDifference(totals, modelUsageBaseline);
+    if (difference !== undefined) modelUsageBaseline = totals;
+    return difference;
+  }
+
   function resultEvents(message: SDKResultMessage): RunnerEvent[] {
     const usage = resultUsage(message) ?? turnUsage;
+    const usageByModel = turnUsageByModel(message);
     turnUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
     streamingChars = 0;
     const errorMessage = resultErrorMessage(message);
     const isError = message.is_error || message.subtype !== "success";
-    return [{ type: "turn_end", usage, model, isError, ...(errorMessage === undefined ? {} : { errorMessage }) }];
+    return [
+      {
+        type: "turn_end",
+        usage,
+        model,
+        isError,
+        ...(errorMessage === undefined ? {} : { errorMessage }),
+        ...(usageByModel === undefined ? {} : { usageByModel }),
+      },
+    ];
   }
 
   function map(message: SDKMessage): RunnerEvent[] {
@@ -216,5 +326,5 @@ export function createEventMapper(): EventMapper {
     }
   }
 
-  return { map, agentOf: (toolUseId) => toolOwners.get(toolUseId) };
+  return { map, agentOf: (toolUseId) => toolOwners.get(toolUseId), modelUsageTotals: () => modelUsageBaseline };
 }

@@ -279,6 +279,23 @@ describe("입력과 턴", () => {
     expect(session.totalCostUsd).toBeCloseTo(0.5 + 2 * cost);
   });
 
+  it("turn_end에 모델별 사용량이 있으면 그것으로 비용을 낸다(서브에이전트 모델·웹 검색 포함)", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("질문");
+    const usageByModel = {
+      "claude-opus-5-5": { ...USAGE, webSearchRequests: 1 },
+      "claude-haiku-5-5": { ...USAGE, webSearchRequests: 0 },
+    };
+    runner.last.emit({ type: "turn_end", usage: USAGE, model: "claude-opus-5-5", isError: false, usageByModel });
+    await tick();
+
+    const expected = estimateCostUsd("claude-opus-5-5", USAGE) + estimateCostUsd("claude-haiku-5-5", USAGE) + 0.01;
+    expect(ofType(events, "turn_result")[0]?.costUsd).toBeCloseTo(expected);
+    expect(entriesOf(records.last.entries, "turn_end")[0]?.costUsd).toBeCloseTo(expected);
+    expect(session.totalCostUsd).toBeCloseTo(expected);
+  });
+
   it("thinking_delta는 화면에만 내고 기록하지 않는다", async () => {
     const { runner, records, events, session } = setup();
     await session.start();

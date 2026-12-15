@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { HarnessEvent, PermissionMode, RunnerEvent } from "./events.js";
 import { createHookDispatcher, type HookDispatcher, type HookHandlers } from "./hooks.js";
 import { createPermissionGate, PLAN_BLOCKED_TOOLS, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "./permissions.js";
-import { estimateCostUsd } from "./pricing.js";
+import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
 import type { RecordStore, RecordWriter, SessionRecord } from "./record/store.js";
 import type { RecordEntry, RecordHeader } from "./record/types.js";
@@ -493,7 +493,11 @@ export class HarnessSession {
    */
   private finishTurn(event: Extract<RunnerEvent, { type: "turn_end" }>): void {
     this.flushAllText();
-    const costUsd = estimateCostUsd(event.model, event.usage);
+    // 모델별 사용량이 없으면(이어가기의 첫 턴 등) 본 대화 토큰으로 추정한다.
+    const costUsd =
+      event.usageByModel === undefined
+        ? estimateCostUsd(event.model, event.usage)
+        : estimateModelUsageCostUsd(event.usageByModel);
     this.accumulatedCostUsd += costUsd;
     this.record({
       type: "turn_end",

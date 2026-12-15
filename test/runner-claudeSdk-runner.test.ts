@@ -36,6 +36,33 @@ function resultMessage(): SDKMessage {
   return sdkMessage({ type: "result", subtype: "success", is_error: false, result: "ok", total_cost_usd: 0.01 });
 }
 
+function usageOf(input: number, output: number) {
+  return { input, output, cacheRead: 0, cacheWrite: 0, webSearchRequests: 0 };
+}
+
+/** query 안 누적 modelUsage를 실은 result */
+function modelUsageResult(input: number, output: number): SDKMessage {
+  return sdkMessage({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    result: "ok",
+    total_cost_usd: 0,
+    modelUsage: {
+      opus: {
+        inputTokens: input,
+        outputTokens: output,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        webSearchRequests: 0,
+        costUSD: 0,
+        contextWindow: 1,
+        maxOutputTokens: 1,
+      },
+    },
+  });
+}
+
 /** 입력 하나마다 init, (추가 메시지), result를 돌려주는 가짜 SDK. */
 class FakeSdk {
   readonly calls: FakeCall[] = [];
@@ -354,6 +381,43 @@ describe("createClaudeSdkRunner", () => {
       const { sdk, session } = setup({ resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s9" } } });
       expect(sdk.last.options.resume).toBe("s9");
       expect(session.state()).toEqual({ runnerId: "claude-sdk", value: { sdkSessionId: "s9" } });
+    });
+
+    it("result의 modelUsage 누적값을 state에 담고(바뀔 때 runner_state), 다음 턴은 차이만 낸다", async () => {
+      const { sdk, session, events } = setup();
+      sdk.nextResult = modelUsageResult(100, 10);
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(ofType(events, "turn_end")[0]?.usageByModel).toEqual({ opus: usageOf(100, 10) });
+      expect(session.state()).toEqual({
+        runnerId: "claude-sdk",
+        value: { sdkSessionId: "s1", modelUsage: { opus: usageOf(100, 10) } },
+      });
+      expect(ofType(events, "runner_state")).toHaveLength(2);
+
+      sdk.nextResult = modelUsageResult(130, 15);
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+      expect(ofType(events, "turn_end")[1]?.usageByModel).toEqual({ opus: usageOf(30, 5) });
+    });
+
+    it("resume 상태의 modelUsage를 기준으로 첫 턴부터 차이를 낸다", async () => {
+      const { sdk, session, events } = setup({
+        resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1", modelUsage: { opus: usageOf(1000, 100) } } },
+      });
+      sdk.nextResult = modelUsageResult(1004, 101);
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(ofType(events, "turn_end")[0]?.usageByModel).toEqual({ opus: usageOf(4, 1) });
+    });
+
+    it("resume 상태에 modelUsage가 없으면 첫 턴은 usageByModel 없이 usage로 대체한다", async () => {
+      const { sdk, session, events } = setup({ resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } } });
+      sdk.nextResult = modelUsageResult(1000, 100);
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(ofType(events, "turn_end")[0]).not.toHaveProperty("usageByModel");
+      expect(session.state()?.value).toEqual({ sdkSessionId: "s1", modelUsage: { opus: usageOf(1000, 100) } });
     });
 
     it("다른 실행기의 상태나 모양이 다른 값이면 resume 없이 연다", () => {
