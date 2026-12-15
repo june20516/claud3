@@ -15,6 +15,7 @@ import { buildGrowthPromptContext } from "./growth/context.js";
 import type { GrowthPromptContext } from "./growth/context.js";
 import { createGrowthDraftModel } from "./growth/draft.js";
 import { emptyGrowthFile } from "./growth/ledger.js";
+import type { GrowthRules } from "./growth/rules.js";
 import {
   globalGrowthRulesPath,
   loadGrowth,
@@ -214,37 +215,38 @@ async function openGrowth(
     return { profile: original, commands: disabledGrowthCommands(reason) };
   };
   const globalPath = deps.globalGrowthRulesPath ?? globalGrowthRulesPath();
-  let tracker: GrowthTracker;
-  let maxOps: number;
+  // 읽기만 감싼다. 추적기 생성(투사 계산)의 예외는 파일 문제가 아니므로 그대로 전파한다.
+  let rules: GrowthRules;
+  let loaded: Awaited<ReturnType<typeof loadGrowth>>;
   try {
-    const { rules, warnings } = await loadGrowthRules(name, { globalPath, dir });
-    warnings.forEach((warning) => deps.onWarning(warning));
-    const loaded = await loadGrowth(name, dir);
-    if (loaded.kind === "broken") {
-      return disabled("성장 파일이 깨졌습니다");
-    }
-    maxOps = rules.maxOps;
-    tracker = createGrowthTracker({
-      original,
-      initialFile: loaded.kind === "ok" ? loaded.file : emptyGrowthFile(),
-      rules,
-      update: (mutate) => updateGrowth(name, mutate, dir),
-      writeCurrent: (profile) => writeCurrentProfile(name, profile, dir),
-      model: createGrowthDraftModel(deps.queryFn, deps.env, deps.onCost),
-      experiences,
-      stageText,
-      clock: deps.clock ?? (() => new Date()),
-      newId: deps.newId ?? defaultGrowthId,
-      onWarning: deps.onWarning,
-    });
+    const loadedRules = await loadGrowthRules(name, { globalPath, dir });
+    loadedRules.warnings.forEach((warning) => deps.onWarning(warning));
+    rules = loadedRules.rules;
+    loaded = await loadGrowth(name, dir);
   } catch (error) {
     return disabled(errorText(error));
   }
+  if (loaded.kind === "broken") {
+    return disabled("성장 파일이 깨졌습니다");
+  }
+  const tracker = createGrowthTracker({
+    original,
+    initialFile: loaded.kind === "ok" ? loaded.file : emptyGrowthFile(),
+    rules,
+    update: (mutate) => updateGrowth(name, mutate, dir),
+    writeCurrent: (profile) => writeCurrentProfile(name, profile, dir),
+    model: createGrowthDraftModel(deps.queryFn, deps.env, deps.onCost),
+    experiences,
+    stageText,
+    clock: deps.clock ?? (() => new Date()),
+    newId: deps.newId ?? defaultGrowthId,
+    onWarning: deps.onWarning,
+  });
   return {
     profile: tracker.sessionProfile(),
     commands: createGrowthCommands({ tracker, displayName: original.displayName }),
     tracker,
-    tools: createGrowthTools({ tracker, original, maxOps, experiences }),
+    tools: createGrowthTools({ tracker, original, maxOps: rules.maxOps, experiences }),
   };
 }
 

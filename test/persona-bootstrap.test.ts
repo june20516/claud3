@@ -644,9 +644,10 @@ describe("openPersona", () => {
       cwd: "/other/project",
       cursor: null,
       failures: 0,
-      lastSeenAt: new Date().toISOString(),
+      // 주입 시계와 같은 시각이어야 저장 병합에서 커서가 밀리지 않는다.
+      lastSeenAt: now.toISOString(),
       lastReadAt: null,
-      recordedUntil: new Date().toISOString(),
+      recordedUntil: now.toISOString(),
     };
 
     const message = (type: "user" | "assistant", uuid: string, text: string): SessionMessage => ({
@@ -715,7 +716,7 @@ describe("openPersona", () => {
         expect(stage).toContain(`인격: 라피 — ${grownSummary}`);
         expect((await readRelationshipFile(dir, "rapi")).stages.pending?.text).toBe("조금 가까워진 사이.");
         const { file } = await loadMemories("rapi", dir);
-        expect(file.experiences.map((item) => item.summary)).toEqual(["칭찬을 들었다"]);
+        expect(file.sessions[0]?.cursor).toBe("m2");
       });
       await waitForRelationshipUnlocked(dir, "rapi");
       await waitForUnlocked(memoriesPath("rapi", dir));
