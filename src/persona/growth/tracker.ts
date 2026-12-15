@@ -72,9 +72,16 @@ export interface GrowthTracker {
   undo(changeId: string): Promise<UndoResult>;
 }
 
-type WarningKind = "invalid" | "current" | "record" | "draft";
+/** 초안 생성을 시작할 때의 상태. 그사이 결정·승인·되돌리기가 있었는지 본다. */
+interface DraftBasis {
+  lastDecisionAt: string | null;
+  revision: number;
+}
+
+type WarningKind = "invalid" | "invalidSession" | "current" | "record" | "draft";
 
 const INVALID_PROJECTION_WARNING = "성장을 얹은 인격이 형식에 맞지 않아 원본으로 엽니다";
+const INVALID_SESSION_PROJECTION_WARNING = "성장을 얹은 인격이 형식에 맞지 않아 다음 시작 때 원본으로 열립니다";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -122,10 +129,14 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
     return revisionChanged;
   }
 
-  /** 최신 투사를 current에 쓰고 projection을 남긴다. 실패는 경고만 하고 던지지 않는다. 큐 안에서 부른다. */
-  async function syncCurrent(): Promise<void> {
+  /**
+   * 최신 투사를 current에 쓰고 projection을 남긴다. 실패는 경고만 하고 던지지 않는다. 큐 안에서 부른다.
+   * moment: 시작 때인지, 세션 중(승인·되돌리기 뒤)인지. 투사 실패 경고 문구가 다르다.
+   */
+  async function syncCurrent(moment: "start" | "session"): Promise<void> {
     if (!latest.valid) {
-      warnOnce("invalid", INVALID_PROJECTION_WARNING);
+      if (moment === "start") warnOnce("invalid", INVALID_PROJECTION_WARNING);
+      else warnOnce("invalidSession", INVALID_SESSION_PROJECTION_WARNING);
       return;
     }
     if (!needsProjectionWrite(original, state)) return;
@@ -148,7 +159,7 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
 
   /** 저장하고 revision이 바뀌었으면 current를 맞춘다. 저장 실패는 메모리를 바꾸지 않고 던진다. 큐 안에서 부른다. */
   async function save(mutate: Mutate): Promise<void> {
-    if (adopt(await update(mutate))) await syncCurrent();
+    if (adopt(await update(mutate))) await syncCurrent("session");
   }
 
   function commit(mutate: Mutate): Promise<CommitResult> {
@@ -181,7 +192,19 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
     }
   }
 
-  /** 초안 결과. 그사이 다른 창이 초안을 넣었으면 덮어쓰지 않는다. */
+  /**
+   * 초안 결과(초안·바꿀 것 없음·실패)를 디스크 파일에 적용하는 mutate.
+   * 그사이 다른 창이 초안을 넣었거나, 결정·승인·되돌리기가 있었으면(결정 시각·revision이 다름) 아무것도 바꾸지 않는다.
+   * 결정이 있었다면 lastCheckedAt도 이미 갱신됐고, 이 결과는 낡은 프로필·이력으로 만든 것이다.
+   */
+  function unlessChanged(basis: DraftBasis, change: Mutate): Mutate {
+    return (file) => {
+      const unchanged =
+        file.draft === null && file.lastDecisionAt === basis.lastDecisionAt && file.revision === basis.revision;
+      return unchanged ? change(file) : file;
+    };
+  }
+
   function draftResult(
     output: GrowthDraftOutput,
     profile: PersonaProfile,
@@ -190,7 +213,7 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
   ): Mutate {
     const { ops } = validateProposedOps(output.ops, profile, original, rules.maxOps);
     if (!output.change || ops.length === 0) {
-      return (file) => (file.draft === null ? withNothing(file, now) : file);
+      return (file) => withNothing(file, now);
     }
     const memoryIds = new Set(memories.map((item) => item.id));
     const draft: GrowthDraft = {
@@ -214,25 +237,30 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
     });
   }
 
-  /** 모델 호출은 큐 밖에서 기다리고(저장을 막지 않게), 결과 저장만 큐에 넣는다. */
+  /**
+   * 모델 호출은 큐 밖에서 기다리고(저장을 막지 않게), 결과 저장만 큐에 넣는다.
+   * 입력 준비가 던지면 모델 실패가 아니므로 실패 횟수를 올리지 않는다(ensureDraft의 catch가 받는다).
+   */
   async function generateDraft(): Promise<void> {
+    const basis: DraftBasis = { lastDecisionAt: state.lastDecisionAt, revision: state.revision };
     const profile = latest.profile;
     const memories = selectDraftMemories(deps.experiences(), state.lastCheckedAt);
+    const input = {
+      profile,
+      memories,
+      stageText: deps.stageText(),
+      recent: recentHistoryLines(state),
+      maxOps: rules.maxOps,
+    };
     let change: Mutate;
     try {
-      const output = await model({
-        profile,
-        memories,
-        stageText: deps.stageText(),
-        recent: recentHistoryLines(state),
-        maxOps: rules.maxOps,
-      });
+      const output = await model(input);
       change = draftResult(output, profile, memories, clock());
     } catch {
       const now = clock();
-      change = (file) => (file.draft === null ? withDraftFailure(file, now) : file);
+      change = (file) => withDraftFailure(file, now);
     }
-    await saveDraftResult(change);
+    await saveDraftResult(unlessChanged(basis, change));
   }
 
   function needsDraft(): boolean {
@@ -257,7 +285,7 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
   async function start(): Promise<void> {
     try {
       await serialize(async () => {
-        await syncCurrent();
+        await syncCurrent("start");
         await saveRevalidatedDraft();
       });
     } catch {

@@ -72,7 +72,7 @@ interface SetupOptions {
   rules?: GrowthRules;
   model?: GrowthDraftModel;
   experiences?: Experience[];
-  stageText?: string | null;
+  stageText?: () => string | null;
   writeCurrent?: (profile: PersonaProfile) => Promise<void>;
 }
 
@@ -91,7 +91,7 @@ function setup(initial: GrowthFile, options: SetupOptions = {}) {
     writeCurrent,
     model,
     experiences: () => options.experiences ?? [],
-    stageText: () => (options.stageText === undefined ? null : options.stageText),
+    stageText: options.stageText ?? (() => null),
     clock: () => NOW,
     newId: () => `id-${++idCount}`,
     onWarning: (message) => warnings.push(message),
@@ -193,6 +193,28 @@ describe("시작", () => {
     expect(tracker.sessionProfile().summary).toBe("B");
   });
 
+  it("가중치를 채운 상태로 시작하면 모델을 한 번 부른다", async () => {
+    const { tracker, model } = setup(emptyGrowthFile(), { experiences: FOUR });
+
+    await tracker.start();
+    await tracker.ensureDraft();
+
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+
+  it("대기 초안이 모두 유효하면 growth 파일을 다시 쓰지 않는다", async () => {
+    const initial = growthFile({
+      draft: draft([ADD_PHRASE]),
+      projection: { baseFingerprint: profileFingerprint(PROFILE), revision: 0 },
+    });
+    const { tracker, disk } = setup(initial);
+
+    await tracker.start();
+
+    expect(disk.updateCalls).toBe(0);
+    expect(disk.file).toBe(initial);
+  });
+
   it("저장이 실패해도 reject하지 않는다", async () => {
     const initial = growthFile({ revision: 1, changes: [changeSet("g-1", [summarySet("B")])] });
     const { tracker, disk } = setup(initial);
@@ -208,7 +230,7 @@ describe("초안", () => {
     const { tracker, disk, model } = setup(emptyGrowthFile(), {
       rules,
       experiences: FOUR,
-      stageText: "선배를 믿고 따른다.",
+      stageText: () => "선배를 믿고 따른다.",
       model: async () => ({
         change: true,
         note: "말버릇이 늘었어요",
@@ -300,6 +322,47 @@ describe("초안", () => {
     expect(tracker.current().draft).toEqual(other);
   });
 
+  it("만드는 동안 다른 창이 거절했으면 초안을 넣지 않는다", async () => {
+    const gate = deferred<GrowthDraftOutput>();
+    const { tracker, disk } = setup(emptyGrowthFile(), { experiences: FOUR, model: () => gate.promise });
+
+    const running = tracker.ensureDraft();
+    disk.file = { ...disk.file, lastDecisionAt: AT, lastCheckedAt: AT, history: [{ kind: "declined", at: AT, detail: "다른 창" }] };
+    gate.resolve({ change: true, note: "메모", ops: [ADD_PHRASE], evidence: [] });
+    await running;
+
+    expect(disk.file.draft).toBeNull();
+    expect(disk.file.history.map((event) => event.kind)).toEqual(["declined"]);
+  });
+
+  it("만드는 동안 다른 창이 승인했으면 바꿀 것 없음도 남기지 않는다", async () => {
+    const gate = deferred<GrowthDraftOutput>();
+    const { tracker, disk } = setup(emptyGrowthFile(), { experiences: FOUR, model: () => gate.promise });
+
+    const running = tracker.ensureDraft();
+    disk.file = { ...disk.file, revision: 1, changes: [changeSet("g-other", [ADD_PHRASE])] };
+    gate.resolve({ change: false, note: "", ops: [], evidence: [] });
+    await running;
+
+    expect(disk.file.history).toEqual([]);
+    expect(disk.file.lastCheckedAt).toBeNull();
+  });
+
+  it("입력 준비가 실패하면 모델을 부르지 않고 실패 횟수도 올리지 않는다", async () => {
+    const { tracker, disk, model } = setup(emptyGrowthFile(), {
+      experiences: FOUR,
+      stageText: () => {
+        throw new Error("관계 읽기 실패");
+      },
+    });
+
+    await expect(tracker.ensureDraft()).resolves.toBeUndefined();
+
+    expect(model).not.toHaveBeenCalled();
+    expect(disk.file.draftFailures).toBe(0);
+    expect(disk.updateCalls).toBe(0);
+  });
+
   it("초안 결과 저장이 실패하면 경고를 한 번만 한다", async () => {
     const { tracker, disk, warnings } = setup(emptyGrowthFile(), { experiences: FOUR });
     disk.error = new Error("잠금 실패");
@@ -364,6 +427,17 @@ describe("approve", () => {
 
     expect(disk.file.changes).toHaveLength(1);
     expect(warnings).toEqual(["현재 인격 파일을 쓰지 못했습니다: 디스크 가득"]);
+  });
+
+  it("승인 뒤 투사가 형식에 맞지 않으면 다음 시작 때 원본으로 열린다고 경고하고 current를 쓰지 않는다", async () => {
+    const { tracker, writeCurrent, warnings } = setup(emptyGrowthFile());
+    // 도구 검증을 거치지 않은 연산은 형식 밖 항목을 넣을 수 있다.
+    const broken: ChangeOp = { op: "add", path: "speechExamples", item: 42 as unknown as string };
+
+    await expect(tracker.approve({ ...input, ops: [broken] })).resolves.toEqual({ ok: true });
+
+    expect(writeCurrent).not.toHaveBeenCalled();
+    expect(warnings).toEqual(["성장을 얹은 인격이 형식에 맞지 않아 다음 시작 때 원본으로 열립니다"]);
   });
 
   it("다른 창이 넣은 묶음이 디스크에 있으면 둘 다 남고 그 뒤에 붙는다", async () => {
