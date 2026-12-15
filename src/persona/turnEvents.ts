@@ -1,4 +1,4 @@
-import type { PostToolUseFailureHookInput, PostToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
+import type { HookInput } from "../harness/hooks.js";
 import type { MoodEvent } from "./mood.js";
 import {
   ACTION_LINE_PATTERN,
@@ -84,11 +84,13 @@ function bashCommand(toolInput: unknown): string | undefined {
   return typeof command === "string" ? command : undefined;
 }
 
-export function toolEvents(input: PostToolUseHookInput | PostToolUseFailureHookInput): MoodEvent[] {
-  if (input.hook_event_name === "PostToolUseFailure") {
-    return input.is_interrupt === true ? [] : [{ kind: "toolFailure" }];
+type ToolHookInput = Extract<HookInput, { point: "PostToolUse" | "PostToolUseFailure" }>;
+
+export function toolEvents(input: ToolHookInput): MoodEvent[] {
+  if (input.point === "PostToolUseFailure") {
+    return [{ kind: "toolFailure" }];
   }
-  const command = input.tool_name === "Bash" ? bashCommand(input.tool_input) : undefined;
+  const command = input.toolName === "Bash" ? bashCommand(input.toolInput) : undefined;
   if (command !== undefined && TEST_COMMAND_PATTERN.test(command)) {
     return [{ kind: "testPassed" }];
   }

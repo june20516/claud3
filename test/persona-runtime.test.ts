@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
-import type { HookCallback, HookInput, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, HookInput as SdkHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { ReactionJudge, ToneJudge } from "../src/persona/actions.js";
 import { NO_SHEET_MESSAGE } from "../src/persona/condition/report.js";
 import type { ConditionSheet, RareEventSpec } from "../src/persona/condition/sheet.js";
 import { initialConditionState } from "../src/persona/condition/state.js";
 import type { ConditionState } from "../src/persona/condition/state.js";
+import type { HookInput, HookOutcome } from "../src/harness/hooks.js";
 import { initialMood } from "../src/persona/mood.js";
 import type { MoodState } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
@@ -31,7 +32,8 @@ const PROFILE = JSON.parse(
   readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),
 ) as PersonaProfile;
 const START = new Date(2026, 10, 4, 10, 0);
-const BASE = { session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" };
+const BASE = { sessionId: "s", cwd: "/tmp" };
+const SDK_BASE = { session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" };
 
 /** 모든 칭찬·욕 후보가 인격을 향한 말이라고 판단하는 가짜 대상 판단기. */
 const towardPersona: ToneJudge = async () => ({ praise: "persona", insult: "persona" });
@@ -58,20 +60,26 @@ function setup(overrides: Partial<PersonaRuntimeDeps> = {}, start: Date = START)
     ...overrides,
   };
   const runtime = createPersonaRuntime(deps);
-  const hook = (event: keyof typeof runtime.hooks): HookCallback => {
-    const callback = runtime.hooks[event]?.[0]?.hooks[0];
-    if (callback === undefined) {
-      throw new Error(`hook ${event} 없음`);
+  const call = (input: HookInput): Promise<HookOutcome> => {
+    const handler = runtime.hookHandlers[input.point];
+    if (handler === undefined) {
+      throw new Error(`처리기 ${input.point} 없음`);
     }
-    return callback;
+    return handler.run(input, new AbortController().signal);
   };
-  const call = (input: HookInput): Promise<HookJSONOutput> =>
-    hook(input.hook_event_name).call(undefined, input, undefined, { signal: new AbortController().signal });
+  const callSdk = (input: SdkHookInput): Promise<Record<string, unknown>> => {
+    const callback: HookCallback | undefined = runtime.hooks[input.hook_event_name]?.[0]?.hooks[0];
+    if (callback === undefined) {
+      throw new Error(`hook ${input.hook_event_name} 없음`);
+    }
+    return callback(input, undefined, { signal: new AbortController().signal });
+  };
   return {
     runtime,
     saved,
     warnings,
     call,
+    callSdk,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
     },
@@ -81,27 +89,24 @@ function setup(overrides: Partial<PersonaRuntimeDeps> = {}, start: Date = START)
   };
 }
 
-function prompt(text: string, source?: "user" | "sdk" | "system"): HookInput {
-  return { ...BASE, hook_event_name: "UserPromptSubmit", prompt: text, ...(source === undefined ? {} : { source }) };
+function prompt(text: string, source: "human" | "injected" = "human"): HookInput {
+  return { ...BASE, point: "UserPromptSubmit", prompt: text, source };
 }
 
 function toolFailure(): HookInput {
-  return { ...BASE, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: {}, tool_use_id: "u", error: "x" };
+  return { ...BASE, point: "PostToolUseFailure", toolName: "Bash", toolInput: {}, toolUseId: "u", error: "x" };
 }
 
 function toolSuccess(): HookInput {
-  return { ...BASE, hook_event_name: "PostToolUse", tool_name: "Read", tool_input: {}, tool_response: {}, tool_use_id: "u" };
+  return { ...BASE, point: "PostToolUse", toolName: "Read", toolInput: {}, toolUseId: "u", toolResult: "" };
 }
 
 function stop(): HookInput {
-  return { ...BASE, hook_event_name: "Stop", stop_hook_active: false };
+  return { ...BASE, point: "Stop" };
 }
 
-function contextOf(output: HookJSONOutput): string | undefined {
-  if ("hookSpecificOutput" in output && output.hookSpecificOutput?.hookEventName === "UserPromptSubmit") {
-    return output.hookSpecificOutput.additionalContext;
-  }
-  return undefined;
+function contextOf(output: HookOutcome): string | undefined {
+  return output.additionalContext;
 }
 
 describe("createPersonaRuntime", () => {
@@ -195,8 +200,8 @@ describe("createPersonaRuntime", () => {
   it("기계 입력은 대상 판단기를 부르지 않는다", async () => {
     const toneJudge = vi.fn<ToneJudge>(async () => ({ insult: "persona" }));
     const { runtime, call } = setup({ toneJudge });
-    await call(prompt("이 멍청한", "system"));
-    await call(prompt("<task-notification>\n이 멍청한 작업\n</task-notification>", "sdk"));
+    await call(prompt("이 멍청한", "injected"));
+    await call(prompt("<task-notification>\n이 멍청한 작업\n</task-notification>", "injected"));
     expect(toneJudge).not.toHaveBeenCalled();
     expect(runtime.snapshot().state.stress).toBe(0);
   });
@@ -225,19 +230,17 @@ describe("createPersonaRuntime", () => {
 
   it("사용자가 아닌 입력(작업 알림 등)은 수치를 바꾸지 않고 상태만 알려 준다", async () => {
     const { runtime, call } = setup();
-    await call(prompt("이 멍청한", "system"));
+    await call(prompt("이 멍청한", "injected"));
     expect(runtime.snapshot().state.stress).toBe(0);
   });
 
-  it("source가 sdk이거나 없어도 subagent 보고·작업 알림은 사용자 입력으로 치지 않는다", async () => {
+  it("injected 입력은 subagent 보고 형태여도 사용자 입력으로 치지 않는다", async () => {
     const { runtime, call } = setup();
-    const handBack = '<agent-message from="a1">\n[Subagent hand-back] 보고\n  이 멍청한 코드\n(참고: diff만 읽었습니다)\n</agent-message>';
-    const sdkOutput = await call(prompt(handBack, "sdk"));
-    await call(prompt(handBack));
-    await call(prompt("<task-notification>\n이 멍청한 작업\n</task-notification>", "sdk"));
+    const handBack = '<agent-message from="a1">\n[Subagent hand-back] 보고\n  이 멍청한 코드\n</agent-message>';
+    const output = await call(prompt(handBack, "injected"));
     expect(runtime.snapshot().state.stress).toBe(0);
     expect(runtime.snapshot().state.recentPrompts).toEqual([]);
-    expect(contextOf(sdkOutput)).not.toContain("사용자 행동");
+    expect(contextOf(output)).not.toContain("사용자 행동");
   });
 
   it("저장이 실패하면 경고하고 대화는 계속한다", async () => {
@@ -308,20 +311,20 @@ describe("기억 연결", () => {
     return { ...setup({ memory }), recorder };
   }
 
-  const preCompact = (): HookInput => ({ ...BASE, hook_event_name: "PreCompact", trigger: "manual", custom_instructions: null });
-  const sessionEnd = (): HookInput => ({ ...BASE, hook_event_name: "SessionEnd", reason: "clear" });
+  const preCompact = (): HookInput => ({ ...BASE, point: "PreCompact", trigger: "manual" });
+  const sessionEnd = (): HookInput => ({ ...BASE, point: "SessionEnd", reason: "clear" });
 
   it("기억이 없으면 훅과 append가 지금과 같다", () => {
     const { runtime } = setup();
-    expect(Object.keys(runtime.hooks).sort()).toEqual(["PostToolUse", "PostToolUseFailure", "Stop", "UserPromptSubmit"]);
+    expect(Object.keys(runtime.hookHandlers).sort()).toEqual(["PostToolUse", "PostToolUseFailure", "Stop", "UserPromptSubmit"]);
     expect(runtime.systemAppend).toBe(buildSystemAppend(PROFILE));
   });
 
   it("기억이 있으면 PreCompact·SessionEnd 훅과 시작 기억 append", () => {
     const startup = { memories: [compactMemory] };
     const { runtime } = withMemory([compactMemory], fakeRecorder(), startup);
-    expect(runtime.hooks.PreCompact).toBeDefined();
-    expect(runtime.hooks.SessionEnd).toBeDefined();
+    expect(runtime.hookHandlers.PreCompact).toBeDefined();
+    expect(runtime.hookHandlers.SessionEnd).toBeDefined();
     expect(runtime.systemAppend).toBe(buildSystemAppend(PROFILE, startup));
   });
 
@@ -395,7 +398,7 @@ describe("기억 연결", () => {
 
   it("사용자 입력이 아니면 떠올리지 않는다", async () => {
     const { call } = withMemory();
-    expect(contextOf(await call(prompt(related, "system")))).not.toContain("떠오른 기억");
+    expect(contextOf(await call(prompt(related, "injected")))).not.toContain("떠오른 기억");
   });
 
   it("시작 기억에 든 것은 떠올리지 않는다", async () => {
@@ -480,17 +483,10 @@ describe("컨디션 연결", () => {
   }
 
   function testPassed(): HookInput {
-    return {
-      ...BASE,
-      hook_event_name: "PostToolUse",
-      tool_name: "Bash",
-      tool_input: { command: "npm test" },
-      tool_response: {},
-      tool_use_id: "u",
-    };
+    return { ...BASE, point: "PostToolUse", toolName: "Bash", toolInput: { command: "npm test" }, toolUseId: "u", toolResult: "" };
   }
 
-  function firstLine(output: HookJSONOutput): string | undefined {
+  function firstLine(output: HookOutcome): string | undefined {
     return contextOf(output)?.split("\n")[0];
   }
 
@@ -548,7 +544,7 @@ describe("컨디션 연결", () => {
     const sheet = sheetOf({ weekdays: { "1": { baseline: { stress: 20, dopamine: 0 } } } });
     const { runtime, call, advance } = withCondition({ sheet });
     advance(30 * 60_000);
-    await call(prompt("작업 알림", "system"));
+    await call(prompt("작업 알림", "injected"));
     expect(runtime.snapshot().state.stress).toBeCloseTo(10);
   });
 
@@ -578,7 +574,7 @@ describe("컨디션 연결", () => {
     });
     await call(prompt("이 멍청한"));
     const stress = runtime.snapshot().state.stress;
-    await call(prompt("작업 알림", "system"));
+    await call(prompt("작업 알림", "injected"));
     const today = savedStates.at(-1)?.days.find((day) => day.date === "2026-12-14");
     expect(today?.afterHoursTurns).toBe(1);
     expect(stress).toBeGreaterThan(0);
@@ -662,7 +658,7 @@ describe("컨디션 연결", () => {
     expect(savedStates).toHaveLength(0);
     failing = false;
     // 기계 입력은 컨디션 상태를 바꾸지 않으므로, 저장은 앞에서 실패한 상태를 다시 쓰는 것이다.
-    await call(prompt("작업 알림", "system"));
+    await call(prompt("작업 알림", "injected"));
     expect(savedStates).toHaveLength(1);
     expect(savedStates[0]?.rolledOn).toBe("2026-12-14");
   });
@@ -882,8 +878,8 @@ describe("관계 연결", () => {
 
   it("기계 입력은 함께한 날로 치지 않고, 이어진 사용자 입력에서 알린다", async () => {
     const { call, togetherDays } = withRelationship({}, MONDAY);
-    await call(prompt("작업 끝", "system"));
-    await call(prompt("<task-notification>\n작업 끝\n</task-notification>", "sdk"));
+    await call(prompt("작업 끝", "injected"));
+    await call(prompt("<task-notification>\n작업 끝\n</task-notification>", "injected"));
     expect(togetherDays).toEqual([]);
     await call(prompt("안녕"));
     expect(togetherDays).toEqual(["2026-12-14"]);
@@ -948,5 +944,52 @@ describe("관계 연결", () => {
     expect(setup({ growth }).runtime.systemAppend).toBe(buildSystemAppend(PROFILE, undefined, null, growth));
     expect(setup({ growth }).runtime.systemAppend).toContain("## 마음에 담아 둔 변화");
     expect(setup({ growth: null }).runtime.systemAppend).toBe(setup().runtime.systemAppend);
+  });
+});
+
+describe("PersonaRuntime.hookHandlers 시간 제한", () => {
+  it("PreCompact 처리기는 기록 대기 20초에 여유 5초를 더한 25000ms다", () => {
+    const recorder = { register: vi.fn(), request: vi.fn(async () => undefined) } as unknown as MemoryRecorder;
+    const memory: PersonaMemoryDeps = { recorder, startup: { memories: [] }, experiences: () => [] };
+    const { runtime } = setup({ memory });
+    expect(runtime.hookHandlers.PreCompact?.timeoutMs).toBe(25_000);
+    expect(runtime.hookHandlers.SessionEnd?.timeoutMs).toBe(25_000);
+  });
+});
+
+describe("PersonaRuntime.hooks (SDK 어댑터)", () => {
+  const sdkPrompt = (text: string, source?: "user" | "sdk" | "system"): SdkHookInput => ({
+    ...SDK_BASE,
+    hook_event_name: "UserPromptSubmit",
+    prompt: text,
+    ...(source === undefined ? {} : { source }),
+  });
+
+  it("처리기와 같은 결과를 hookSpecificOutput으로 돌려준다", async () => {
+    const { callSdk } = setup();
+    const output = await callSdk(sdkPrompt("안녕"));
+    expect(output).toMatchObject({ hookSpecificOutput: { hookEventName: "UserPromptSubmit" } });
+  });
+
+  it("source가 system이거나 subagent 보고·작업 알림이면 사용자 입력으로 치지 않는다", async () => {
+    const { runtime, callSdk } = setup();
+    await callSdk(sdkPrompt("이 멍청한", "system"));
+    await callSdk(sdkPrompt('<agent-message from="a1">\n보고 이 멍청한\n</agent-message>', "sdk"));
+    await callSdk(sdkPrompt("<task-notification>\n이 멍청한\n</task-notification>"));
+    expect(runtime.snapshot().state.recentPrompts).toEqual([]);
+  });
+
+  it("사용자 중단으로 끝난 도구 실패는 반영하지 않는다", async () => {
+    const { runtime, callSdk } = setup();
+    await callSdk({ ...SDK_BASE, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: {}, tool_use_id: "u", error: "x", is_interrupt: true });
+    expect(runtime.snapshot().state.failureStreak).toBe(0);
+    await callSdk({ ...SDK_BASE, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: {}, tool_use_id: "u", error: "x" });
+    expect(runtime.snapshot().state.failureStreak).toBe(1);
+  });
+
+  it("기억이 있으면 PreCompact 제한 시간은 25초다", () => {
+    const recorder = { register: vi.fn(), request: vi.fn(async () => undefined) } as unknown as MemoryRecorder;
+    const { runtime } = setup({ memory: { recorder, startup: { memories: [] }, experiences: () => [] } });
+    expect(runtime.hooks.PreCompact?.[0]?.timeout).toBe(25);
   });
 });

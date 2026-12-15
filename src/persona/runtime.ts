@@ -1,4 +1,11 @@
-import type { HookCallback, HookCallbackMatcher, HookEvent, HookInput, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  HookCallback,
+  HookCallbackMatcher,
+  HookEvent,
+  HookInput as SdkHookInput,
+  HookJSONOutput,
+} from "@anthropic-ai/claude-agent-sdk";
+import type { HookHandlers, HookInput, HookOutcome } from "../harness/hooks.js";
 import { computeCondition, noCondition } from "./condition/compute.js";
 import type { Condition } from "./condition/compute.js";
 import { localDateKey } from "./condition/dates.js";
@@ -6,6 +13,7 @@ import { conditionDisabledMessage, conditionFailedMessage, formatConditionReport
 import type { ConditionSheet } from "./condition/sheet.js";
 import { initialConditionState, recordStress, recordUserTurn, rollDay } from "./condition/state.js";
 import type { ConditionState } from "./condition/state.js";
+import { isRecord } from "./guards.js";
 import { extractActionLines, resolveReactions, resolveTone } from "./actions.js";
 import type { ReactionJudge, ToneJudge } from "./actions.js";
 import {
@@ -35,9 +43,11 @@ import { MOOD_MARKERS, PRECOMPACT_WAIT_MS, RECORD_EVERY_TURNS, REPEAT_WINDOW_MS 
 import { isInjectedPrompt, normalizePrompt, promptEvents, toolEvents, turnDurationEvents } from "./turnEvents.js";
 
 /** 반응 판단(최대 2번 × 10초, 대상 판단은 동시에 최대 10초)과 sysctl을 기다릴 수 있도록 넉넉히 둔다. */
-const HOOK_TIMEOUT_SECONDS = 30;
+const HOOK_TIMEOUT_MS = 30_000;
 /** PreCompact 대기 시간 위에 더하는 훅 시간 제한 여유. */
-const HOOK_MARGIN_SECONDS = 5;
+const HOOK_MARGIN_MS = 5_000;
+/** 기록을 기다리는 PreCompact·SessionEnd 처리기의 시간 제한. */
+const MEMORY_HOOK_TIMEOUT_MS = PRECOMPACT_WAIT_MS + HOOK_MARGIN_MS;
 /** 사용자가 직접 보낸 입력의 source. 작업 알림 같은 기계 입력은 수치를 바꾸지 않는다(본문 검사는 isInjectedPrompt). */
 const USER_SOURCES = new Set([undefined, "user", "sdk"]);
 
@@ -108,6 +118,9 @@ export interface PersonaRuntimeDeps {
 
 export interface PersonaRuntime {
   readonly systemAppend: string;
+  /** 하네스 훅 처리기. 하네스 세션의 `hookHandlers`로 넘긴다. */
+  readonly hookHandlers: HookHandlers;
+  /** 옛 화면 경로용 SDK hooks. `hookHandlers`를 감싼 변환이다(T14에서 지운다). */
   readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
   snapshot(): PersonaSnapshot;
   subscribe(listener: (snapshot: PersonaSnapshot) => void): () => void;
@@ -124,6 +137,64 @@ export interface PersonaRuntime {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** SDK 훅 입력을 하네스 훅 입력으로 바꾼다. 처리하지 않는 지점과 사용자 중단 실패는 undefined. */
+function fromSdkInput(input: SdkHookInput): HookInput | undefined {
+  const common = { sessionId: input.session_id, cwd: input.cwd };
+  switch (input.hook_event_name) {
+    case "UserPromptSubmit": {
+      const isUser = USER_SOURCES.has(input.source) && !isInjectedPrompt(input.prompt);
+      return { ...common, point: "UserPromptSubmit", prompt: input.prompt, source: isUser ? "human" : "injected" };
+    }
+    case "PostToolUse":
+      return {
+        ...common,
+        point: "PostToolUse",
+        toolName: input.tool_name,
+        toolInput: isRecord(input.tool_input) ? input.tool_input : {},
+        toolUseId: input.tool_use_id,
+        toolResult: "",
+      };
+    case "PostToolUseFailure":
+      return input.is_interrupt === true
+        ? undefined
+        : {
+            ...common,
+            point: "PostToolUseFailure",
+            toolName: input.tool_name,
+            toolInput: isRecord(input.tool_input) ? input.tool_input : {},
+            toolUseId: input.tool_use_id,
+            error: input.error,
+          };
+    case "Stop":
+      return { ...common, point: "Stop" };
+    case "PreCompact":
+      return { ...common, point: "PreCompact", trigger: input.trigger };
+    case "SessionEnd":
+      return { ...common, point: "SessionEnd", reason: input.reason };
+    default:
+      return undefined;
+  }
+}
+
+/** 하네스 처리기를 SDK hooks로 감싼다. 처리 로직은 처리기에만 있다. */
+function toSdkHooks(handlers: HookHandlers): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+  const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {};
+  for (const event of ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop", "PreCompact", "SessionEnd"] as const) {
+    const handler = handlers[event];
+    if (handler === undefined) continue;
+    const callback: HookCallback = async (sdkInput, _toolUseId, options) => {
+      const input = fromSdkInput(sdkInput);
+      if (input === undefined) return {};
+      const outcome = await handler.run(input, options.signal);
+      return input.point === "UserPromptSubmit" && outcome.additionalContext !== undefined
+        ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: outcome.additionalContext } }
+        : {};
+    };
+    hooks[event] = [{ hooks: [callback], timeout: (handler.timeoutMs ?? HOOK_TIMEOUT_MS) / 1000 }];
+  }
+  return hooks;
 }
 
 /**
@@ -322,7 +393,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     }
   }
 
-  async function onPrompt(prompt: string, isUserPrompt: boolean): Promise<HookJSONOutput> {
+  async function onPrompt(prompt: string, isUserPrompt: boolean): Promise<HookOutcome> {
     const now = deps.clock();
     const isFirstPrompt = !sessionStarted;
     sessionStarted = true;
@@ -371,7 +442,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
       now,
     });
     pendingReasons = [];
-    return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } };
+    return { additionalContext };
   }
 
   /** 사용자 입력으로 떠오른 기억을 고르고 회상 이벤트를 적용한다. 강하게 떠오름은 런타임당 한 번. */
@@ -399,7 +470,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     });
   }
 
-  async function onEvents(events: MoodEvent[]): Promise<HookJSONOutput> {
+  async function onEvents(events: MoodEvent[]): Promise<HookOutcome> {
     const now = deps.clock();
     // 사용자 입력 없이 자정을 넘기는 긴 작업도 여기서 하루를 굴린다.
     const condition = refreshCondition(now);
@@ -410,7 +481,7 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     return {};
   }
 
-  async function onStop(sessionId: string): Promise<HookJSONOutput> {
+  async function onStop(sessionId: string): Promise<HookOutcome> {
     if (turnStartedAt === undefined) {
       return {};
     }
@@ -435,20 +506,20 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   }
 
   function register(input: HookInput): void {
-    if (memory !== undefined && !registeredSessions.has(input.session_id)) {
-      registeredSessions.add(input.session_id);
-      memory.recorder.register(input.session_id, input.cwd);
+    if (memory !== undefined && !registeredSessions.has(input.sessionId)) {
+      registeredSessions.add(input.sessionId);
+      memory.recorder.register(input.sessionId, input.cwd);
     }
   }
 
   /** 압축 후에는 원문을 읽을 수 없어 PreCompact는 기록을 PRECOMPACT_WAIT_MS까지 기다린다. SessionEnd는 기다리지 않는다. */
-  async function onMemoryHook(input: HookInput): Promise<HookJSONOutput> {
+  async function onMemoryHook(input: HookInput): Promise<HookOutcome> {
     if (memory === undefined) {
       return {};
     }
-    const sessionId = input.session_id;
+    const sessionId = input.sessionId;
     turnsSinceRecord.set(sessionId, 0);
-    const isPreCompact = input.hook_event_name === "PreCompact";
+    const isPreCompact = input.point === "PreCompact";
     // 압축 직전에는 따라잡기 등 기다리던 기록보다 먼저 돌아야 압축 전 원문을 읽을 수 있다.
     const recording = isPreCompact
       ? memory.recorder.request(sessionId, { urgent: true })
@@ -464,42 +535,51 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
     return {};
   }
 
-  function handle(input: HookInput): Promise<HookJSONOutput> {
-    switch (input.hook_event_name) {
+  function handle(input: HookInput): Promise<HookOutcome> {
+    switch (input.point) {
       case "UserPromptSubmit":
-        return onPrompt(input.prompt, USER_SOURCES.has(input.source) && !isInjectedPrompt(input.prompt));
+        return onPrompt(input.prompt, input.source === "human");
       case "PostToolUse":
       case "PostToolUseFailure":
         return onEvents(toolEvents(input));
       case "Stop":
-        return onStop(input.session_id);
+        return onStop(input.sessionId);
       default:
         return Promise.resolve({});
     }
   }
 
-  const warnOnError = (error: unknown): HookJSONOutput => {
+  const warnOnError = (error: unknown): HookOutcome => {
     deps.onWarning(`인격 처리 중 오류: ${errorText(error)}`);
     return {};
   };
-  const callback: HookCallback = (input) => {
-    register(input);
-    return serialize(() => handle(input)).catch(warnOnError);
+  const moodHandler = {
+    timeoutMs: HOOK_TIMEOUT_MS,
+    run: (input: HookInput) => {
+      register(input);
+      return serialize(() => handle(input)).catch(warnOnError);
+    },
   };
-  const matcher: HookCallbackMatcher[] = [{ hooks: [callback], timeout: HOOK_TIMEOUT_SECONDS }];
   // 기록은 기분 갱신 대기열 밖에서 돈다. 기록이 느려도 대화와 기분 처리를 막지 않는다.
-  const memoryCallback: HookCallback = (input) => {
-    register(input);
-    return onMemoryHook(input).catch(warnOnError);
+  const memoryHandler = {
+    timeoutMs: MEMORY_HOOK_TIMEOUT_MS,
+    run: (input: HookInput) => {
+      register(input);
+      return onMemoryHook(input).catch(warnOnError);
+    },
   };
-  const memoryMatcher: HookCallbackMatcher[] = [
-    { hooks: [memoryCallback], timeout: PRECOMPACT_WAIT_MS / 1000 + HOOK_MARGIN_SECONDS },
-  ];
-  const baseHooks = { UserPromptSubmit: matcher, PostToolUse: matcher, PostToolUseFailure: matcher, Stop: matcher };
+  const hookHandlers: HookHandlers = {
+    UserPromptSubmit: moodHandler,
+    PostToolUse: moodHandler,
+    PostToolUseFailure: moodHandler,
+    Stop: moodHandler,
+    ...(memory === undefined ? {} : { PreCompact: memoryHandler, SessionEnd: memoryHandler }),
+  };
 
   return {
     systemAppend: buildSystemAppend(profile, memory?.startup, relationship?.stageText ?? null, deps.growth),
-    hooks: memory === undefined ? baseHooks : { ...baseHooks, PreCompact: memoryMatcher, SessionEnd: memoryMatcher },
+    hookHandlers,
+    hooks: toSdkHooks(hookHandlers),
     snapshot,
     subscribe(listener) {
       listeners.add(listener);

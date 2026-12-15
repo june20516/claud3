@@ -1,4 +1,4 @@
-import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { RecordEntry } from "../../harness/record/types.js";
 import { ModelCallError } from "../../harness/model/client.js";
 import type { ModelClient } from "../../harness/model/client.js";
 import type { MoodReason } from "../mood.js";
@@ -43,7 +43,7 @@ export function createRecordModel(modelClient: ModelClient): RecordModel {
 export interface MemoryRecorderDeps {
   profile: PersonaProfile;
   initialFile: MemoryFile;
-  readMessages: (sessionId: string, cwd: string) => Promise<SessionMessage[]>;
+  readEntries: (sessionId: string, cwd: string) => Promise<RecordEntry[]>;
   model: RecordModel;
   /** 디스크와 합쳐 저장하고 합친 결과를 돌려준다. */
   save: (file: MemoryFile) => Promise<MemoryFile>;
@@ -208,14 +208,14 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
       return;
     }
     const now = deps.clock().toISOString();
-    let messages: SessionMessage[];
+    let entries: RecordEntry[];
     try {
-      messages = await deps.readMessages(sessionId, session.cwd);
+      entries = await deps.readEntries(sessionId, session.cwd);
     } catch (error) {
       warn(error);
       return;
     }
-    const segment = buildSegment(messages, session.cursor, deps.profile.displayName);
+    const segment = buildSegment(entries, session.cursor, deps.profile.displayName);
     if (segment === undefined || segment.userInputs === 0) {
       await commit((current) => updateSession(current, sessionId, { lastReadAt: now }));
       return;
@@ -246,15 +246,15 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
       // 같은 구간이 계속 실패하면 비용이 끝없이 나가므로 넘긴다.
       const change: Partial<TrackedSession> =
         failures >= RECORD_MAX_FAILURES
-          ? { cursor: segment.lastUuid, failures: 0, recordedUntil: now, lastReadAt: now }
+          ? { cursor: segment.lastId, failures: 0, recordedUntil: now, lastReadAt: now }
           : { failures, lastReadAt: now };
       await commit((current) => updateSession(current, sessionId, change));
       return;
     }
-    const added = buildExperiences(session, segment.lastUuid, items, now);
+    const added = buildExperiences(session, segment.lastId, items, now);
     const saved = await commit((current) =>
       updateSession({ ...current, experiences: pruneExperiences([...current.experiences, ...added]) }, sessionId, {
-        cursor: segment.lastUuid,
+        cursor: segment.lastId,
         failures: 0,
         recordedUntil: now,
         lastReadAt: now,

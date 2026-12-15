@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { RecordEntry } from "../src/harness/record/types.js";
 import { describe, expect, it, vi } from "vitest";
 import type { MoodReason } from "../src/persona/mood.js";
 import { emptyMemoryFile, mergeMemoryFiles } from "../src/persona/memory/experience.js";
@@ -19,13 +19,17 @@ const NOW = new Date("2026-11-19T08:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 let counter = 0;
-function message(type: "user" | "assistant", text: string): SessionMessage {
+function message(type: "user" | "assistant", text: string): RecordEntry {
   counter++;
-  const content = type === "user" ? text : [{ type: "text", text }];
-  return { type, uuid: `m${counter}`, session_id: "s1", message: { role: type, content }, parent_tool_use_id: null, parent_agent_id: null };
+  const base = { id: `m${counter}`, at: NOW.toISOString(), text };
+  return type === "user" ? { type, ...base, source: "human" } : { type, ...base };
 }
 
-function exchange(text: string): SessionMessage[] {
+function idOf(entry: RecordEntry | undefined): string | null {
+  return entry !== undefined && "id" in entry ? entry.id : null;
+}
+
+function exchange(text: string): RecordEntry[] {
   return [message("user", text), message("assistant", `${text} 답`)];
 }
 
@@ -37,7 +41,7 @@ function modelReturning(...outputs: unknown[]): RecordModel & ReturnType<typeof 
 const remembered = { experiences: [{ summary: "칭찬을 들었다", feeling: "…별거 아니에요.", importance: 2 }] };
 
 function setup(overrides: Partial<MemoryRecorderDeps> = {}, initialFile: MemoryFile = emptyMemoryFile()) {
-  const sessionsMessages = new Map<string, SessionMessage[]>([["s1", exchange("첫 대화")]]);
+  const sessionsMessages = new Map<string, RecordEntry[]>([["s1", exchange("첫 대화")]]);
   const saved: MemoryFile[] = [];
   const warnings: string[] = [];
   const costs: number[] = [];
@@ -46,7 +50,7 @@ function setup(overrides: Partial<MemoryRecorderDeps> = {}, initialFile: MemoryF
   const deps: MemoryRecorderDeps = {
     profile: PROFILE,
     initialFile,
-    readMessages: vi.fn(async (sessionId: string) => sessionsMessages.get(sessionId) ?? []),
+    readEntries: vi.fn(async (sessionId: string) => sessionsMessages.get(sessionId) ?? []),
     model: modelReturning(remembered),
     save: vi.fn(async (file: MemoryFile) => {
       saved.push(file);
@@ -76,13 +80,13 @@ describe("onRecorded", () => {
     const { recorder, sessionsMessages } = setup({ onRecorded, model: modelReturning(withRelationship("첫 일", 2, -1), withRelationship("둘째 일", 0, 3)) });
     recorder.register("s1", "/work");
     await recorder.request("s1");
-    const firstEnd = sessionsMessages.get("s1")?.at(-1)?.uuid;
+    const firstEnd = idOf(sessionsMessages.get("s1")?.at(-1));
     expect(onRecorded).toHaveBeenCalledTimes(1);
     expect(onRecorded.mock.calls[0]?.[0]).toMatchObject([{ id: `s1:${firstEnd}:0`, summary: "첫 일", relationship: { intimacy: 2, trust: -1 } }]);
 
     sessionsMessages.set("s1", [...(sessionsMessages.get("s1") ?? []), ...exchange("둘째 대화")]);
     await recorder.request("s1");
-    const secondEnd = sessionsMessages.get("s1")?.at(-1)?.uuid;
+    const secondEnd = idOf(sessionsMessages.get("s1")?.at(-1));
     expect(onRecorded).toHaveBeenCalledTimes(2);
     expect(onRecorded.mock.calls[1]?.[0]).toMatchObject([{ id: `s1:${secondEnd}:0`, summary: "둘째 일", relationship: { intimacy: 0, trust: 3 } }]);
     expect(onRecorded.mock.calls[1]?.[0]).toHaveLength(1);
@@ -115,7 +119,7 @@ describe("onRecorded", () => {
     const { recorder, sessionsMessages, warnings } = setup({ onRecorded, model: modelReturning(withRelationship("첫 일", 1, 1), withRelationship("둘째 일", 1, 1)) });
     recorder.register("s1", "/work");
     await recorder.request("s1");
-    expect(sessionOf(recorder.current())?.cursor).toBe(sessionsMessages.get("s1")?.at(-1)?.uuid);
+    expect(sessionOf(recorder.current())?.cursor).toBe(idOf(sessionsMessages.get("s1")?.at(-1)));
     expect(recorder.current().experiences).toHaveLength(1);
     sessionsMessages.set("s1", [...(sessionsMessages.get("s1") ?? []), ...exchange("둘째 대화")]);
     await recorder.request("s1");
@@ -139,7 +143,7 @@ describe("createMemoryRecorder", () => {
     const file = saved.at(-1) ?? emptyMemoryFile();
     expect(deps.model).toHaveBeenCalledTimes(1);
     expect(file.experiences).toMatchObject([{ summary: "칭찬을 들었다", importance: 2, sessionId: "s1", at: NOW.toISOString() }]);
-    expect(sessionOf(file)).toMatchObject({ cursor: sessionsMessages.get("s1")?.at(-1)?.uuid, failures: 0, recordedUntil: NOW.toISOString() });
+    expect(sessionOf(file)).toMatchObject({ cursor: idOf(sessionsMessages.get("s1")?.at(-1)), failures: 0, recordedUntil: NOW.toISOString() });
     expect(deps.onChange).toHaveBeenCalledWith(file);
     expect(recorder.current()).toEqual(file);
   });
@@ -149,7 +153,7 @@ describe("createMemoryRecorder", () => {
     recorder.register("s1", "/work");
     await recorder.request("s1");
     expect(saved.at(-1)?.experiences).toEqual([]);
-    expect(sessionOf(saved.at(-1) ?? emptyMemoryFile())?.cursor).toBe(sessionsMessages.get("s1")?.at(-1)?.uuid);
+    expect(sessionOf(saved.at(-1) ?? emptyMemoryFile())?.cursor).toBe(idOf(sessionsMessages.get("s1")?.at(-1)));
   });
 
   it("사용자 입력이 없는 구간은 모델을 부르지 않는다", async () => {
@@ -171,7 +175,7 @@ describe("createMemoryRecorder", () => {
     expect(sessionOf(recorder.current())).toMatchObject({ cursor: null, failures: 1 });
     await recorder.request("s1");
     await recorder.request("s1");
-    expect(sessionOf(recorder.current())).toMatchObject({ cursor: sessionsMessages.get("s1")?.at(-1)?.uuid, failures: 0 });
+    expect(sessionOf(recorder.current())).toMatchObject({ cursor: idOf(sessionsMessages.get("s1")?.at(-1)), failures: 0 });
     expect(warnings).toEqual(["인격 기억을 기록하지 못했습니다: 시간 초과"]);
   });
 
@@ -306,12 +310,12 @@ describe("createMemoryRecorder", () => {
   it("등록 안 된 세션은 아무것도 하지 않는다", async () => {
     const { recorder, deps } = setup();
     await recorder.request("unknown");
-    expect(deps.readMessages).not.toHaveBeenCalled();
+    expect(deps.readEntries).not.toHaveBeenCalled();
   });
 
   it("세션 기록을 읽지 못하면 이번만 건너뛴다", async () => {
     const { recorder, deps, warnings } = setup({
-      readMessages: vi.fn(async () => {
+      readEntries: vi.fn(async () => {
         throw new Error("세션 파일 없음");
       }),
     });
@@ -335,8 +339,8 @@ describe("createMemoryRecorder", () => {
     const initial: MemoryFile = { ...emptyMemoryFile(), sessions: [session("s1", "/other/project", 1), session("stale", "/old", 31)] };
     const { recorder, deps } = setup({}, initial);
     await recorder.catchUp();
-    expect(deps.readMessages).toHaveBeenCalledWith("s1", "/other/project");
-    expect(deps.readMessages).not.toHaveBeenCalledWith("stale", "/old");
+    expect(deps.readEntries).toHaveBeenCalledWith("s1", "/other/project");
+    expect(deps.readEntries).not.toHaveBeenCalledWith("stale", "/old");
     expect(recorder.current().sessions.map((item) => item.sessionId)).toEqual(["s1"]);
   });
 
@@ -423,7 +427,7 @@ describe("같은 인격으로 두 프로세스", () => {
     const messages = exchange("처음 만났다");
     const modelA = modelReturning(remembered);
     const modelB = modelReturning(remembered);
-    const base = { initialFile: shared.read(), save: shared.save, reload: shared.reload, readMessages: async () => messages };
+    const base = { initialFile: shared.read(), save: shared.save, reload: shared.reload, readEntries: async () => messages };
     const processA = setup({ ...base, model: modelA, clock: () => NOW });
     const processB = setup({ ...base, model: modelB, clock: () => new Date(NOW.getTime() + 60_000) });
     await processB.recorder.request("s1");
@@ -435,7 +439,7 @@ describe("같은 인격으로 두 프로세스", () => {
   it("같은 구간을 동시에 기록해도 경험은 하나로 합쳐진다", async () => {
     const shared = sharedDisk();
     const messages = exchange("처음 만났다");
-    const base = { initialFile: shared.read(), save: shared.save, reload: shared.reload, readMessages: async () => messages };
+    const base = { initialFile: shared.read(), save: shared.save, reload: shared.reload, readEntries: async () => messages };
     const processA = setup({ ...base, model: modelReturning(remembered), clock: () => NOW });
     const processB = setup({ ...base, model: modelReturning(remembered), clock: () => new Date(NOW.getTime() + 60_000) });
     await Promise.all([processA.recorder.request("s1"), processB.recorder.request("s1")]);

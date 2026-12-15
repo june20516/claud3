@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
-import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ModelClient } from "../harness/model/client.js";
+import { createRecordStore } from "../harness/record/store.js";
+import type { RecordEntry } from "../harness/record/types.js";
+import { configDir } from "../usageStore.js";
 import { createReactionJudge, createToneJudge } from "./actions.js";
 import { selectStartupMemories } from "./memory/experience.js";
 import type { Experience } from "./memory/experience.js";
@@ -47,6 +48,15 @@ import type { MoodState } from "./mood.js";
 import { createSystemSignalSources } from "./signals.js";
 import { listPersonas, loadMood, loadProfile, personasDir, profilePath, saveMood } from "./store.js";
 
+/** 앱 설정 폴더의 하네스 세션 기록에서 항목을 읽는다. 기록이 없으면 빈 목록. */
+function defaultReadEntries(
+  onWarning: (message: string) => void,
+  clock: () => Date,
+): (sessionId: string, cwd: string) => Promise<RecordEntry[]> {
+  const store = createRecordStore({ configDir: configDir(), onWarning, clock });
+  return async (sessionId, cwd) => (await store.open(sessionId, cwd))?.entries ?? [];
+}
+
 export interface OpenPersonaDeps {
   /** 인격 기능의 짧은 구조화 호출(대상 판단, 기억 기록 등) */
   modelClient: ModelClient;
@@ -55,8 +65,8 @@ export interface OpenPersonaDeps {
   clock?: () => Date;
   /** 인격 디렉터리. 기본값은 personasDir(). */
   dir?: string;
-  /** 세션 기록 읽기. 기본값은 SDK getSessionMessages(cwd 프로젝트에서). */
-  readMessages?: (sessionId: string, cwd: string) => Promise<SessionMessage[]>;
+  /** 하네스 세션 기록 항목 읽기. 기본값은 `RecordStore.open`(기록이 없으면 빈 목록). */
+  readEntries?: (sessionId: string, cwd: string) => Promise<RecordEntry[]>;
   /** config.json의 개인 휴가 날짜. */
   extraHolidays?: readonly string[];
   /** 드문 사건 굴림용 난수. 기본값은 Math.random. */
@@ -359,7 +369,7 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
   const recorder = createMemoryRecorder({
     profile: growth.profile,
     initialFile: memories.file,
-    readMessages: deps.readMessages ?? ((sessionId, cwd) => getSessionMessages(sessionId, { dir: cwd })),
+    readEntries: deps.readEntries ?? defaultReadEntries(deps.onWarning, clock),
     model: createRecordModel(deps.modelClient),
     save: (file) => saveMemories(name, file, dir, clock()),
     reload: () => readMemories(name, dir),

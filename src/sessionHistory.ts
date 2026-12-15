@@ -1,6 +1,7 @@
 import { styleText } from "node:util";
 import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { RecordEntry } from "./harness/record/types.js";
 import { summarizeToolInput } from "./events.js";
 import { renderMarkdownLine } from "./markdown.js";
 
@@ -107,9 +108,8 @@ function blocksOfMessage(message: SessionMessage): string[][] {
   });
 }
 
-/** 세션 기록을 대화 화면과 같은 모양의 줄로 바꾸고 마지막 limit 줄만 남긴다. */
-export function historyLines(messages: readonly SessionMessage[], limit = HISTORY_LINE_LIMIT): string[] {
-  const blocks = messages.filter(isVisible).flatMap(blocksOfMessage);
+/** 블록들 사이에 빈 줄을 넣고 마지막 limit 줄만 남긴다. 잘린 앞쪽의 빈 줄은 버린다. */
+function joinBlocks(blocks: string[][], limit: number): string[] {
   const lines = blocks.flatMap((block, index) => (index === 0 ? block : ["", ...block]));
   const tail = lines.slice(-limit);
   while (tail[0] === "") {
@@ -118,9 +118,44 @@ export function historyLines(messages: readonly SessionMessage[], limit = HISTOR
   return tail;
 }
 
+/** SDK 세션 메시지를 화면 줄로 바꾼다. 하네스 기록으로 옮기기(T12)와 옛 화면 경로가 쓴다. */
+export function messageHistoryLines(messages: readonly SessionMessage[], limit = HISTORY_LINE_LIMIT): string[] {
+  return joinBlocks(messages.filter(isVisible).flatMap(blocksOfMessage), limit);
+}
+
+/** 화면에 보일 기록 항목인지. 서브에이전트 항목과 injected 입력은 뺀다. */
+export function isVisibleEntry(entry: RecordEntry): boolean {
+  return (
+    (entry.type === "user" && entry.source === "human") ||
+    ((entry.type === "assistant" || entry.type === "tool_call") && entry.agentId === undefined)
+  );
+}
+
+function blockOfEntry(entry: RecordEntry): string[][] {
+  switch (entry.type) {
+    case "user": {
+      const text = userText(entry.text);
+      return text === undefined ? [] : [userBlock(text)];
+    }
+    case "assistant": {
+      const lines = assistantTextBlock(entry.text);
+      return lines === undefined ? [] : [lines];
+    }
+    case "tool_call":
+      return [toolBlock({ type: "tool_use", name: entry.name, input: entry.input })];
+    default:
+      return [];
+  }
+}
+
+/** 하네스 기록 항목을 대화 화면과 같은 모양의 줄로 바꾸고 마지막 limit 줄만 남긴다. */
+export function historyLines(entries: readonly RecordEntry[], limit = HISTORY_LINE_LIMIT): string[] {
+  return joinBlocks(entries.filter(isVisibleEntry).flatMap(blockOfEntry), limit);
+}
+
 export async function loadHistoryLines(
   sessionId: string,
   readMessages: SessionMessageReader = (id) => getSessionMessages(id),
 ): Promise<string[]> {
-  return historyLines(await readMessages(sessionId));
+  return messageHistoryLines(await readMessages(sessionId));
 }

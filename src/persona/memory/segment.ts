@@ -1,5 +1,5 @@
-import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
-import { blocksOf, contentOf, isVisible, userText } from "../../sessionHistory.js";
+import type { RecordEntry } from "../../harness/record/types.js";
+import { isVisibleEntry, userText } from "../../sessionHistory.js";
 import { charCount, sliceChars } from "../text.js";
 import { SEGMENT_LIMITS } from "../tuning.js";
 
@@ -15,8 +15,8 @@ export interface Segment {
   lines: string[];
   /** 커서 이전의 마지막 사용자 입력·응답 2쌍(같은 형식). 맥락 참고용이며 기록 대상이 아니다. */
   context: string[];
-  /** 원본 목록의 마지막 메시지 uuid. 보이지 않는 메시지 뒤에서 다시 시작하지 않도록 거르기 전 기준이다. */
-  lastUuid: string;
+  /** 원본 목록에서 id가 있는 마지막 항목의 id. 보이지 않는 항목 뒤에서 다시 시작하지 않도록 거르기 전 기준이다. */
+  lastId: string;
   userInputs: number;
 }
 
@@ -32,31 +32,29 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function isCompactSummary(message: SessionMessage): boolean {
-  const flags: Record<string, unknown> = message;
-  return flags.isCompactSummary === true;
+/** 기록 항목의 id. `runner_state`·`title`처럼 id가 없는 항목은 undefined. */
+function idOf(entry: RecordEntry): string | undefined {
+  return "id" in entry ? entry.id : undefined;
 }
 
-/** 커서 다음 메시지의 위치. 커서가 null이면 0, 못 찾으면(압축으로 사라짐) 마지막 compact 요약 다음. */
-function startIndex(messages: readonly SessionMessage[], cursor: string | null): number {
+/** 커서 다음 항목의 위치. 커서가 null이면 0, 못 찾으면(압축으로 사라짐) 마지막 compact 항목 다음. */
+function startIndex(entries: readonly RecordEntry[], cursor: string | null): number {
   if (cursor === null) {
     return 0;
   }
-  const cursorIndex = messages.findIndex((message) => message.uuid === cursor);
+  const cursorIndex = entries.findIndex((entry) => idOf(entry) === cursor);
   if (cursorIndex >= 0) {
     return cursorIndex + 1;
   }
-  return messages.findLastIndex(isCompactSummary) + 1;
+  return entries.findLastIndex((entry) => entry.type === "compact") + 1;
 }
 
 /** tool_use id → 성공 여부. 결과가 없는 도구는 들어 있지 않다. */
-function toolOutcomes(messages: readonly SessionMessage[]): Map<string, boolean> {
+function toolOutcomes(entries: readonly RecordEntry[]): Map<string, boolean> {
   const outcomes = new Map<string, boolean>();
-  for (const message of messages) {
-    for (const block of blocksOf(contentOf(message))) {
-      if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
-        outcomes.set(block.tool_use_id, block.is_error !== true);
-      }
+  for (const entry of entries) {
+    if (entry.type === "tool_result") {
+      outcomes.set(entry.toolUseId, !entry.isError);
     }
   }
   return outcomes;
@@ -68,30 +66,33 @@ interface Line {
 }
 
 function linesOf(
-  messages: readonly SessionMessage[],
+  entries: readonly RecordEntry[],
   speakerName: string,
   limits: SegmentLimits,
   outcomes: Map<string, boolean>,
   includeTools: boolean,
 ): Line[] {
-  return messages.filter(isVisible).flatMap((message): Line[] => {
-    const content = contentOf(message);
-    if (message.type === "user") {
-      const text = userText(content);
-      return text === undefined ? [] : [{ text: `${USER_PREFIX}${clip(oneLine(text), limits.userChars)}`, fromUser: true }];
-    }
-    return blocksOf(content).flatMap((block): Line[] => {
-      if (block.type === "text" && typeof block.text === "string" && block.text.trim() !== "") {
-        return [{ text: `${speakerName}: ${clip(oneLine(block.text), limits.assistantChars)}`, fromUser: false }];
+  return entries.filter(isVisibleEntry).flatMap((entry): Line[] => {
+    switch (entry.type) {
+      case "user": {
+        const text = userText(entry.text);
+        return text === undefined ? [] : [{ text: `${USER_PREFIX}${clip(oneLine(text), limits.userChars)}`, fromUser: true }];
       }
-      if (includeTools && block.type === "tool_use") {
-        const name = typeof block.name === "string" ? block.name : "도구";
-        const outcome = typeof block.id === "string" ? outcomes.get(block.id) : undefined;
+      case "assistant":
+        return entry.text.trim() === ""
+          ? []
+          : [{ text: `${speakerName}: ${clip(oneLine(entry.text), limits.assistantChars)}`, fromUser: false }];
+      case "tool_call": {
+        if (!includeTools) {
+          return [];
+        }
+        const outcome = outcomes.get(entry.toolUseId);
         const label = outcome === undefined ? "결과 없음" : outcome ? "성공" : "실패";
-        return [{ text: `⏺ ${name} (${label})`, fromUser: false }];
+        return [{ text: `⏺ ${entry.name} (${label})`, fromUser: false }];
       }
-      return [];
-    });
+      default:
+        return [];
+    }
   });
 }
 
@@ -114,27 +115,28 @@ function contextLines(lines: Line[]): string[] {
 }
 
 /**
- * 커서 다음부터 끝까지의 대화 구간. 커서 뒤에 메시지가 없으면 undefined.
+ * 커서 다음부터 끝까지의 대화 구간. 커서 뒤에 항목이 없으면 undefined.
  * 사용자 입력과 응답 텍스트는 잘라서 넣고, 도구는 이름과 성공·실패만 넣는다.
  */
 export function buildSegment(
-  messages: readonly SessionMessage[],
+  entries: readonly RecordEntry[],
   cursor: string | null,
   speakerName: string,
   limits: SegmentLimits = SEGMENT_LIMITS,
 ): Segment | undefined {
-  const start = startIndex(messages, cursor);
-  const last = messages.at(-1);
-  if (start >= messages.length || last === undefined) {
+  const start = startIndex(entries, cursor);
+  const lastId = entries.findLast((entry) => idOf(entry) !== undefined);
+  const lastEntryId = lastId === undefined ? undefined : idOf(lastId);
+  if (start >= entries.length || lastEntryId === undefined) {
     return undefined;
   }
-  const outcomes = toolOutcomes(messages);
-  const segmentLines = linesOf(messages.slice(start), speakerName, limits, outcomes, true);
-  const before = cursor === null ? [] : linesOf(messages.slice(0, start), speakerName, limits, outcomes, false);
+  const outcomes = toolOutcomes(entries);
+  const segmentLines = linesOf(entries.slice(start), speakerName, limits, outcomes, true);
+  const before = cursor === null ? [] : linesOf(entries.slice(0, start), speakerName, limits, outcomes, false);
   return {
     lines: fitTotal(segmentLines.map((line) => line.text), limits.totalChars),
     context: contextLines(before),
-    lastUuid: last.uuid,
+    lastId: lastEntryId,
     userInputs: segmentLines.filter((line) => line.fromUser).length,
   };
 }

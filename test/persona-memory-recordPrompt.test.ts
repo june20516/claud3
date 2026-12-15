@@ -11,7 +11,7 @@ const PROFILE = JSON.parse(
 function input(overrides: Partial<RecordPromptInput> = {}): RecordPromptInput {
   return {
     profile: PROFILE,
-    segment: { lines: ["사용자: 고마워, 잘했어", "⏺ Bash (성공)"], context: [], lastUuid: "m9", userInputs: 1 },
+    segment: { lines: ["사용자: 고마워, 잘했어", "⏺ Bash (성공)"], context: [], lastId: "m9", userInputs: 1 },
     mood: { moodReasons: ["칭찬"], moodDelta: { stress: -4, dopamine: 8 }, strongHints: [] },
     recentSummaries: [],
     ...overrides,

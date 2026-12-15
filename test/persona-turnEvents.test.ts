@@ -1,4 +1,4 @@
-import type { PostToolUseFailureHookInput, PostToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
+import type { HookInput } from "../src/harness/hooks.js";
 import { describe, expect, it } from "vitest";
 import {
   bigramSimilarity,
@@ -10,14 +10,14 @@ import {
   turnDurationEvents,
 } from "../src/persona/turnEvents.js";
 
-const BASE = { session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" };
+const BASE = { sessionId: "s", cwd: "/tmp" };
 
-function success(toolName: string, toolInput: unknown): PostToolUseHookInput {
-  return { ...BASE, hook_event_name: "PostToolUse", tool_name: toolName, tool_input: toolInput, tool_response: {}, tool_use_id: "u" };
+function success(toolName: string, toolInput: Record<string, unknown>): HookInput {
+  return { ...BASE, point: "PostToolUse", toolName, toolInput, toolUseId: "u", toolResult: "" };
 }
 
-function failure(extra: Partial<PostToolUseFailureHookInput> = {}): PostToolUseFailureHookInput {
-  return { ...BASE, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: {}, tool_use_id: "u", error: "x", ...extra };
+function failure(): HookInput {
+  return { ...BASE, point: "PostToolUseFailure", toolName: "Bash", toolInput: {}, toolUseId: "u", error: "x" };
 }
 
 describe("normalizePrompt", () => {
@@ -73,9 +73,8 @@ describe("toneCandidates", () => {
 });
 
 describe("toolEvents", () => {
-  it("실패는 toolFailure, 사용자 중단은 무시", () => {
+  it("실패는 toolFailure", () => {
     expect(toolEvents(failure())).toEqual([{ kind: "toolFailure" }]);
-    expect(toolEvents(failure({ is_interrupt: true }))).toEqual([]);
   });
 
   it("테스트 명령 성공은 testPassed, 그 밖의 성공은 toolSuccess", () => {
