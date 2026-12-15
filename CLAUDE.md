@@ -86,7 +86,7 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 | `src/persona/condition/compute.ts` | 시트·상태·시각·휴가 → 오늘의 기준점·배율·`notable`·출처 계산. 시트가 없으면 요일 stress 배율만 (I/O 없음) |
 | `src/persona/condition/report.ts` | `/condition` 출력 문구(사건 진행·기준점·배율·반영 출처·무리한 날 수), 시트·인격 없음 문구, 계산 실패 문구(`conditionFailedMessage`), 시작 때 파일을 읽지 못해 꺼진 경우 문구(`conditionDisabledMessage`) |
 | `src/persona/condition/store.ts` | `<이름>.condition-sheet.json`·`.condition-state.json` 읽기·저장. 시트가 깨졌으면 파일은 두고 경고, 상태가 깨졌으면 `.broken`으로 |
-| `src/persona/condition/create.ts` | `/condition-create` 흐름: 인격 읽기 → Haiku 시트 초안(`ModelClient`, 두 부분 schema를 차례로 묻고 합침, 부분마다 출력 4096토큰, 검증 실패 시 1회 재시도) → 요약 → 저장·다시 만들기·취소 → 덮어쓰기 확인 → 저장(상태 파일 삭제 뒤, 켜진 인격이면 `onSaved`로 반영하고 기다림) |
+| `src/persona/condition/create.ts` | `/condition-create` 흐름: 인격 읽기 → Haiku 시트 초안(`ModelClient`, 두 부분 schema를 차례로 묻고 합침, 부분마다 출력 4096토큰·60초 시간 제한, 검증 실패 시 1회 재시도) → 요약 → 저장·다시 만들기·취소 → 덮어쓰기 확인 → 저장(상태 파일 삭제 뒤, 켜진 인격이면 `onSaved`로 반영하고 기다림) |
 | `src/ui/runOptions.ts` | `UiRunOptions`(`startupCommand` 포함), `ChatUi` 타입(`prompter`·`asker`). 명령 출력(`print`)과 세션 고르기(`pickSession`)는 화면이 제공한다 |
 | `src/ui/plain.ts` | readline 화면(`--plain`, TTY가 아닐 때), 상태 줄(권한 모드 포함), 여러 줄 입력, 입력 기록, 권한 질문, 계획 승인 질문, Shift+Tab 모드 순환. 로직 없이 이벤트를 그리기만 한다. Ink와 같이 쓰는 문구(`formatTokenCount`, 압축 결과 줄)도 둔다 |
 | `src/ui/ink/index.tsx` | `createInkUi` — Ink 화면 생성·실행 (기본 화면) |

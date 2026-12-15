@@ -152,7 +152,7 @@ const RESEARCH_SCHEMA = {
   },
 } as const;
 /** 한 schema에 합치면 API가 "컴파일된 문법이 너무 크다"며 거부해(probe 확인) 부분마다 따로 묻는다. */
-const GENERATION_PARTS = {
+export const GENERATION_PARTS = {
   directions: {
     label: "방향별 성향(directions)만",
     schema: { type: "object", properties: { directions: DIRECTIONS_SCHEMA }, required: ["directions"] },

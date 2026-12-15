@@ -90,30 +90,49 @@ export function summarizeSheet(sheet: ConditionSheetDraft): string {
 
 type DraftResult = { ok: true; draft: ConditionSheetDraft } | { ok: false; reason: string };
 
+/** 부분 호출이 SHEET_TIMEOUT_MS를 넘겨 끊긴 경우(사용자 취소·일반 실패와 구분해 시간 초과 문구를 내려고 따로 둔다) */
+class SheetTimeoutError extends Error {}
+
+/** 시트 부분 하나를 묻는다. 시간 제한은 호출마다 따로 적용하고, 사용자 취소(signal)는 그대로 잇는다. */
+async function askPart(
+  deps: ConditionCreateDeps,
+  part: (typeof CONDITION_SHEET_PART_SCHEMAS)[number],
+  base: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const abortController = linkedAbortController(signal);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    abortController.abort();
+  }, SHEET_TIMEOUT_MS);
+  try {
+    const { value, costUsd } = await deps.modelClient.structured({
+      model: SHEET_MODEL,
+      prompt: `${base}\n이번에는 ${part.label} 만든다.`,
+      schema: part.schema,
+      maxTokens: SHEET_MAX_TOKENS,
+      signal: abortController.signal,
+    });
+    deps.onCost(costUsd);
+    return value;
+  } catch (error) {
+    throw timedOut ? new SheetTimeoutError() : error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Haiku로 초안을 만든다. 검증에 실패하면 한 번 더 요청한다. 비용은 호출마다 기록한다. */
 async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: AbortSignal): Promise<DraftResult> {
   let reason = "";
   for (let attempt = 0; attempt < GENERATION_ATTEMPTS; attempt += 1) {
-    const abortController = linkedAbortController(signal);
-    // 사용자 취소·일반 실패와 구분해 시간 초과 문구를 내려고 남긴다.
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      abortController.abort();
-    }, SHEET_TIMEOUT_MS);
     try {
       // API가 한 schema로는 받지 않아(문법 크기 제한) 부분마다 따로 묻고 필드를 합친다.
       const base = reason === "" ? prompt : `${prompt}\n이전 출력의 문제: ${reason}`;
       const merged: Record<string, unknown> = {};
       for (const part of CONDITION_SHEET_PART_SCHEMAS) {
-        const { value, costUsd } = await deps.modelClient.structured({
-          model: SHEET_MODEL,
-          prompt: `${base}\n이번에는 ${part.label} 만든다.`,
-          schema: part.schema,
-          maxTokens: SHEET_MAX_TOKENS,
-          signal: abortController.signal,
-        });
-        deps.onCost(costUsd);
+        const value = await askPart(deps, part, base, signal);
         if (isRecord(value)) Object.assign(merged, value);
       }
       const validation = validateConditionSheetDraft(merged);
@@ -125,9 +144,7 @@ async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: 
       if (error instanceof ModelCallError) {
         deps.onCost(error.costUsd);
       }
-      return { ok: false, reason: timedOut ? TIMEOUT_REASON : errorReason(error) };
-    } finally {
-      clearTimeout(timer);
+      return { ok: false, reason: error instanceof SheetTimeoutError ? TIMEOUT_REASON : errorReason(error) };
     }
   }
   return { ok: false, reason };

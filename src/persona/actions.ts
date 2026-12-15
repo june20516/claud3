@@ -139,7 +139,7 @@ export async function resolveReactions(
   return { events, learned };
 }
 
-const REACTION_SCHEMA = {
+export const REACTION_SCHEMA = {
   type: "object",
   properties: {
     stress: { type: "integer", minimum: -REACTION_LIMIT, maximum: REACTION_LIMIT },
@@ -270,7 +270,7 @@ function candidateKinds(candidates: ToneCandidates): (keyof ToneCandidates)[] {
 }
 
 /** 후보인 항목만 묻는 schema. */
-function toneSchema(candidates: ToneCandidates): Record<string, unknown> {
+export function toneSchema(candidates: ToneCandidates): Record<string, unknown> {
   const kinds = candidateKinds(candidates);
   return {
     type: "object",

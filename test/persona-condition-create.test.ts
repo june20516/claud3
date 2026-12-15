@@ -317,6 +317,45 @@ describe("createConditionSheet", () => {
     }
   });
 
+  it("시간 제한은 부분 호출마다 따로 적용한다(첫 부분이 50초 걸려도 둘째 부분은 60초를 받는다)", async () => {
+    vi.useFakeTimers();
+    try {
+      const requests: StructuredRequest[] = [];
+      let firstStarted!: () => void;
+      const firstStartedPromise = new Promise<void>((resolve) => (firstStarted = resolve));
+      let secondStarted!: () => void;
+      const secondStartedPromise = new Promise<void>((resolve) => (secondStarted = resolve));
+      const client: ModelClient = {
+        structured: (request) => {
+          requests.push(request);
+          if (requests.length === 1) {
+            firstStarted();
+            return new Promise<StructuredResult>((resolve) =>
+              setTimeout(() => resolve({ value: DRAFT, usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, costUsd: 0 }), 50_000),
+            );
+          }
+          secondStarted();
+          return new Promise<StructuredResult>((_, reject) => {
+            request.signal?.addEventListener("abort", () => reject(new Error("abort")), { once: true });
+          });
+        },
+      };
+      const pending = createConditionSheet("rapi", io([]).io, deps(client));
+      await firstStartedPromise;
+      await vi.advanceTimersByTimeAsync(50_000);
+      await secondStartedPromise;
+      // 합계 기준이면 여기(전체 60초)서 이미 끊긴다.
+      await vi.advanceTimersByTimeAsync(SHEET_TIMEOUT_MS - 1);
+      expect(requests[1]!.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(requests[1]!.signal?.aborted).toBe(true);
+      expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 시간 초과(60초)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("생성 중 중단하면 취소 문구로 끝내고 파일을 만들지 않는다", async () => {
     const controller = new AbortController();
     const requests: StructuredRequest[] = [];
