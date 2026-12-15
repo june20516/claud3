@@ -34,7 +34,7 @@
 | 세션 id | 새 세션은 하네스가 만든 UUID. 옮긴 세션은 SDK 세션 id를 그대로 쓴다 | 기억·관계 파일이 세션 id로 묶여 있다 |
 | 기억 커서 | 하네스 기록 항목 id. 옮긴 항목은 SDK 메시지 uuid를 id로 쓴다 | 기존 커서가 그대로 이어진다 |
 | 제품 기능 도구 | 질문·계획·할 일은 하네스 도구 | layers.md |
-| 권한 모드 | 하네스 상태. SDK는 항상 `default`로 돌리고 하네스가 권한 콜백에서 판단한다 | 모드 의미를 실행기와 떼어 놓는다 |
+| 권한 모드 | 하네스 상태. SDK는 `default`로 돌리고 하네스가 권한 콜백에서 판단한다. `auto`(분류기 판단)만 실행기 기능으로 넘긴다 | 모드 의미를 실행기와 떼어 놓는다. 분류기는 실행기가 가진 기능이다 |
 | 훅 지점 | Claude Code 훅 이벤트 목록 기준. 인격 런타임은 하네스 훅 지점에 붙는다 | layers.md |
 | one-shot | 모델 호출 인터페이스 `ModelClient` + Anthropic 어댑터(`@anthropic-ai/sdk`) | layers.md, 크레딧 확인 |
 | 비용 | 하네스가 토큰 × 가격표로 추정한다. SDK `total_cost_usd`는 쓰지 않는다 | 실행기마다 같은 방식이어야 한다. 확정값 대조는 GUI spec |
@@ -78,7 +78,7 @@ src/
 | `src/persona/runtime.ts` | SDK `HookCallback` 대신 하네스 훅 처리기를 낸다 |
 | `src/persona/memory/segment.ts`, `recorder.ts` | 하네스 기록 항목을 읽는다 |
 | `src/persona/growth/tools.ts` | 도구 정의는 `HarnessTool`로 남고, MCP 서버 포장은 실행기가 한다 |
-| `src/persona/create.ts` | 조사 단계는 제한된 구성으로 연 실행기 세션, 생성 단계는 `ModelClient` |
+| `src/persona/create.ts` | 조사 단계는 제한된 구성으로 연 실행기 세션(결과는 하네스 도구 `submit_research`로 받음), 생성 단계는 `ModelClient` |
 
 ## 3. ① 루프 경계: `Runner` 계약
 
@@ -102,6 +102,8 @@ interface RunnerConfig {
   tools: HarnessTool[];                      // 하네스 도구(질문·계획·할 일·성장)
   mcpServers: Record<string, McpServerSpec>; // spec 2에서 채움. spec 1은 빈 객체
   disabledBuiltinTools: string[];            // 하네스 도구와 겹치는 실행기 내장 도구
+  builtinTools?: string[];                   // 있으면 이 내장 도구만 쓴다(인격 만들기 조사: WebSearch·WebFetch)
+  loadExternalSettings: boolean;             // spec 1 동안만: 본 대화는 true(Claude Code 설정 읽기), 조사 세션은 false. spec 2에서 없어진다
 }
 
 interface RunnerCallbacks {
@@ -127,7 +129,8 @@ interface RunnerSession {
   - `systemAppend` → `systemPrompt: { type: "preset", preset: "claude_code", append }`
   - `tools` → 연결마다 새 `createSdkMcpServer`(서버 이름 `harness`). 이 도구들은 `allowedTools`에 넣어 SDK 권한 질문 없이 처리기가 직접 다룬다(처리기 안에서 필요하면 하네스가 사용자에게 묻는다)
   - `disabledBuiltinTools` → `disallowedTools`
-  - 권한 모드는 항상 SDK `default`. `canUseTool`은 `callbacks.canUseTool`로 잇는다
+  - 권한 모드는 SDK `default`, 하네스 모드가 `auto`일 때만 SDK `auto`. `canUseTool`은 `callbacks.canUseTool`로 잇는다
+  - `builtinTools` → `tools`, `loadExternalSettings: false` → `settingSources: []`
   - SDK hooks는 5절의 지점마다 `callbacks.hook`으로 잇는다
   - `settingSources`는 spec 1에서 지금 값 그대로
 
@@ -154,7 +157,7 @@ interface RunnerSession {
 | `error` | `message` | 둘 다 | — |
 | `session_closed` | `sessionId`, `totalCostUsd` | 하네스 | — |
 
-- `PermissionMode`는 하네스 타입 `"default" | "acceptEdits" | "plan" | "bypass"`다. 문구·순환은 지금 `permissionModes.ts`를 따른다.
+- `PermissionMode`는 하네스 타입 `"default" | "acceptEdits" | "plan" | "auto"`다. 문구·순환은 지금 `permissionModes.ts`를 따른다.
 - 인격 표시(기분·행동 줄)는 지금처럼 런타임 구독으로 따로 받는다. 이벤트로 합치는 일은 GUI spec에서 정한다.
 
 ## 5. 훅 지점
@@ -176,7 +179,7 @@ interface HookOutcome { block?: { reason: string }; additionalContext?: string }
 ## 6. 권한
 
 - 권한 모드는 하네스 세션 상태다. 판단은 `harness/permissions.ts`:
-  - `bypass`: 모두 허용
+  - `auto`: 실행기의 분류기에 맡긴다. 실행기가 물어 오면(분류기가 애매하다고 본 경우) 사용자에게 묻기. 분류기가 없는 실행기는 `limits`에 적고 `default`처럼 동작한다
   - `acceptEdits`: 편집 도구(`Edit`·`Write`·`NotebookEdit`) 허용, 나머지는 사용자에게 묻기
   - `plan`: 편집 도구와 `Bash`는 거절("계획 모드에서는 계획만 세웁니다. `submit_plan`으로 계획을 내 주세요"), 읽기 도구는 실행기 기본대로
   - `default`: 사용자에게 묻기
@@ -193,10 +196,13 @@ interface HookOutcome { block?: { reason: string }; additionalContext?: string }
 | `ask_user` | 질문 1~4개(질문, 꼬리표, 선택지, 복수 선택) | 화면의 질문 창. 답을 글로 돌려준다. 취소면 "사용자가 질문에 답하지 않았습니다" | `AskUserQuestion` |
 | `submit_plan` | `plan`(마크다운) | 화면의 계획 승인. 승인하면 모드를 `default`로(또는 "승인하고 편집 자동 허용"이면 `acceptEdits`), 거절이면 지금 문구 | `ExitPlanMode` |
 | `update_todos` | 항목 목록(`text`, `status: pending \| in_progress \| done`) | 세션의 할 일 목록을 통째로 바꾸고 `todo_update`를 낸다 | `TodoWrite`(과 같은 역할의 작업 도구) |
+| `submit_research` | 조사 결과(지금 `RESEARCH_SCHEMA`) | 인격 만들기 조사 세션에서만 넣는다. 입력을 받아 두고 세션을 끝낸다 | — (지금은 SDK 구조화 출력) |
 | 성장 도구 2개 | 지금과 같음 | 지금과 같음 | — |
 
 - 입력 검증은 지금 `userQuestions.ts`를 쓴다.
 - 질문·계획·할 일 도구 설명에는 언제 쓰는지를 적는다(실행기 내장 도구 설명이 하던 몫).
+
+- 인격 만들기 조사 세션의 한도(지금 도구 호출 15번, $0.5)는 하네스가 이벤트를 세어 넘으면 `interrupt`한다. 조사 세션은 세션 기록을 쓰지 않는다.
 
 ## 8. 세션 기록
 
