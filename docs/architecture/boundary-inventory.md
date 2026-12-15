@@ -25,4 +25,4 @@
 - 8·11: 기억 기록기, `/resume` 목록, 이전 대화는 하네스 기록(`src/harness/record/`)을 읽는다. 예전 SDK 세션은 시작 때 백그라운드로 한 번 옮긴다(`migrateSdkSessions`).
 - 9: one-shot은 하네스 모델 호출 인터페이스(`src/harness/model/`)로 바로 간다.
 - 성장 도구는 SDK MCP 서버 대신 하네스 도구로 실행기에 들어간다.
-- SDK import가 남은 곳은 `src/runner/claudeSdk/**`, 실행기를 만드는 `src/main.ts`, 기본 옵션 `src/config.ts`뿐이다.
+- SDK import는 `src/runner/claudeSdk/**`에만 있다. SDK 옵션과 `query` 주입은 `src/runner/claudeSdk/factory.ts`가 맡는다(`src/config.ts`는 지웠다).

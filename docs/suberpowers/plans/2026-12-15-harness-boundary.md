@@ -36,11 +36,11 @@
 
 버릴 코드다. 저장소에 스크립트를 넣지 않고 scratchpad에서 돌린다. 키는 `security find-generic-password -s anthropic-api -w`로 읽어 env로만 넘긴다. 모델은 `claude-haiku-5-5`.
 
-- [ ] **Step 1:** `disallowedTools: ["AskUserQuestion","ExitPlanMode","TodoWrite"]`(이 버전에 작업 도구 `TaskCreate` 등이 있으면 함께)와 in-process MCP 도구 `ask_user`·`update_todos`를 넣고 "할 일을 세 개 적고, 사용자에게 무엇부터 할지 물어봐"를 보낸다. 확인: 하네스 도구가 불리는지, 꺼진 도구를 부르려다 실패하는 메시지가 있는지.
-- [ ] **Step 2:** `permissionMode: "default"`, `settingSources: []`에서 Read·Glob·Bash·Edit를 차례로 시키고 `canUseTool`이 불린 도구를 기록한다.
-- [ ] **Step 3:** `Agent` 도구로 서브에이전트 하나가 Read를 하게 하고, `stream_event`·`assistant`·`user` 메시지의 `parent_tool_use_id`를 기록한다.
-- [ ] **Step 4:** `@anthropic-ai/sdk`를 scratchpad에 설치하고, 기억 기록 프롬프트(`buildRecordPrompt` 결과 하나)를 Messages API 구조화 출력(공식 문서의 `output_config.format` json_schema)으로 보내 `parseRecordOutput`이 받는지 확인한다.
-- [ ] **Step 5:** 결과를 `docs/suberpowers/notes/probe-results.md`에 "## 경계 probe (2026-12-15)" 절로 적고 commit. Step 1이 실패하면 절 끝에 "SDK 실행기는 내장 도구를 권한 콜백에서 가로채 하네스 처리기로 돌린다"를 적고, Task 8 Step 3을 그 방식으로 한다(계약·이벤트는 그대로).
+- [x] **Step 1:** `disallowedTools: ["AskUserQuestion","ExitPlanMode","TodoWrite"]`(이 버전에 작업 도구 `TaskCreate` 등이 있으면 함께)와 in-process MCP 도구 `ask_user`·`update_todos`를 넣고 "할 일을 세 개 적고, 사용자에게 무엇부터 할지 물어봐"를 보낸다. 확인: 하네스 도구가 불리는지, 꺼진 도구를 부르려다 실패하는 메시지가 있는지.
+- [x] **Step 2:** `permissionMode: "default"`, `settingSources: []`에서 Read·Glob·Bash·Edit를 차례로 시키고 `canUseTool`이 불린 도구를 기록한다.
+- [x] **Step 3:** `Agent` 도구로 서브에이전트 하나가 Read를 하게 하고, `stream_event`·`assistant`·`user` 메시지의 `parent_tool_use_id`를 기록한다.
+- [x] **Step 4:** `@anthropic-ai/sdk`를 scratchpad에 설치하고, 기억 기록 프롬프트(`buildRecordPrompt` 결과 하나)를 Messages API 구조화 출력(공식 문서의 `output_config.format` json_schema)으로 보내 `parseRecordOutput`이 받는지 확인한다.
+- [x] **Step 5:** 결과를 `docs/suberpowers/notes/probe-results.md`에 "## 경계 probe (2026-12-15)" 절로 적고 commit. Step 1이 실패하면 절 끝에 "SDK 실행기는 내장 도구를 권한 콜백에서 가로채 하네스 처리기로 돌린다"를 적고, Task 8 Step 3을 그 방식으로 한다(계약·이벤트는 그대로).
 
 ### Task 2: 하네스 계약 타입과 가격표
 
@@ -58,16 +58,16 @@
 - Produces (`runner.ts`): spec 3절의 `Runner`, `RunnerOpenParams`(spec 필드에 하네스 세션 id `sessionId: string`과 하네스 모드 `permissionMode: () => PermissionMode`를 더함. 훅 입력에 하네스 세션 id를 넣고, SDK 실행기가 `auto`를 넘기기 위해서다), `RunnerConfig`, `RunnerCallbacks`, `RunnerSession`, `RunnerState = { runnerId: string; value: unknown }`, `RunnerLimit = { item: string; note: string }`, `UserInput = { text: string; source: "human" | "injected" }`, `ModelOption = { id: string; label: string; description?: string }`, `ToolPermissionRequest = { toolName: string; toolUseId: string; input: Record<string, unknown>; summary: string; agentId?: string; signal?: AbortSignal }`, `ToolPermissionDecision = { behavior: "allow" } | { behavior: "deny"; message: string }`, `McpServerSpec = unknown`(spec 2에서 정함). `HookPoint`·`HookInput`·`HookOutcome`은 Task 3에서 정의하고 여기서 `import type`.
 - Produces (`pricing.ts`): `estimateCostUsd(model: string, usage: TokenUsage, table?: PriceTable): number`, `DEFAULT_PRICE_TABLE`. 1M 토큰당 가격: `claude-opus-5-5` 입력 4·출력 20·캐시 읽기 0.2·캐시 쓰기 5, `claude-sonnet-5-5` 2·10·0.1·2.5, `claude-haiku-5-5` 0.1·0.5·0.01·0.125, `claude-fable-5-2` 8·40·0.2·10. 표에 없는 모델은 접두어가 가장 길게 맞는 항목, 그것도 없으면 Opus 5.5 가격(비용을 낮게 잡지 않기 위해).
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
   - `estimateCostUsd("claude-haiku-5-5", { input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 1_000_000 })` → `0.6`
   - 캐시 읽기 1M(Opus 5.5) → `0.2`
   - `"claude-opus-5-5[1m]"`는 `claude-opus-5-5` 가격
   - 모르는 모델 `"x-model"`은 Opus 5.5 가격
   - `permissionModes.test.ts`: `PERMISSION_MODES`가 `["default","acceptEdits","plan","auto"]`이고 기존 테스트가 하네스 타입으로 통과
-- [ ] **Step 2:** `npx vitest run test/harness-pricing.test.ts` → FAIL(모듈 없음)
-- [ ] **Step 3:** 세 파일 구현, `permissionModes.ts`의 SDK import를 하네스 `PermissionMode`로 바꾼다(목록 밖 모드 처리는 그대로).
-- [ ] **Step 4:** `npm test && npm run typecheck` → PASS
-- [ ] **Step 5:** commit `feat: 하네스 계약 타입과 가격표`
+- [x] **Step 2:** `npx vitest run test/harness-pricing.test.ts` → FAIL(모듈 없음)
+- [x] **Step 3:** 세 파일 구현, `permissionModes.ts`의 SDK import를 하네스 `PermissionMode`로 바꾼다(목록 밖 모드 처리는 그대로).
+- [x] **Step 4:** `npm test && npm run typecheck` → PASS
+- [x] **Step 5:** commit `feat: 하네스 계약 타입과 가격표`
 
 ### Task 3: 훅 지점과 분배기
 
@@ -84,16 +84,16 @@
   - `type HookHandlers = Partial<Record<HookPoint, HookHandler>>`
   - `createHookDispatcher(onWarning: (message: string) => void): { add(handlers: HookHandlers): void; run(input: HookInput, signal: AbortSignal): Promise<HookOutcome>; timeoutMs(point: HookPoint): number | undefined }`
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
   - 처리기 둘의 `additionalContext` "A","B" → 결과 `"A\n\nB"`(등록 순서)
   - 하나가 `block`이면 결과에 `block`이 있고 뒤 처리기도 부른다
   - 처리기가 던지면 나머지 결과는 살고 `onWarning`이 처리기 실패 문구로 한 번 불린다. 같은 지점에서 두 번 던져도 경고는 한 번
   - 처리기가 없는 지점은 `{}`
   - `timeoutMs`는 그 지점 처리기들 중 가장 큰 값
-- [ ] **Step 2:** 실행 → FAIL
-- [ ] **Step 3:** 구현
-- [ ] **Step 4:** PASS
-- [ ] **Step 5:** commit `feat: 하네스 훅 지점과 분배기`
+- [x] **Step 2:** 실행 → FAIL
+- [x] **Step 3:** 구현
+- [x] **Step 4:** PASS
+- [x] **Step 5:** commit `feat: 하네스 훅 지점과 분배기`
 
 ### Task 4: 권한 판단
 
@@ -109,15 +109,15 @@
   - `PLAN_MODE_CONTEXT = "지금은 계획 모드입니다. 파일을 고치지 말고 계획을 세운 뒤 submit_plan으로 내세요"`
   - `createPermissionGate(deps: { mode: () => PermissionMode; prompter: PermissionPrompter }): { decide(request: ToolPermissionRequest): Promise<ToolPermissionDecision> }` — 세션 동안 "항상 허용"한 도구·요약 키를 메모리에 둔다
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
   - `plan` + `Edit` → `deny` + `PLAN_MODE_DENIED_MESSAGE`, prompter 안 부름
   - `plan` + `Bash` → deny
   - `acceptEdits` + `Write` → allow, prompter 안 부름; `acceptEdits` + `Bash` → prompter
   - `default` + prompter `"always"` → allow, 같은 도구·같은 요약 두 번째 요청은 prompter 안 부름
   - prompter `"deny"` → `deny` + "사용자가 거부했습니다"
   - `auto` + 요청 → prompter(실행기가 물어 온 경우)
-- [ ] **Step 2–4:** FAIL 확인, 구현, PASS
-- [ ] **Step 5:** commit `feat: 하네스 권한 판단`
+- [x] **Step 2–4:** FAIL 확인, 구현, PASS
+- [x] **Step 5:** commit `feat: 하네스 권한 판단`
 
 ### Task 5: 세션 기록 타입과 저장소
 
@@ -136,15 +136,15 @@
   - `interface SessionRecord { header: RecordHeader; entries: RecordEntry[]; runnerState?: unknown; title?: string }` — `runner_state`·`title`은 마지막 값
   - `interface RecordSummary { sessionId: string; title: string; lastModified: number; persona?: string; runnerId: string }`
 
-- [ ] **Step 1: 실패하는 테스트**(임시 폴더)
+- [x] **Step 1: 실패하는 테스트**(임시 폴더)
   - 머리 + `user` + `assistant` + `title`을 쓰고 `open`하면 같은 값, `title`은 마지막
   - 깨진 줄과 잘린 마지막 줄이 있어도 나머지를 읽고 경고는 파일당 한 번
   - `list`는 최신순, `limit` 적용, 머리가 깨진 파일은 빠짐
   - `findBySdkSessionId`는 머리의 `runner.state.sdkSessionId`(또는 마지막 `runner_state`) 집합
   - 쓰기 실패(폴더 권한 없음)는 던지지 않고 경고 한 번
   - `projectKey`
-- [ ] **Step 2–4:** FAIL, 구현, PASS
-- [ ] **Step 5:** CLAUDE.md 구조 표에 두 파일 추가, commit `feat: 하네스 세션 기록 저장소`
+- [x] **Step 2–4:** FAIL, 구현, PASS
+- [x] **Step 5:** CLAUDE.md 구조 표에 두 파일 추가, commit `feat: 하네스 세션 기록 저장소`
 
 ### Task 6: 모델 호출 인터페이스와 Anthropic 어댑터
 
@@ -161,14 +161,14 @@
   - `class ModelCallError extends Error { readonly reason: string; readonly costUsd: number }` — 지금 `OneShotQueryError`의 자리(`subtype` → `reason`)
   - `createAnthropicModelClient(deps: { apiKey: string; createMessage?: MessagesCreate }): ModelClient` — `createMessage` 주입으로 테스트. 기본은 `new Anthropic({ apiKey }).messages.create`
 
-- [ ] **Step 1:** context7로 `@anthropic-ai/sdk`의 구조화 출력 요청 모양을 확인하고(Task 1 Step 4 결과와 대조) 테스트를 쓴다:
+- [x] **Step 1:** context7로 `@anthropic-ai/sdk`의 구조화 출력 요청 모양을 확인하고(Task 1 Step 4 결과와 대조) 테스트를 쓴다:
   - 요청에 `model`, `max_tokens`, `system`, 사용자 메시지 `prompt`, 구조화 출력 schema가 들어간다
   - 응답 글(JSON) → `value` 객체, `usage` 네 칸(캐시 포함), `costUsd`는 `estimateCostUsd`
   - `stop_reason`이 `refusal`이거나 `max_tokens`이면 `ModelCallError`(reason 그대로, `costUsd` 포함)
   - 응답 글이 JSON이 아니면 `ModelCallError("invalid_json")`
   - `signal`이 넘겨진다
-- [ ] **Step 2–4:** FAIL, 구현, PASS
-- [ ] **Step 5:** commit `feat: 모델 호출 인터페이스와 Anthropic 어댑터`
+- [x] **Step 2–4:** FAIL, 구현, PASS
+- [x] **Step 5:** commit `feat: 모델 호출 인터페이스와 Anthropic 어댑터`
 
 ### Task 7: one-shot 호출을 ModelClient로 바꾸기
 
@@ -181,11 +181,11 @@
 - Consumes: `ModelClient`, `ModelCallError`(Task 6)
 - Produces: 각 `create*Model(modelClient, onCost?)` — 첫 인자만 바뀌고 반환 타입은 그대로
 
-- [ ] **Step 1:** 각 테스트의 가짜 `queryFn`을 가짜 `ModelClient`(요청을 기록하고 정한 `value`를 돌려줌)로 바꾸고, 요청의 `model`·`schema`·`maxTokens`가 지금 상수와 같은지 assert를 더한다. 실패 경로는 `ModelCallError`로.
-- [ ] **Step 2:** 실행 → FAIL(타입)
-- [ ] **Step 3:** 호출부를 바꾼다. 시간 제한은 지금처럼 호출하는 쪽의 `AbortSignal`로. `maxTurns`·`tools: []`·`settingSources` 같은 SDK 옵션은 사라진다. `main.ts`는 `readApiKey()` 값으로 `createAnthropicModelClient`를 만들어 `openPersona`·명령에 넘긴다.
-- [ ] **Step 4:** `npm test && npm run typecheck` → PASS
-- [ ] **Step 5:** CLAUDE.md: 구조 표의 해당 줄과 규칙 "API 키를 출력하거나 파일·로그에 남기지 않습니다. 키는 SDK 하위 프로세스의 `env`와 Anthropic 클라이언트 생성자로만 넘깁니다."로 고침. commit `refactor: 인격 one-shot 호출을 ModelClient로`
+- [x] **Step 1:** 각 테스트의 가짜 `queryFn`을 가짜 `ModelClient`(요청을 기록하고 정한 `value`를 돌려줌)로 바꾸고, 요청의 `model`·`schema`·`maxTokens`가 지금 상수와 같은지 assert를 더한다. 실패 경로는 `ModelCallError`로.
+- [x] **Step 2:** 실행 → FAIL(타입)
+- [x] **Step 3:** 호출부를 바꾼다. 시간 제한은 지금처럼 호출하는 쪽의 `AbortSignal`로. `maxTurns`·`tools: []`·`settingSources` 같은 SDK 옵션은 사라진다. `main.ts`는 `readApiKey()` 값으로 `createAnthropicModelClient`를 만들어 `openPersona`·명령에 넘긴다.
+- [x] **Step 4:** `npm test && npm run typecheck` → PASS
+- [x] **Step 5:** CLAUDE.md: 구조 표의 해당 줄과 규칙 "API 키를 출력하거나 파일·로그에 남기지 않습니다. 키는 SDK 하위 프로세스의 `env`와 Anthropic 클라이언트 생성자로만 넘깁니다."로 고침. commit `refactor: 인격 one-shot 호출을 ModelClient로`
 
 ### Task 8: 하네스 도구
 
@@ -204,9 +204,9 @@
   - 성장: `createGrowthTools(...)`가 `HarnessTool[]`을 돌려준다(이름·설명·동작 그대로)
 - 각 도구 설명에 언제 쓰는지 한두 문장(예: `update_todos` — "여러 단계 작업을 시작할 때와 단계를 끝낼 때마다 할 일 목록 전체를 보낸다").
 
-- [ ] **Step 1: 실패하는 테스트**: 위 동작 각각, 잘못된 입력(`update_todos`에 status 없음) → `isError` 결과, signal abort 뒤 답이 와도 반영하지 않음(성장 도구 기존 테스트 유지)
-- [ ] **Step 2–4:** FAIL, 구현, PASS
-- [ ] **Step 5:** commit `feat: 하네스 도구(질문·계획·할 일·조사 결과)`
+- [x] **Step 1: 실패하는 테스트**: 위 동작 각각, 잘못된 입력(`update_todos`에 status 없음) → `isError` 결과, signal abort 뒤 답이 와도 반영하지 않음(성장 도구 기존 테스트 유지)
+- [x] **Step 2–4:** FAIL, 구현, PASS
+- [x] **Step 5:** commit `feat: 하네스 도구(질문·계획·할 일·조사 결과)`
 
 ### Task 9: SDK 실행기
 
@@ -219,7 +219,7 @@
 - Consumes: Task 2·3·8의 타입, 지금 `Session`의 query 수명·재연결·resume·모델 목록 코드
 - Produces: `createClaudeSdkRunner(deps: { queryFn: QueryFn; baseOptions: Options }): Runner` — `id: "claude-sdk"`, `limits: []`. 상태 값 `{ sdkSessionId: string }`
 
-- [ ] **Step 1: 실패하는 테스트**(가짜 `queryFn`)
+- [x] **Step 1: 실패하는 테스트**(가짜 `queryFn`)
   - 이벤트: 기존 `events.test.ts` 기대값을 `RunnerEvent`로 옮김. 더해서 `parent_tool_use_id`가 있는 `stream_event`·`assistant`·`user`는 `agentId`가 붙고, `Agent` 도구의 `tool_use`는 `agent_start`, 그 결과는 `agent_end`. thinking delta → `thinking_delta`. `token_usage`가 캐시 읽기·쓰기를 나눠 냄. `result` → `turn_end`(비용 없음, `usage`·`model`)
   - 구성: `open`이 넘기는 옵션에 `permissionMode: "default"`(하네스 모드 `auto`면 `"auto"`), `disallowedTools`, `harness` MCP 서버와 그 도구들이 `allowedTools`에, `systemPrompt.append`, `loadExternalSettings: false`면 `settingSources: []`, `builtinTools`면 `tools`
   - 도구 이름: `mcp__harness__ask_user` 호출 이벤트의 `name`은 `ask_user`
@@ -229,8 +229,8 @@
   - `resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } }` → SDK `resume: "s1"`
   - `compact("짧게")` → SDK에 `/compact 짧게` 입력
   - 재연결: 기존 `session.test.ts`의 재연결 기대값
-- [ ] **Step 2–4:** FAIL, 구현, PASS. 훅 입력의 `sessionId`는 `RunnerOpenParams.sessionId`다(spec 5절: SDK 세션 id를 넘기지 않음). 모드가 `auto`로 바뀌면 SDK `setPermissionMode`로 반영한다.
-- [ ] **Step 5:** CLAUDE.md 구조 표 갱신, commit `feat: Claude SDK 실행기`
+- [x] **Step 2–4:** FAIL, 구현, PASS. 훅 입력의 `sessionId`는 `RunnerOpenParams.sessionId`다(spec 5절: SDK 세션 id를 넘기지 않음). 모드가 `auto`로 바뀌면 SDK `setPermissionMode`로 반영한다.
+- [x] **Step 5:** CLAUDE.md 구조 표 갱신, commit `feat: Claude SDK 실행기`
 
 ### Task 10: 하네스 세션
 
@@ -243,7 +243,7 @@
 - Consumes: `Runner`(Task 2), 분배기(3), 권한 판단(4), 기록 저장소(5), 하네스 도구(8), `estimateCostUsd`
 - Produces: `class HarnessSession` — `onEvent(listener: (e: HarnessEvent) => void)`, `start()`, `send(text: string)`, `interrupt()`, `setModel(model)`, `listModels()`, `setPermissionMode(mode)`, `compact(instruction?)`, `replace(resume?: string)`, `close()`, `readonly sessionId`. 생성자 deps: `{ runner, cwd, records: RecordStore, prompter, askUser?, hookHandlers: HookHandlers[], extraTools: () => HarnessTool[], systemAppend, persona?, initialMode, initialTotalUsd, newSessionId?: () => string, onWarning }`
 
-- [ ] **Step 1: 실패하는 테스트**(가짜 `Runner`: 받은 `open` 인자를 기록하고 정한 `RunnerEvent` 목록을 낸다)
+- [x] **Step 1: 실패하는 테스트**(가짜 `Runner`: 받은 `open` 인자를 기록하고 정한 `RunnerEvent` 목록을 낸다)
   - `start` → 기록 머리(`runner.id`, `persona`, `cwd`), `session_start`
   - `send` → `user` 항목(`source: "human"`)·`input` 이벤트, 첫 입력이면 `title`
   - 실행기의 `text_delta` 여러 개 + `turn_end` → `assistant` 항목 하나(합친 글), `turn_end` 항목, `turn_result`의 `costUsd`가 가격표 값, `totalCostUsd` 누적
@@ -256,8 +256,8 @@
   - `runner_state` 이벤트 → `runner_state` 항목
   - `replace("s1")` → 기록을 열어 `history` 이벤트(항목들)와 `resume` 상태로 `open`. 실행기 id가 다르면 `error` "이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요"
   - `compact()` → 실행기 `compact`
-- [ ] **Step 2–4:** FAIL, 구현, PASS
-- [ ] **Step 5:** commit `feat: 하네스 세션`
+- [x] **Step 2–4:** FAIL, 구현, PASS
+- [x] **Step 5:** commit `feat: 하네스 세션`
 
 ### Task 11: 인격 런타임과 기억을 하네스 쪽으로
 
@@ -269,9 +269,9 @@
 - Consumes: `HookInput`·`HookHandlers`(3), `RecordEntry`(5)
 - Produces: `PersonaRuntime.hookHandlers`, `buildSegment(entries: readonly RecordEntry[], cursor: string | null, ...)`(나머지 인자 그대로, `lastUuid` → `lastId`), `historyLines(entries: readonly RecordEntry[], limit?)`, `loadSessionList({ cwd, records, limit })`
 
-- [ ] **Step 1:** 테스트 입력을 SDK 메시지에서 기록 항목으로 바꾸고 기대값은 그대로 둔다. 런타임 테스트는 SDK 훅 입력 대신 `HookInput`. 거르기: `agentId` 있는 항목, `source: "injected"` 입력 제외. 커서가 항목 id일 때 그다음부터 읽는지.
-- [ ] **Step 2–4:** FAIL, 구현, PASS. 런타임의 `PreCompact` 처리기는 `timeoutMs`를 지금 대기 상수 + 여유로.
-- [ ] **Step 5:** CLAUDE.md 갱신, commit `refactor: 인격 런타임·기억·세션 목록이 하네스 기록을 읽게`
+- [x] **Step 1:** 테스트 입력을 SDK 메시지에서 기록 항목으로 바꾸고 기대값은 그대로 둔다. 런타임 테스트는 SDK 훅 입력 대신 `HookInput`. 거르기: `agentId` 있는 항목, `source: "injected"` 입력 제외. 커서가 항목 id일 때 그다음부터 읽는지.
+- [x] **Step 2–4:** FAIL, 구현, PASS. 런타임의 `PreCompact` 처리기는 `timeoutMs`를 지금 대기 상수 + 여유로.
+- [x] **Step 5:** CLAUDE.md 갱신, commit `refactor: 인격 런타임·기억·세션 목록이 하네스 기록을 읽게`
 
 ### Task 12: 기존 세션 옮기기
 
@@ -283,7 +283,7 @@
 - Consumes: `RecordStore`(5), SDK 메시지 해석(`sessionHistory.ts`에 남긴 함수)
 - Produces: `migrateSdkSessions(deps: { claudeProjectsDir: string; configDir: string; records: RecordStore; findPersona: (sessionId: string) => Promise<string | undefined>; onWarning }): Promise<{ migrated: number; skipped: number; failed: number }>`, 표시 파일 `<configDir>/sessions/.migrated.json` = `{ files: Record<sdkSessionId, { lastUuid: string }> }`
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
   - `entrypoint: "sdk-ts"` 파일만 옮기고 `cli`는 건너뜀
   - 옮긴 기록: 세션 id = SDK 세션 id, 항목 id = SDK uuid, 머리 `runner: { id: "claude-sdk", state: { sdkSessionId } }`, `migratedFrom: "claude-sdk"`, cwd는 SDK 메시지의 `cwd`
   - `findBySdkSessionId`에 있는 id는 건너뜀
@@ -291,8 +291,8 @@
   - 옮긴 뒤 SDK 파일에 줄이 늘면 새 줄만 이어 붙임
   - 깨진 파일 하나는 `failed`에 세고 나머지는 옮김, 표시 파일에 그 파일을 적지 않음
   - 서브에이전트 메시지(`isSidechain`)는 `agentId`를 붙여 옮김
-- [ ] **Step 2–4:** FAIL, 구현, PASS
-- [ ] **Step 5:** commit `feat: 앱 SDK 세션을 하네스 기록으로 옮기기`
+- [x] **Step 2–4:** FAIL, 구현, PASS
+- [x] **Step 5:** commit `feat: 앱 SDK 세션을 하네스 기록으로 옮기기`
 
 ### Task 13: 인격 만들기 조사 단계
 
@@ -305,9 +305,9 @@
 - Consumes: `Runner`(9), `createSubmitResearchTool`(8)
 - Produces: `CreatePersonaDeps`에서 `queryFn` 제거, `runner: Runner`, `modelClient: ModelClient` 추가
 
-- [ ] **Step 1:** 조사 테스트를 가짜 `Runner`로: `open` 구성이 `builtinTools: ["WebSearch","WebFetch"]`, `loadExternalSettings: false`, 도구 `submit_research`; 가짜 실행기가 `submit_research` 처리기를 부르면 그 값으로 다음 단계; 도구 호출 15번이나 추정 비용 $0.5를 넘으면 `interrupt`하고 지금 실패 문구
-- [ ] **Step 2–4:** FAIL, 구현, PASS
-- [ ] **Step 5:** commit `refactor: 인격 만들기 조사를 실행기 세션으로`
+- [x] **Step 1:** 조사 테스트를 가짜 `Runner`로: `open` 구성이 `builtinTools: ["WebSearch","WebFetch"]`, `loadExternalSettings: false`, 도구 `submit_research`; 가짜 실행기가 `submit_research` 처리기를 부르면 그 값으로 다음 단계; 도구 호출 15번이나 추정 비용 $0.5를 넘으면 `interrupt`하고 지금 실패 문구
+- [x] **Step 2–4:** FAIL, 구현, PASS
+- [x] **Step 5:** commit `refactor: 인격 만들기 조사를 실행기 세션으로`
 
 ### Task 14: 화면과 조립
 
@@ -319,14 +319,14 @@
 **Interfaces:**
 - Consumes: `HarnessEvent`(2), `HarnessSession`(10), `migrateSdkSessions`(12)
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
   - 리듀서: `agentId` 있는 `tool_start`는 메인 도구 줄로 그리지 않고 그 서브에이전트 묶음 줄(`agent_start`의 설명 아래 들여쓰기)로
   - `history` 항목들 → 지금 화면 줄과 같은 결과(사용자·응답 마크다운·도구 요약)
   - `todo_update`는 지금 단계에서 한 줄 요약("할 일 3개 중 1개 완료")으로
   - `/resume` 목록이 하네스 기록에서 오고, 옮기기가 끝나지 않았으면 "이전 대화를 옮기는 중이에요" 줄
   - `/compact 지시`가 `session.compact("지시")`를 부름
-- [ ] **Step 2–4:** FAIL, 구현, PASS
-- [ ] **Step 5:** CLAUDE.md 구조 표 전체 점검(옮긴·지운 파일), commit `refactor: 화면이 하네스 세션과 이벤트만 보게`
+- [x] **Step 2–4:** FAIL, 구현, PASS
+- [x] **Step 5:** CLAUDE.md 구조 표 전체 점검(옮긴·지운 파일), commit `refactor: 화면이 하네스 세션과 이벤트만 보게`
 
 ### Task 15: 경계 검증과 마무리
 
