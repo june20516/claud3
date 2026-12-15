@@ -1,4 +1,5 @@
 import { render } from "ink";
+import { startSession } from "../../commands.js";
 import { createHistorySaver, loadHistory } from "../../inputHistory.js";
 import type { ChatUi } from "../runOptions.js";
 import { App, InkUiStore, connectSession } from "./App.js";
@@ -56,7 +57,11 @@ export function createInkUi({ stdin, stdout, historyFile }: InkUiOptions): ChatU
             .catch(() => undefined)
             .then(() => resolve());
         });
-        void session.start(options.resume);
+        const { migration } = options.commandContext;
+        void startSession(session, options.resume, {
+          ...(migration === undefined ? {} : { migration }),
+          print: (text) => store.addNotice("dim", text),
+        });
       }),
   };
 }

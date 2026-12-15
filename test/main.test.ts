@@ -18,7 +18,9 @@ import {
   readVersion,
   shouldUsePlainUi,
   startMigration,
+  waitForMigrationBeforeExit,
 } from "../src/main.js";
+import { MIGRATE_FAILED_PREFIX } from "../src/harness/record/migrate.js";
 import type { MemoryRecorder } from "../src/persona/memory/recorder.js";
 import { initialMood } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
@@ -316,30 +318,88 @@ describe("createChatSession", () => {
 });
 
 describe("startMigration", () => {
-  it("옮기기가 끝날 때까지 진행 중이고, 끝나면 아니다", async () => {
+  const OK = { migrated: 1, skipped: 0, failed: 0 };
+
+  it("옮기기가 끝날 때까지 진행 중이고, 끝나면 아니다. 경고가 없으면 알림도 없다", async () => {
     let finish: () => void = () => undefined;
+    const notices: string[] = [];
     const status = startMigration(
-      () => new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-      () => undefined,
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(OK);
+        }),
+      (line) => notices.push(line),
     );
     expect(status.inProgress()).toBe(true);
     finish();
     await status.done;
     expect(status.inProgress()).toBe(false);
+    expect(notices).toEqual([]);
   });
 
-  it("옮기기가 던지면 경고 한 줄을 내고 끝난 것으로 본다", async () => {
-    const warnings: string[] = [];
+  it("파일마다 난 경고는 모아서 끝난 뒤 한 줄로 낸다", async () => {
+    const notices: string[] = [];
+    const status = startMigration(async (onWarning) => {
+      onWarning(`${MIGRATE_FAILED_PREFIX} (s1): 깨짐`);
+      onWarning(`${MIGRATE_FAILED_PREFIX} (s2): 깨짐`);
+      onWarning("옮기기 표시 파일을 쓰지 못했어요: EACCES");
+      expect(notices).toEqual([]);
+      return { migrated: 0, skipped: 0, failed: 2 };
+    }, (line) => notices.push(line));
+    await status.done;
+    expect(notices).toEqual(["이전 대화 2개를 옮기지 못했어요 · 옮기기 표시 파일을 쓰지 못했어요: EACCES"]);
+  });
+
+  it("실패 없이 경고가 여럿이면 첫 경고와 나머지 수를 보인다", async () => {
+    const notices: string[] = [];
+    const status = startMigration(async (onWarning) => {
+      onWarning("경고 하나");
+      onWarning("경고 둘");
+      return OK;
+    }, (line) => notices.push(line));
+    await status.done;
+    expect(notices).toEqual(["경고 하나 외 경고 1건"]);
+  });
+
+  it("옮기기가 던지면 알림 한 줄을 내고 끝난 것으로 본다", async () => {
+    const notices: string[] = [];
     const status = startMigration(
       async () => {
         throw new Error("디스크 오류");
       },
-      (message) => warnings.push(message),
+      (line) => notices.push(line),
     );
     await status.done;
-    expect(warnings).toEqual(["이전 대화를 옮기지 못했어요: 디스크 오류"]);
+    expect(notices).toEqual(["이전 대화를 옮기지 못했어요: 디스크 오류"]);
     expect(status.inProgress()).toBe(false);
+  });
+});
+
+describe("waitForMigrationBeforeExit", () => {
+  it("옮기기가 진행 중이면 한 줄을 보이고 끝날 때까지 기다린다", async () => {
+    let finish: () => void = () => undefined;
+    let running = true;
+    const done = new Promise<void>((resolve) => {
+      finish = () => {
+        running = false;
+        resolve();
+      };
+    });
+    const printed: string[] = [];
+    let exited = false;
+    const waiting = waitForMigrationBeforeExit({ inProgress: () => running, done }, (line) => printed.push(line)).then(() => {
+      exited = true;
+    });
+    await vi.waitFor(() => expect(printed).toEqual(["이전 대화를 옮기는 중이에요. 끝나면 종료합니다"]));
+    expect(exited).toBe(false);
+    finish();
+    await waiting;
+    expect(exited).toBe(true);
+  });
+
+  it("끝났으면 아무것도 보이지 않는다", async () => {
+    const printed: string[] = [];
+    await waitForMigrationBeforeExit({ inProgress: () => false, done: Promise.resolve() }, (line) => printed.push(line));
+    expect(printed).toEqual([]);
   });
 });

@@ -2,7 +2,7 @@ import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { migrateSdkSessions } from "../src/harness/record/migrate.js";
 import { createRecordStore } from "../src/harness/record/store.js";
 import type { RecordStore } from "../src/harness/record/store.js";
@@ -359,6 +359,29 @@ describe("이어 붙이기와 표시 파일", () => {
     expect(await readMarks()).toEqual({
       files: { "sdk-1": { lastUuid: "a6", lastEntryId: "a5" }, "sdk-2": { lastUuid: "m4", lastEntryId: "m4" } },
     });
+  });
+
+  it("세션 하나를 옮길 때마다 표시를 바로 써서, 다음 파일 도중에 멈춰도 앞 세션 표시가 남는다", async () => {
+    await placeFixture("basic.jsonl", "sdk-1");
+    await placeFixture("sidechain.jsonl", "sdk-2");
+    const asked: string[] = [];
+    let release: () => void = () => undefined;
+    const stuck = new Promise<undefined>((resolve) => {
+      release = () => resolve(undefined);
+    });
+    // 두 번째로 옮기는 세션에서 멈춘다(앱이 그 사이에 끝나는 경우)
+    const running = migrate(async (sessionId) => {
+      asked.push(sessionId);
+      return asked.length === 1 ? undefined : stuck;
+    });
+
+    await vi.waitFor(async () => {
+      expect(asked).toHaveLength(2);
+      const marks = await readMarks();
+      expect(Object.keys((marks as { files: Record<string, unknown> }).files)).toEqual([asked[0]]);
+    });
+    release();
+    await running;
   });
 
   it("옮긴 뒤 SDK 파일에 줄이 늘면 새 줄만 이어 붙인다", async () => {

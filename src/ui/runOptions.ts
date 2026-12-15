@@ -4,6 +4,7 @@ import type { HarnessSession } from "../harness/session.js";
 import type { PersonaRuntime } from "../persona/runtime.js";
 import type { UsageSnapshot } from "../usageStore.js";
 import type { WorkspaceInfo } from "../workspaceInfo.js";
+import type { NoticeSource } from "./notices.js";
 
 /** 화면이 공통으로 받는 실행 옵션. print는 화면이 직접 제공한다. */
 export interface UiRunOptions {
@@ -17,6 +18,8 @@ export interface UiRunOptions {
   readWorkspace?: () => Promise<WorkspaceInfo>;
   /** 턴 비용(하네스가 토큰×가격표로 추정)을 누적 비용에 더하고 새 사용량을 돌려준다. */
   recordUsage: (costUsd: number) => Promise<UsageSnapshot>;
+  /** main이 보내는 한 줄 알림(예: 이전 대화 옮기기 경고 요약). 화면이 구독해 보인다. */
+  notices?: NoticeSource;
   /** --persona로 켠 인격. 화면이 구독해 캐릭터 패널을 그린다. */
   persona?: Pick<PersonaRuntime, "snapshot" | "subscribe">;
 }

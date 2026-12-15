@@ -254,9 +254,10 @@ export class InkUiStore {
 export function connectSession(
   store: InkUiStore,
   session: HarnessSession,
-  { commandContext, recordUsage, readWorkspace }: UiRunOptions,
+  { commandContext, recordUsage, readWorkspace, notices }: UiRunOptions,
   onClosed: () => void,
 ): void {
+  const unsubscribeNotices = notices?.subscribe((text) => store.addNotice("error", text)) ?? (() => undefined);
   // 위치는 보조 정보라 읽지 못해도 알리지 않고 이전 값을 둔다.
   const refreshWorkspace = (): void => {
     readWorkspace?.().then(
@@ -277,6 +278,7 @@ export function connectSession(
       }
     }
     if (event.type === "session_closed") {
+      unsubscribeNotices();
       onClosed();
     }
   };

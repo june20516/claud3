@@ -27,6 +27,7 @@ import {
 } from "../src/ui/ink/transcript.js";
 import type { UiRunOptions } from "../src/ui/runOptions.js";
 import { AGENT_FAILED_TEXT, HISTORY_HEADER } from "../src/ui/plain.js";
+import { createNoticeChannel } from "../src/ui/notices.js";
 
 const ENTER = "\r";
 const ESCAPE = "\u001b";
@@ -1387,6 +1388,49 @@ describe("createInkUi", () => {
       resume: "abc",
     });
     expect(session.start).toHaveBeenCalledWith("abc");
+    await session.close();
+    await running;
+  });
+
+  it("--resume id는 옮기기가 진행 중이면 옮기는 중 줄을 보이고 끝난 뒤 시작한다", async () => {
+    const { stdin, stdout, output } = createStreams();
+    const session = new FakeSession();
+    const ui = createInkUi({ stdin, stdout });
+    let finish: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+
+    const running = ui.run(session.asSession(), {
+      commandContext: {
+        session: session.asSession(),
+        readUsage: async () => SNAPSHOT,
+        migration: { inProgress: () => true, done },
+      },
+      recordUsage: async () => SNAPSHOT,
+      resume: "abc",
+    });
+    await vi.waitFor(() => expect(output()).toContain("이전 대화를 옮기는 중이에요"));
+    expect(session.start).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(session.start).toHaveBeenCalledWith("abc"));
+    await session.close();
+    await running;
+  });
+
+  it("알림 채널로 온 줄을 화면 notice로 보인다", async () => {
+    const { stdin, stdout, output } = createStreams();
+    const session = new FakeSession();
+    const ui = createInkUi({ stdin, stdout });
+    const notices = createNoticeChannel();
+
+    const running = ui.run(session.asSession(), {
+      commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT },
+      recordUsage: async () => SNAPSHOT,
+      notices,
+    });
+    notices.publish("이전 대화 2개를 옮기지 못했어요");
+    await vi.waitFor(() => expect(output()).toContain("이전 대화 2개를 옮기지 못했어요"));
     await session.close();
     await running;
   });

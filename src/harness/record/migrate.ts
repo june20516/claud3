@@ -26,6 +26,9 @@ const AGENT_TOOL_NAMES: readonly string[] = ["Agent", "Task"];
 /** 옛 getSessionMessages가 응답으로 보는 중단 알림 사용자 글의 앞부분 */
 const INTERRUPT_PREFIXES: readonly string[] = ["[Request interrupted", "[Tool call did not complete", "[Tool call interrupted"];
 
+/** 세션 하나를 옮기지 못했을 때 경고의 앞부분. 화면은 이것으로 실패 경고를 세어 한 줄로 줄인다. */
+export const MIGRATE_FAILED_PREFIX = "이전 대화를 옮기지 못했어요";
+
 export interface MigrateDeps {
   claudeProjectsDir: string;
   configDir: string;
@@ -717,7 +720,19 @@ async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock
   const marks = await readMarks(marksPath, deps.onWarning);
   const owned = await deps.records.findBySdkSessionId();
   const result: MigrateResult = { migrated: 0, skipped: 0, failed: 0 };
-  let marksChanged = false;
+  let marksWritten = false;
+  let marksWarned = false;
+  // 세션 하나를 옮길 때마다 바로 쓴다. 도중에 앱이 끝나도 옮긴 세션의 표시가 남아,
+  // 다음 시작에서 이미 옮긴 기록을 하네스 소유로 잘못 보지 않는다.
+  const saveMarks = async (): Promise<void> => {
+    try {
+      await writeMarks(marksPath, marks.files);
+      marksWritten = true;
+    } catch (error) {
+      if (!marksWarned) deps.onWarning(`옮기기 표시 파일을 쓰지 못했어요: ${errorText(error)}`);
+      marksWarned = true;
+    }
+  };
 
   for (const file of await listSdkFiles(deps.claudeProjectsDir)) {
     // 처음 실행은 오래 걸릴 수 있어 세션마다 잠금을 갱신한다(다른 앱이 낡은 잠금으로 보고 치우지 않게)
@@ -732,32 +747,29 @@ async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock
       case "migrated":
         result.migrated++;
         marks.files.set(file.sessionId, outcome.mark);
-        marksChanged = true;
+        await saveMarks();
         break;
       case "skipped":
         result.skipped++;
         break;
       case "failed":
         result.failed++;
-        deps.onWarning(`이전 대화를 옮기지 못했어요 (${file.sessionId}): ${outcome.reason}`);
+        deps.onWarning(`${MIGRATE_FAILED_PREFIX} (${file.sessionId}): ${outcome.reason}`);
         break;
       default:
         break;
     }
   }
 
-  if (marksChanged || marks.broken) {
-    try {
-      await writeMarks(marksPath, marks.files);
-    } catch (error) {
-      deps.onWarning(`옮기기 표시 파일을 쓰지 못했어요: ${errorText(error)}`);
-    }
+  // 깨진 표시 파일은 옮긴 세션이 없어도 고쳐 쓴다
+  if (marks.broken && !marksWritten) {
+    await saveMarks();
   }
   return result;
 }
 
 /**
- * 앱이 만든 SDK 세션을 하네스 기록으로 옮기고, 옮긴 세션마다 마지막 uuid와 마지막 항목 id를 표시 파일에 적는다.
+ * 앱이 만든 SDK 세션을 하네스 기록으로 옮기고, 옮긴 세션마다 마지막 uuid와 마지막 항목 id를 표시 파일에 바로 적는다.
  * 파일 하나가 실패하면 경고하고 그 파일만 건너뛴다(표시하지 않으니 다음 시작에 다시 시도한다).
  * 다른 프로세스가 옮기는 중이면(잠금) 이번에는 옮기지 않는다.
  */

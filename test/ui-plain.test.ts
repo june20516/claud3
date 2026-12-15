@@ -23,6 +23,7 @@ import {
   parsePlanDecision,
 } from "../src/ui/plain.js";
 import type { UiRunOptions } from "../src/ui/runOptions.js";
+import { createNoticeChannel } from "../src/ui/notices.js";
 import { loadHistory } from "../src/inputHistory.js";
 
 describe("parseDecision", () => {
@@ -559,6 +560,8 @@ const SNAPSHOT: UsageSnapshot = { startingCreditUsd: 100, spentUsd: 0.5 };
 
 interface RunUiOverrides {
   resume?: string;
+  migration?: CommandContext["migration"];
+  notices?: UiRunOptions["notices"];
   recordUsage?: UiRunOptions["recordUsage"];
   readUsage?: CommandContext["readUsage"];
   listSessions?: CommandContext["listSessions"];
@@ -578,6 +581,7 @@ function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
     session: session.asSession(),
     readUsage: overrides.readUsage ?? (async () => SNAPSHOT),
     ...(overrides.listSessions === undefined ? {} : { listSessions: overrides.listSessions }),
+    ...(overrides.migration === undefined ? {} : { migration: overrides.migration }),
   };
   const recordUsage = overrides.recordUsage ?? vi.fn(async (_costUsd: number) => SNAPSHOT);
   const ui = createPlainUi({ input, output, terminal });
@@ -587,6 +591,7 @@ function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
     ...(overrides.startupCommand === undefined ? {} : { startupCommand: overrides.startupCommand }),
     ...(overrides.readWorkspace === undefined ? {} : { readWorkspace: overrides.readWorkspace }),
     ...(overrides.resume === undefined ? {} : { resume: overrides.resume }),
+    ...(overrides.notices === undefined ? {} : { notices: overrides.notices }),
   });
   const plain = (): string => stripVTControlCharacters(state.written);
   return { input, state, plain, session, recordUsage, running, ui };
@@ -758,6 +763,25 @@ describe("createPlainUi run", () => {
   it("run은 실행 옵션의 resume으로 세션을 시작한다", async () => {
     const { session } = createRunUi({ resume: "abc" });
     expect(session.start).toHaveBeenCalledWith("abc");
+  });
+
+  it("--resume id는 옮기기가 진행 중이면 옮기는 중 줄을 보이고 끝난 뒤 시작한다", async () => {
+    let finish: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { plain, session } = createRunUi({ resume: "abc", migration: { inProgress: () => true, done } });
+    await vi.waitFor(() => expect(plain()).toContain("이전 대화를 옮기는 중이에요"));
+    expect(session.start).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(session.start).toHaveBeenCalledWith("abc"));
+  });
+
+  it("알림 채널로 온 줄을 출력한다", async () => {
+    const channel = createNoticeChannel();
+    const { plain } = createRunUi({ notices: channel });
+    channel.publish("이전 대화 2개를 옮기지 못했어요");
+    await vi.waitFor(() => expect(plain()).toContain("이전 대화 2개를 옮기지 못했어요"));
   });
 
   it("parentAgentId가 있는 서브에이전트와 그 도구는 부모 묶음 아래로 한 단계씩 더 들여쓴다", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { HELP_TEXT, parseInput, runCommand } from "../src/commands.js";
+import { HELP_TEXT, MIGRATING_MESSAGE, parseInput, runCommand, startSession } from "../src/commands.js";
 import { NO_PERSONA_MESSAGE } from "../src/persona/condition/report.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { CommandContext, ParsedInput } from "../src/commands.js";
@@ -143,6 +143,25 @@ describe("runCommand", () => {
     expect(printed).toEqual([`세션 ${VALID_ID}(으)로 이동했습니다 (이전 세션: sess-1)`]);
   });
 
+  it("/resume id는 옮기기가 진행 중이면 옮기는 중 줄을 보이고 끝난 뒤에 연다", async () => {
+    const { context, session, printed } = createContext();
+    let finish: () => void = () => undefined;
+    let running = true;
+    const done = new Promise<void>((resolve) => {
+      finish = () => {
+        running = false;
+        resolve();
+      };
+    });
+    const resuming = runCommand(command("resume", VALID_ID), { ...context, migration: { inProgress: () => running, done } });
+
+    await vi.waitFor(() => expect(printed).toEqual([MIGRATING_MESSAGE]));
+    expect(session.replace).not.toHaveBeenCalled();
+    finish();
+    await resuming;
+    expect(session.replace).toHaveBeenCalledWith(VALID_ID);
+  });
+
   it("/resume 인자가 세션 ID 형식이 아니면 replace를 부르지 않는다", async () => {
     const { context, session, printed } = createContext();
     await runCommand(command("resume", "abc"), context);
@@ -225,7 +244,7 @@ describe("runCommand", () => {
 
     it("이전 대화 옮기기가 끝나지 않았으면 목록 위에 옮기는 중 줄을 보이고 이미 옮긴 것만 고른다", async () => {
       const { context, printed, pickSession } = pickerContext(async () => undefined);
-      const migrating: CommandContext = { ...context, migrationInProgress: () => true };
+      const migrating: CommandContext = { ...context, migration: { inProgress: () => true, done: Promise.resolve() } };
 
       await runCommand(command("resume"), migrating);
 
@@ -235,7 +254,7 @@ describe("runCommand", () => {
 
     it("옮기기가 끝났으면 옮기는 중 줄이 없다", async () => {
       const { context, printed } = pickerContext(async () => undefined);
-      const done: CommandContext = { ...context, migrationInProgress: () => false };
+      const done: CommandContext = { ...context, migration: { inProgress: () => false, done: Promise.resolve() } };
 
       await runCommand(command("resume"), done);
 
@@ -639,5 +658,36 @@ describe("/growth", () => {
     await runCommand(command("growth", "undo g-1"), context);
     expect(printed).toHaveLength(1);
     expect(growth.undo).not.toHaveBeenCalled();
+  });
+});
+
+describe("startSession", () => {
+  function fakeSession() {
+    return { start: vi.fn(async (_resume?: string) => undefined) };
+  }
+
+  it("옮기기가 끝났거나 resume이 없으면 바로 시작한다", async () => {
+    const session = fakeSession();
+    const printed: string[] = [];
+    await startSession(session, undefined, { migration: { inProgress: () => true, done: new Promise(() => undefined) }, print: (t) => printed.push(t) });
+    expect(session.start).toHaveBeenCalledWith(undefined);
+    await startSession(session, "abc", { print: (t) => printed.push(t) });
+    expect(session.start).toHaveBeenLastCalledWith("abc");
+    expect(printed).toEqual([]);
+  });
+
+  it("--resume id는 옮기기가 진행 중이면 옮기는 중 줄을 보이고 끝난 뒤 시작한다", async () => {
+    const session = fakeSession();
+    const printed: string[] = [];
+    let finish: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const starting = startSession(session, "abc", { migration: { inProgress: () => true, done }, print: (t) => printed.push(t) });
+    await vi.waitFor(() => expect(printed).toEqual([MIGRATING_MESSAGE]));
+    expect(session.start).not.toHaveBeenCalled();
+    finish();
+    await starting;
+    expect(session.start).toHaveBeenCalledWith("abc");
   });
 });

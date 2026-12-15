@@ -10,7 +10,8 @@ import { buildBaseOptions } from "./config.js";
 import type { PermissionMode } from "./harness/events.js";
 import { createAnthropicModelClient } from "./harness/model/anthropic.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./harness/prompts.js";
-import { migrateSdkSessions } from "./harness/record/migrate.js";
+import { MIGRATE_FAILED_PREFIX, migrateSdkSessions } from "./harness/record/migrate.js";
+import type { MigrateResult } from "./harness/record/migrate.js";
 import { createRecordStore } from "./harness/record/store.js";
 import type { RecordStore } from "./harness/record/store.js";
 import type { Runner } from "./harness/runner.js";
@@ -21,6 +22,8 @@ import { openPersona } from "./persona/bootstrap.js";
 import { createConditionSheet } from "./persona/condition/create.js";
 import { createPersona } from "./persona/create.js";
 import type { PersonaGrowth } from "./persona/growth/commands.js";
+import type { MigrationProgress } from "./commands.js";
+import { createNoticeChannel } from "./ui/notices.js";
 import type { GrowthTools } from "./persona/growth/tools.js";
 import { findPersonaBySession } from "./persona/memory/memoryStore.js";
 import { validatePersonaFile } from "./persona/validateFile.js";
@@ -184,24 +187,48 @@ export function createChatSession(params: ChatSessionParams): HarnessSession {
   });
 }
 
-export interface MigrationStatus {
-  /** 아직 옮기는 중이면 true. /resume 목록 위 안내 줄에 쓴다. */
-  inProgress(): boolean;
-  /** 옮기기가 끝나면(실패 포함) resolve한다. reject하지 않는다. */
+export interface MigrationStatus extends MigrationProgress {
   done: Promise<void>;
 }
 
-/** 이전 대화 옮기기를 백그라운드로 돌린다. 화면 시작을 막지 않고, 던지면 경고 한 줄만 낸다. */
-export function startMigration(run: () => Promise<unknown>, onWarning: (message: string) => void): MigrationStatus {
+/** 옮기기 경고들을 한 줄로 줄인다. 세션별 실패는 개수로, 그 밖 경고는 첫 경고와 나머지 수로. */
+export function summarizeMigrationWarnings(warnings: readonly string[], failed: number): string | undefined {
+  const others = warnings.filter((warning) => !warning.startsWith(`${MIGRATE_FAILED_PREFIX} (`));
+  const parts: string[] = [];
+  if (failed > 0) parts.push(`이전 대화 ${failed}개를 옮기지 못했어요`);
+  const [first] = others;
+  if (first !== undefined) parts.push(others.length === 1 ? first : `${first} 외 경고 ${others.length - 1}건`);
+  return parts.length === 0 ? undefined : parts.join(" · ");
+}
+
+/**
+ * 이전 대화 옮기기를 백그라운드로 돌린다. 화면 시작을 막지 않는다.
+ * 옮기는 동안 난 경고는 모았다가 끝난 뒤 한 줄로 `notify`에 넘긴다(던지면 그 이유 한 줄).
+ */
+export function startMigration(
+  run: (onWarning: (message: string) => void) => Promise<MigrateResult>,
+  notify: (line: string) => void,
+): MigrationStatus {
   let running = true;
-  const done = run().then(
-    () => undefined,
-    (error: unknown) => onWarning(`이전 대화를 옮기지 못했어요: ${error instanceof Error ? error.message : String(error)}`),
+  const warnings: string[] = [];
+  const done = run((message) => warnings.push(message)).then(
+    (result) => summarizeMigrationWarnings(warnings, result.failed),
+    (error: unknown) => `${MIGRATE_FAILED_PREFIX}: ${error instanceof Error ? error.message : String(error)}`,
   );
-  const finished = done.then(() => {
+  const finished = done.then((line) => {
     running = false;
+    if (line !== undefined) notify(line);
   });
   return { inProgress: () => running, done: finished };
+}
+
+export const MIGRATING_BEFORE_EXIT_MESSAGE = "이전 대화를 옮기는 중이에요. 끝나면 종료합니다";
+
+/** 종료 전에 옮기기가 돌고 있으면 한 줄을 보이고 끝날 때까지 기다린다. 표시 파일까지 쓰고 끝내기 위해서다. */
+export async function waitForMigrationBeforeExit(migration: MigrationProgress, print: (line: string) => void): Promise<void> {
+  if (!migration.inProgress()) return;
+  print(MIGRATING_BEFORE_EXIT_MESSAGE);
+  await migration.done;
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
@@ -254,16 +281,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
   const modelClient = createAnthropicModelClient({ apiKey });
   const records = createRecordStore({ configDir: configDir(), onWarning: warn, clock: () => new Date() });
+  // 옮기기 경고는 끝난 뒤 한 줄로 화면에 보낸다. 화면이 닫힌 뒤면 종료 때 터미널에 낸다.
+  const notices = createNoticeChannel();
   const migration = startMigration(
-    () =>
+    (onWarning) =>
       migrateSdkSessions({
         claudeProjectsDir: join(homedir(), ".claude", "projects"),
         configDir: configDir(),
         records,
         findPersona: (sessionId) => findPersonaBySession(sessionId),
-        onWarning: warn,
+        onWarning,
       }),
-    warn,
+    (line) => notices.publish(line),
   );
   let persona: PersonaRuntime | undefined;
   let relationship: PersonaRelationship | undefined;
@@ -325,7 +354,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       session,
       readUsage: () => readUsage(),
       listSessions: () => loadSessionList({ cwd, records }),
-      migrationInProgress: () => migration.inProgress(),
+      migration,
       ...(persona === undefined
         ? {}
         : { showCondition: () => persona.conditionReport(), currentPersonaName: persona.snapshot().profile.name }),
@@ -356,7 +385,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     // 턴 비용은 하네스가 토큰×가격표로 추정한 값이다.
     recordUsage: (costUsd) => addUsage(costUsd),
     ...(persona === undefined ? {} : { persona }),
+    notices,
   });
+  await waitForMigrationBeforeExit(migration, warn);
+  for (const line of notices.drain()) {
+    warn(line);
+  }
   return 0;
 }
 

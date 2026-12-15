@@ -40,8 +40,8 @@ export interface CommandContext {
   print: (text: string) => void;
   /** 이 프로젝트의 세션 목록(최신순, 하네스 기록). 인자 없는 /resume에서 쓴다. */
   listSessions?: () => Promise<SessionListItem[]>;
-  /** 시작 때 띄운 이전 대화 옮기기가 아직 도는지. 돌면 /resume 목록 위에 안내 줄을 보인다. */
-  migrationInProgress?: () => boolean;
+  /** 시작 때 띄운 이전 대화 옮기기. 돌면 /resume 목록 위에 안내 줄을 보이고, /resume <id>는 끝난 뒤 연다. */
+  migration?: MigrationProgress;
   /** 목록에서 세션을 고르게 한다. 화면이 제공하고, 취소하면 undefined. */
   pickSession?: (items: SessionListItem[]) => Promise<string | undefined>;
   /** 명령에서 질문을 띄운다(/persona-create). 화면이 제공한다. */
@@ -62,8 +62,35 @@ export interface CommandContext {
   commandSignal?: AbortSignal;
 }
 
+/** 이전 대화 옮기기의 진행. */
+export interface MigrationProgress {
+  inProgress(): boolean;
+  /** 끝나면(실패 포함) resolve한다. reject하지 않는다. */
+  done: Promise<unknown>;
+}
+
 const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
 export const MIGRATING_MESSAGE = "이전 대화를 옮기는 중이에요";
+
+/** 옮기기가 돌면 안내 줄을 보이고 끝날 때까지 기다린다. 옮기는 중인 기록을 여는 일을 막는다. */
+async function waitForMigration(migration: MigrationProgress | undefined, print: (text: string) => void): Promise<void> {
+  if (migration?.inProgress() !== true) return;
+  print(MIGRATING_MESSAGE);
+  await migration.done;
+}
+
+/** 화면이 세션을 시작한다. --resume <id>는 옮기기가 끝난 뒤 연다. */
+export async function startSession(
+  session: { start(resume?: string): Promise<void> },
+  resume: string | undefined,
+  context: { migration?: MigrationProgress; print: (text: string) => void },
+): Promise<void> {
+  // 옮기기 중이 아니면 기다리지 않고 바로 시작한다(첫 await 전이라 같은 틱에 부른다).
+  if (resume !== undefined && context.migration?.inProgress() === true) {
+    await waitForMigration(context.migration, context.print);
+  }
+  await session.start(resume);
+}
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODEL_HINT = "바꾸려면: /model <ID>";
 const MODE_HINT = "바꾸려면: /mode <이름> · Shift+Tab";
@@ -190,6 +217,7 @@ function withPreviousSession(message: string, previousSessionId: string): string
 }
 
 async function resumeSession(context: CommandContext, sessionId: string): Promise<void> {
+  await waitForMigration(context.migration, context.print);
   const previousSessionId = context.session.sessionId;
   context.print(
     await runMutation(
@@ -313,7 +341,7 @@ async function pickAndResume(context: CommandContext): Promise<void> {
     return;
   }
   // 옮기기가 끝나기 전에는 이미 옮긴 기록만 목록에 있다.
-  if (context.migrationInProgress?.() === true) {
+  if (context.migration?.inProgress() === true) {
     print(MIGRATING_MESSAGE);
   }
   if (items.length === 0) {

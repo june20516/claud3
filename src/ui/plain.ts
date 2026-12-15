@@ -1,6 +1,6 @@
 import { createInterface, emitKeypressEvents } from "node:readline";
 import { styleText } from "node:util";
-import { parseInput, runCommand } from "../commands.js";
+import { parseInput, runCommand, startSession } from "../commands.js";
 import { formatDiffSummary, formatToolDiff } from "../diffView.js";
 import type { HarnessEvent, PermissionMode, TodoStatus, TokenUsage } from "../harness/events.js";
 import type {
@@ -494,7 +494,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
 
   const run = (
     session: HarnessSession,
-    { commandContext, recordUsage, startupCommand, readWorkspace, resume }: UiRunOptions,
+    { commandContext, recordUsage, startupCommand, readWorkspace, resume, notices }: UiRunOptions,
   ): Promise<void> =>
     new Promise((resolve) => {
       activeSession = session;
@@ -560,6 +560,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
           redrawPromptIfIdle();
         }
         if (event.type === "session_closed") {
+          unsubscribeNotices();
           rl.close();
           resolve();
         }
@@ -647,7 +648,15 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         });
       }
 
-      void session.start(resume);
+      const unsubscribeNotices =
+        notices?.subscribe((text) => {
+          write(`\n${styleText("yellow", text)}\n`);
+          redrawPromptIfIdle();
+        }) ?? (() => undefined);
+      void startSession(session, resume, {
+        ...(commandContext.migration === undefined ? {} : { migration: commandContext.migration }),
+        print: (text) => write(`${styleText("dim", text)}\n`),
+      });
       if (startupCommand === undefined) {
         rl.prompt();
       } else {
