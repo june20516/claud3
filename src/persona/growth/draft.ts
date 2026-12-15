@@ -1,18 +1,16 @@
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import { ModelCallError } from "../../harness/model/client.js";
+import type { ModelClient } from "../../harness/model/client.js";
 import { isRecord } from "../guards.js";
 import type { Experience } from "../memory/experience.js";
-import { OneShotQueryError, runStructuredQuery } from "../oneShot.js";
-import type { OneShotQueryFn } from "../oneShot.js";
 import type { PersonaProfile } from "../profile.js";
 import { formatMemoryDate } from "../prompt.js";
-import { PROPOSAL_MAX_TURNS, PROPOSAL_MODEL } from "../relationship/proposal.js";
+import { PROPOSAL_MAX_TOKENS, PROPOSAL_MODEL } from "../relationship/proposal.js";
 import { sliceChars } from "../text.js";
 import {
   GROWTH_DRAFT_MEMORIES,
   GROWTH_EVIDENCE_MAX,
   GROWTH_NOTE_MAX,
   GROWTH_RECENT_HISTORY,
-  PROPOSAL_BUDGET_USD,
   PROPOSAL_TIMEOUT_MS,
 } from "../tuning.js";
 import { LIST_PATHS, TEXT_PATHS, describeItem, describeOp, pathLabel, readList, readText } from "./changes.js";
@@ -188,12 +186,11 @@ export function parseGrowthDraft(output: unknown): GrowthDraftOutput | undefined
 export type GrowthDraftModel = (input: GrowthDraftInput, signal?: AbortSignal) => Promise<GrowthDraftOutput>;
 
 /**
- * 도구 없이, 사용자 설정과 격리한 Haiku 호출. PROPOSAL_TIMEOUT_MS가 지나거나 signal이 abort되면 중단한다.
+ * Haiku 구조화 호출. PROPOSAL_TIMEOUT_MS가 지나거나 signal이 abort되면 중단한다.
  * 비용은 성공·실패 모두 알린다.
  */
 export function createGrowthDraftModel(
-  queryFn: OneShotQueryFn,
-  env: Record<string, string | undefined>,
+  modelClient: ModelClient,
   onCost: (usd: number) => void,
 ): GrowthDraftModel {
   return async (input, signal) => {
@@ -202,25 +199,20 @@ export function createGrowthDraftModel(
     const timer = setTimeout(abort, PROPOSAL_TIMEOUT_MS);
     if (signal?.aborted) abort();
     signal?.addEventListener("abort", abort, { once: true });
-    const options: Options = {
-      model: PROPOSAL_MODEL,
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: PROPOSAL_MAX_TURNS,
-      maxBudgetUsd: PROPOSAL_BUDGET_USD,
-      env,
-      abortController,
-      outputFormat: { type: "json_schema", schema: GROWTH_DRAFT_SCHEMA },
-    };
     try {
-      const result = await runStructuredQuery(queryFn, buildGrowthDraftPrompt(input), options);
+      const result = await modelClient.structured({
+        model: PROPOSAL_MODEL,
+        prompt: buildGrowthDraftPrompt(input),
+        schema: GROWTH_DRAFT_SCHEMA,
+        maxTokens: PROPOSAL_MAX_TOKENS,
+        signal: abortController.signal,
+      });
       onCost(result.costUsd);
-      const draft = parseGrowthDraft(result.output);
+      const draft = parseGrowthDraft(result.value);
       if (draft === undefined) throw new Error("성장 초안 형식이 맞지 않습니다");
       return draft;
     } catch (error) {
-      if (error instanceof OneShotQueryError) onCost(error.costUsd);
+      if (error instanceof ModelCallError) onCost(error.costUsd);
       throw error;
     } finally {
       clearTimeout(timer);

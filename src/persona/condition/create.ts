@@ -1,21 +1,19 @@
 import { access } from "node:fs/promises";
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import { ModelCallError } from "../../harness/model/client.js";
+import type { ModelClient } from "../../harness/model/client.js";
 import { askOne, errorReason, linkedAbortController } from "../create.js";
 import type { PersonaCreateIo } from "../create.js";
-import { OneShotQueryError, runStructuredQuery } from "../oneShot.js";
-import type { OneShotQueryFn } from "../oneShot.js";
 import type { PersonaProfile } from "../profile.js";
 import { DIRECTIONS, isValidPersonaName } from "../profile.js";
 import { DIRECTION_LABELS } from "../prompt.js";
 import { loadProfile, personasDir } from "../store.js";
-import { SHEET_BUDGET_USD, SHEET_TIMEOUT_MS } from "../tuning.js";
+import { SHEET_TIMEOUT_MS } from "../tuning.js";
 import { CONDITION_SHEET_DRAFT_SCHEMA, validateConditionSheetDraft } from "./sheet.js";
 import type { ConditionSheet, ConditionSheetDraft, WeekdayKey } from "./sheet.js";
 import { conditionSheetPath, deleteConditionState, saveConditionSheet } from "./store.js";
 
 export interface ConditionCreateDeps {
-  queryFn: OneShotQueryFn;
-  env: Record<string, string | undefined>;
+  modelClient: ModelClient;
   onCost: (usd: number) => void;
   clock: () => Date;
   /** 인격 디렉터리. 기본값은 personasDir(). */
@@ -25,8 +23,8 @@ export interface ConditionCreateDeps {
 }
 
 const SHEET_MODEL = "claude-haiku-5-5";
-/** 구조화 출력은 내부 도구 호출로 끝나므로 1턴으로는 모자랄 수 있다. */
-const SHEET_MAX_TURNS = 3;
+/** 시트 초안 한 번의 출력 토큰 한도 */
+const SHEET_MAX_TOKENS = 4096;
 /** 첫 생성과 검증 실패 뒤 다시 요청 한 번. */
 const GENERATION_ATTEMPTS = 2;
 const CANCELLED = "컨디션 시트 만들기를 취소했어요";
@@ -101,31 +99,22 @@ async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: 
       timedOut = true;
       abortController.abort();
     }, SHEET_TIMEOUT_MS);
-    const options: Options = {
-      model: SHEET_MODEL,
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: SHEET_MAX_TURNS,
-      maxBudgetUsd: SHEET_BUDGET_USD,
-      env: deps.env,
-      abortController,
-      outputFormat: { type: "json_schema", schema: CONDITION_SHEET_DRAFT_SCHEMA },
-    };
     try {
-      const { output, costUsd } = await runStructuredQuery(
-        deps.queryFn,
-        reason === "" ? prompt : `${prompt}\n이전 출력의 문제: ${reason}`,
-        options,
-      );
+      const { value, costUsd } = await deps.modelClient.structured({
+        model: SHEET_MODEL,
+        prompt: reason === "" ? prompt : `${prompt}\n이전 출력의 문제: ${reason}`,
+        schema: CONDITION_SHEET_DRAFT_SCHEMA,
+        maxTokens: SHEET_MAX_TOKENS,
+        signal: abortController.signal,
+      });
       deps.onCost(costUsd);
-      const validation = validateConditionSheetDraft(output);
+      const validation = validateConditionSheetDraft(value);
       if (validation.ok) {
         return { ok: true, draft: validation.value };
       }
       reason = validation.issues[0] ?? "형식이 올바르지 않습니다";
     } catch (error) {
-      if (error instanceof OneShotQueryError) {
+      if (error instanceof ModelCallError) {
         deps.onCost(error.costUsd);
       }
       return { ok: false, reason: timedOut ? TIMEOUT_REASON : errorReason(error) };

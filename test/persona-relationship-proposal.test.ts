@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Experience } from "../src/persona/memory/experience.js";
-import { OneShotQueryError } from "../src/persona/oneShot.js";
+import { ModelCallError } from "../src/harness/model/client.js";
+import { fakeModelClient, hangingModelClient } from "./fakeModelClient.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import { emptyRelationshipFile } from "../src/persona/relationship/ledger.js";
 import type { RelationshipFile, StageProposal } from "../src/persona/relationship/ledger.js";
@@ -24,7 +24,7 @@ import {
 } from "../src/persona/relationship/proposal.js";
 import type { StageProposalInput } from "../src/persona/relationship/proposal.js";
 import { DEFAULT_RELATIONSHIP_RULES } from "../src/persona/relationship/rules.js";
-import { PROPOSAL_BUDGET_USD, PROPOSAL_TIMEOUT_MS } from "../src/persona/tuning.js";
+import { PROPOSAL_TIMEOUT_MS } from "../src/persona/tuning.js";
 
 const PROFILE = JSON.parse(
   readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),
@@ -254,101 +254,58 @@ describe("createStageProposalModel", () => {
     request: null,
   };
 
-  function resultMessage(fields: Record<string, unknown>): SDKMessage {
-    return { type: "result", ...fields } as unknown as SDKMessage;
-  }
-
-  it("Global Constraints의 옵션으로 부르고 성공 비용을 알린다", async () => {
-    let seen: Options | undefined;
-    let seenPrompt: unknown;
-    const queryFn = (params: { prompt: string; options: Options }) => {
-      seen = params.options;
-      seenPrompt = params.prompt;
-      return (async function* () {
-        yield resultMessage({ subtype: "success", structured_output: { text: "서술", evidence: ["a"] }, total_cost_usd: 0.01 });
-      })();
-    };
+  it("Haiku·단계 서술 토큰 한도·schema로 부르고 성공 비용을 알린다", async () => {
+    const { client, requests } = fakeModelClient({ value: { text: "서술", evidence: ["a"] }, costUsd: 0.01 });
     const costs: number[] = [];
-    const draft = await createStageProposalModel(queryFn, { K: "v" }, (usd) => costs.push(usd))(input);
-    expect(seenPrompt).toBe(buildStageProposalPrompt(input));
+    const draft = await createStageProposalModel(client, (usd) => costs.push(usd))(input);
     expect(draft).toEqual({ text: "서술", evidence: ["a"] });
     expect(costs).toEqual([0.01]);
-    expect(seen).toMatchObject({
+    expect(requests[0]).toMatchObject({
       model: "claude-haiku-5-5",
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: 3,
-      maxBudgetUsd: PROPOSAL_BUDGET_USD,
-      env: { K: "v" },
-      outputFormat: { type: "json_schema", schema: STAGE_PROPOSAL_SCHEMA },
+      prompt: buildStageProposalPrompt(input),
+      schema: STAGE_PROPOSAL_SCHEMA,
+      maxTokens: 2048,
     });
-    expect(seen?.abortController).toBeInstanceOf(AbortController);
+    expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("실패한 호출의 비용도 알린다", async () => {
-    const queryFn = () =>
-      (async function* () {
-        yield resultMessage({ subtype: "error_max_turns", total_cost_usd: 0.03 });
-      })();
+    const { client } = fakeModelClient({ failure: "max_tokens", costUsd: 0.03 });
     const costs: number[] = [];
-    await expect(createStageProposalModel(queryFn, {}, (usd) => costs.push(usd))(input)).rejects.toBeInstanceOf(
-      OneShotQueryError,
-    );
+    await expect(createStageProposalModel(client, (usd) => costs.push(usd))(input)).rejects.toBeInstanceOf(ModelCallError);
     expect(costs).toEqual([0.03]);
   });
 
   it("해석할 수 없는 출력이면 던진다", async () => {
-    const queryFn = () =>
-      (async function* () {
-        yield resultMessage({ subtype: "success", structured_output: { text: "" }, total_cost_usd: 0 });
-      })();
-    await expect(createStageProposalModel(queryFn, {}, () => {})(input)).rejects.toThrow("단계 서술 형식이 맞지 않습니다");
+    const { client } = fakeModelClient({ value: { text: "" }, costUsd: 0 });
+    await expect(createStageProposalModel(client, () => {})(input)).rejects.toThrow("단계 서술 형식이 맞지 않습니다");
   });
 
   it("넘긴 signal이 abort되면 호출을 abort한다", async () => {
-    let controller: AbortController | undefined;
-    const queryFn = (params: { prompt: string; options: Options }) => {
-      controller = params.options.abortController;
-      return (async function* () {
-        await new Promise<never>(() => {});
-      })();
-    };
+    const { client, requests } = hangingModelClient();
     const outer = new AbortController();
-    void createStageProposalModel(queryFn, {}, () => {})(input, outer.signal);
-    await vi.waitFor(() => expect(controller).toBeDefined());
-    expect(controller?.signal.aborted).toBe(false);
+    void createStageProposalModel(client, () => {})(input, outer.signal);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]!.signal?.aborted).toBe(false);
     outer.abort();
-    expect(controller?.signal.aborted).toBe(true);
+    expect(requests[0]!.signal?.aborted).toBe(true);
   });
 
   it("이미 abort된 signal이면 시작부터 abort된 상태로 부른다", async () => {
-    let controller: AbortController | undefined;
-    const queryFn = (params: { prompt: string; options: Options }) => {
-      controller = params.options.abortController;
-      return (async function* () {
-        yield resultMessage({ subtype: "success", structured_output: { text: "서술", evidence: [] }, total_cost_usd: 0 });
-      })();
-    };
+    const { client, requests } = fakeModelClient({ value: { text: "서술", evidence: [] }, costUsd: 0 });
     const outer = new AbortController();
     outer.abort();
-    await createStageProposalModel(queryFn, {}, () => {})(input, outer.signal).catch(() => undefined);
-    expect(controller?.signal.aborted).toBe(true);
+    await createStageProposalModel(client, () => {})(input, outer.signal).catch(() => undefined);
+    expect(requests[0]!.signal?.aborted).toBe(true);
   });
 
   it("시간 제한이 지나면 abort한다", async () => {
     vi.useFakeTimers();
-    let controller: AbortController | undefined;
-    const queryFn = (params: { prompt: string; options: Options }) => {
-      controller = params.options.abortController;
-      return (async function* () {
-        await new Promise<never>(() => {});
-      })();
-    };
-    void createStageProposalModel(queryFn, {}, () => {})(input);
+    const { client, requests } = hangingModelClient();
+    void createStageProposalModel(client, () => {})(input);
     await vi.advanceTimersByTimeAsync(PROPOSAL_TIMEOUT_MS - 1);
-    expect(controller?.signal.aborted).toBe(false);
+    expect(requests[0]!.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(controller?.signal.aborted).toBe(true);
+    expect(requests[0]!.signal?.aborted).toBe(true);
   });
 });

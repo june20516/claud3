@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LIST_PATHS, TEXT_PATHS, pathLabel } from "../src/persona/growth/changes.js";
 import type { ChangeSet, GrowthEvent } from "../src/persona/growth/ledger.js";
@@ -18,10 +17,11 @@ import {
 import type { GrowthDraftInput } from "../src/persona/growth/draft.js";
 import { DEFAULT_GROWTH_RULES } from "../src/persona/growth/rules.js";
 import type { Experience } from "../src/persona/memory/experience.js";
-import { OneShotQueryError } from "../src/persona/oneShot.js";
+import { ModelCallError } from "../src/harness/model/client.js";
+import { fakeModelClient, hangingModelClient } from "./fakeModelClient.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import { formatMemoryDate } from "../src/persona/prompt.js";
-import { GROWTH_DRAFT_MEMORIES, GROWTH_EVIDENCE_MAX, GROWTH_RECENT_HISTORY, PROPOSAL_BUDGET_USD, PROPOSAL_TIMEOUT_MS } from "../src/persona/tuning.js";
+import { GROWTH_DRAFT_MEMORIES, GROWTH_EVIDENCE_MAX, GROWTH_RECENT_HISTORY, PROPOSAL_TIMEOUT_MS } from "../src/persona/tuning.js";
 
 const PROFILE = JSON.parse(
   readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),
@@ -231,87 +231,50 @@ describe("createGrowthDraftModel", () => {
   const input: GrowthDraftInput = { profile: PROFILE, memories: [], stageText: null, recent: [], maxOps: 3 };
   const OK = { change: true, note: "달라졌어요", ops: [], evidence: ["e1"] };
 
-  function resultMessage(fields: Record<string, unknown>): SDKMessage {
-    return { type: "result", ...fields } as unknown as SDKMessage;
-  }
-
-  it("Global Constraints의 옵션으로 부르고 성공 비용을 알린다", async () => {
-    let seen: Options | undefined;
-    let seenPrompt: unknown;
-    const queryFn = (params: { prompt: string; options: Options }) => {
-      seen = params.options;
-      seenPrompt = params.prompt;
-      return (async function* () {
-        yield resultMessage({ subtype: "success", structured_output: OK, total_cost_usd: 0.01 });
-      })();
-    };
+  it("Haiku·성장 초안 토큰 한도·schema로 부르고 성공 비용을 알린다", async () => {
+    const { client, requests } = fakeModelClient({ value: OK, costUsd: 0.01 });
     const costs: number[] = [];
-    const draft = await createGrowthDraftModel(queryFn, { K: "v" }, (usd) => costs.push(usd))(input);
-    expect(seenPrompt).toBe(buildGrowthDraftPrompt(input));
+    const draft = await createGrowthDraftModel(client, (usd) => costs.push(usd))(input);
     expect(draft).toEqual(OK);
     expect(costs).toEqual([0.01]);
-    expect(seen).toMatchObject({
+    expect(requests[0]).toMatchObject({
       model: "claude-haiku-5-5",
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: 3,
-      maxBudgetUsd: PROPOSAL_BUDGET_USD,
-      env: { K: "v" },
-      outputFormat: { type: "json_schema", schema: GROWTH_DRAFT_SCHEMA },
+      prompt: buildGrowthDraftPrompt(input),
+      schema: GROWTH_DRAFT_SCHEMA,
+      maxTokens: 2048,
     });
-    expect(seen?.abortController).toBeInstanceOf(AbortController);
+    expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("실패한 호출의 비용도 알린다", async () => {
-    const queryFn = () =>
-      (async function* () {
-        yield resultMessage({ subtype: "error_max_turns", total_cost_usd: 0.03 });
-      })();
+    const { client } = fakeModelClient({ failure: "max_tokens", costUsd: 0.03 });
     const costs: number[] = [];
-    await expect(createGrowthDraftModel(queryFn, {}, (usd) => costs.push(usd))(input)).rejects.toBeInstanceOf(
-      OneShotQueryError,
-    );
+    await expect(createGrowthDraftModel(client, (usd) => costs.push(usd))(input)).rejects.toBeInstanceOf(ModelCallError);
     expect(costs).toEqual([0.03]);
   });
 
   it("해석할 수 없는 출력이면 던진다", async () => {
-    const queryFn = () =>
-      (async function* () {
-        yield resultMessage({ subtype: "success", structured_output: { note: "x" }, total_cost_usd: 0 });
-      })();
-    await expect(createGrowthDraftModel(queryFn, {}, () => {})(input)).rejects.toThrow("성장 초안 형식이 맞지 않습니다");
+    const { client } = fakeModelClient({ value: { note: "x" }, costUsd: 0 });
+    await expect(createGrowthDraftModel(client, () => {})(input)).rejects.toThrow("성장 초안 형식이 맞지 않습니다");
   });
 
   it("넘긴 signal이 abort되면 호출을 abort한다", async () => {
-    let controller: AbortController | undefined;
-    const queryFn = (params: { prompt: string; options: Options }) => {
-      controller = params.options.abortController;
-      return (async function* () {
-        await new Promise<never>(() => {});
-      })();
-    };
+    const { client, requests } = hangingModelClient();
     const outer = new AbortController();
-    void createGrowthDraftModel(queryFn, {}, () => {})(input, outer.signal);
-    await vi.waitFor(() => expect(controller).toBeDefined());
-    expect(controller?.signal.aborted).toBe(false);
+    void createGrowthDraftModel(client, () => {})(input, outer.signal);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]!.signal?.aborted).toBe(false);
     outer.abort();
-    expect(controller?.signal.aborted).toBe(true);
+    expect(requests[0]!.signal?.aborted).toBe(true);
   });
 
   it("시간 제한이 지나면 abort한다", async () => {
     vi.useFakeTimers();
-    let controller: AbortController | undefined;
-    const queryFn = (params: { prompt: string; options: Options }) => {
-      controller = params.options.abortController;
-      return (async function* () {
-        await new Promise<never>(() => {});
-      })();
-    };
-    void createGrowthDraftModel(queryFn, {}, () => {})(input);
+    const { client, requests } = hangingModelClient();
+    void createGrowthDraftModel(client, () => {})(input);
     await vi.advanceTimersByTimeAsync(PROPOSAL_TIMEOUT_MS - 1);
-    expect(controller?.signal.aborted).toBe(false);
+    expect(requests[0]!.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(controller?.signal.aborted).toBe(true);
+    expect(requests[0]!.signal?.aborted).toBe(true);
   });
 });

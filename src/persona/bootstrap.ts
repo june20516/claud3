@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ModelClient } from "../harness/model/client.js";
 import { createReactionJudge, createToneJudge } from "./actions.js";
 import { selectStartupMemories } from "./memory/experience.js";
 import type { Experience } from "./memory/experience.js";
@@ -27,7 +28,6 @@ import { createGrowthTools } from "./growth/tools.js";
 import type { GrowthTools } from "./growth/tools.js";
 import { createGrowthTracker } from "./growth/tracker.js";
 import type { GrowthTracker } from "./growth/tracker.js";
-import type { OneShotQueryFn } from "./oneShot.js";
 import { isValidPersonaName } from "./profile.js";
 import type { PersonaProfile } from "./profile.js";
 import { createPersonaRuntime } from "./runtime.js";
@@ -48,8 +48,8 @@ import { createSystemSignalSources } from "./signals.js";
 import { listPersonas, loadMood, loadProfile, personasDir, profilePath, saveMood } from "./store.js";
 
 export interface OpenPersonaDeps {
-  queryFn: OneShotQueryFn;
-  env: Record<string, string | undefined>;
+  /** 인격 기능의 짧은 구조화 호출(대상 판단, 기억 기록 등) */
+  modelClient: ModelClient;
   onCost: (usd: number) => void;
   onWarning: (message: string) => void;
   clock?: () => Date;
@@ -161,7 +161,7 @@ async function openRelationship(
       initialFile: file,
       rules,
       update: (mutate) => updateRelationship(name, rules, mutate, dir),
-      model: createStageProposalModel(deps.queryFn, deps.env, deps.onCost),
+      model: createStageProposalModel(deps.modelClient, deps.onCost),
       experiences,
       clock: deps.clock ?? (() => new Date()),
       onWarning: deps.onWarning,
@@ -235,7 +235,7 @@ async function openGrowth(
     rules,
     update: (mutate) => updateGrowth(name, mutate, dir),
     syncCurrent: (plan) => syncCurrentProfile(name, plan, dir),
-    model: createGrowthDraftModel(deps.queryFn, deps.env, deps.onCost),
+    model: createGrowthDraftModel(deps.modelClient, deps.onCost),
     experiences,
     stageText,
     clock: deps.clock ?? (() => new Date()),
@@ -312,8 +312,8 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
     initialState: state,
     saveMood: (next: MoodState) => saveMood(name, next, dir),
     signalSources: createSystemSignalSources,
-    judge: createReactionJudge(deps.queryFn, deps.env, deps.onCost),
-    toneJudge: createToneJudge(deps.queryFn, deps.env, deps.onCost),
+    judge: createReactionJudge(deps.modelClient, deps.onCost),
+    toneJudge: createToneJudge(deps.modelClient, deps.onCost),
     clock,
     onWarning: deps.onWarning,
     condition,
@@ -360,7 +360,7 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
     profile: growth.profile,
     initialFile: memories.file,
     readMessages: deps.readMessages ?? ((sessionId, cwd) => getSessionMessages(sessionId, { dir: cwd })),
-    model: createRecordModel(deps.queryFn, deps.env),
+    model: createRecordModel(deps.modelClient),
     save: (file) => saveMemories(name, file, dir, clock()),
     reload: () => readMemories(name, dir),
     moodContext: () => runtime?.moodContext() ?? { reasons: [], markers: [] },

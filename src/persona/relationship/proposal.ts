@@ -1,13 +1,11 @@
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import { ModelCallError } from "../../harness/model/client.js";
+import type { ModelClient } from "../../harness/model/client.js";
 import { isRecord } from "../guards.js";
 import type { Experience } from "../memory/experience.js";
-import { OneShotQueryError, runStructuredQuery } from "../oneShot.js";
-import type { OneShotQueryFn } from "../oneShot.js";
 import type { PersonaProfile } from "../profile.js";
 import { formatMemoryDate } from "../prompt.js";
 import { sliceChars } from "../text.js";
 import {
-  PROPOSAL_BUDGET_USD,
   PROPOSAL_TIMEOUT_MS,
   STAGE_EVIDENCE_MAX,
   STAGE_PROPOSAL_MAX_FAILURES,
@@ -17,8 +15,8 @@ import {
 import type { ApprovedStage, RelationshipFile, StageProposal } from "./ledger.js";
 
 export const PROPOSAL_MODEL = "claude-haiku-5-5";
-/** 구조화 출력은 내부 도구 호출로 끝나므로 1턴으로는 모자랄 수 있다(기억 기록기와 같다). */
-export const PROPOSAL_MAX_TURNS = 3;
+/** 단계 서술·성장 초안 한 번의 출력 토큰 한도 */
+export const PROPOSAL_MAX_TOKENS = 2048;
 
 // ---- 단계 상태 도우미 (순수) ----
 
@@ -189,12 +187,11 @@ export function parseStageProposal(output: unknown): StageProposalDraft | undefi
 export type StageProposalModel = (input: StageProposalInput, signal?: AbortSignal) => Promise<StageProposalDraft>;
 
 /**
- * 도구 없이, 사용자 설정과 격리한 Haiku 호출. PROPOSAL_TIMEOUT_MS가 지나거나 signal이 abort되면 중단한다.
+ * Haiku 구조화 호출. PROPOSAL_TIMEOUT_MS가 지나거나 signal이 abort되면 중단한다.
  * 비용은 성공·실패 모두 알린다.
  */
 export function createStageProposalModel(
-  queryFn: OneShotQueryFn,
-  env: Record<string, string | undefined>,
+  modelClient: ModelClient,
   onCost: (usd: number) => void,
 ): StageProposalModel {
   return async (input, signal) => {
@@ -203,25 +200,20 @@ export function createStageProposalModel(
     const timer = setTimeout(abort, PROPOSAL_TIMEOUT_MS);
     if (signal?.aborted) abort();
     signal?.addEventListener("abort", abort, { once: true });
-    const options: Options = {
-      model: PROPOSAL_MODEL,
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: PROPOSAL_MAX_TURNS,
-      maxBudgetUsd: PROPOSAL_BUDGET_USD,
-      env,
-      abortController,
-      outputFormat: { type: "json_schema", schema: STAGE_PROPOSAL_SCHEMA },
-    };
     try {
-      const result = await runStructuredQuery(queryFn, buildStageProposalPrompt(input), options);
+      const result = await modelClient.structured({
+        model: PROPOSAL_MODEL,
+        prompt: buildStageProposalPrompt(input),
+        schema: STAGE_PROPOSAL_SCHEMA,
+        maxTokens: PROPOSAL_MAX_TOKENS,
+        signal: abortController.signal,
+      });
       onCost(result.costUsd);
-      const draft = parseStageProposal(result.output);
+      const draft = parseStageProposal(result.value);
       if (draft === undefined) throw new Error("단계 서술 형식이 맞지 않습니다");
       return draft;
     } catch (error) {
-      if (error instanceof OneShotQueryError) onCost(error.costUsd);
+      if (error instanceof ModelCallError) onCost(error.costUsd);
       throw error;
     } finally {
       clearTimeout(timer);

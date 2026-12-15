@@ -1,7 +1,6 @@
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import { ModelCallError } from "../harness/model/client.js";
+import type { ModelClient } from "../harness/model/client.js";
 import type { LearnedReaction, MoodEvent, MoodState } from "./mood.js";
-import { OneShotQueryError, runStructuredQuery } from "./oneShot.js";
-import type { OneShotQueryFn } from "./oneShot.js";
 import { DIRECTIONS } from "./profile.js";
 import type { PersonaProfile } from "./profile.js";
 import { isRecord } from "./guards.js";
@@ -12,7 +11,8 @@ import { ACTION_LINE_PATTERN, JUDGE_TIMEOUT_MS, MAX_JUDGED_ACTIONS, REACTION_LIM
 
 const CODE_FENCE = "```";
 const JUDGE_MODEL = "claude-haiku-5-5";
-const ONE_SHOT_MAX_TURNS = 3;
+/** 짧은 판단(반응·대상) 한 번의 출력 토큰 한도 */
+const JUDGE_MAX_TOKENS = 512;
 
 /** 한 줄을 읽어 코드 블록 상태를 갱신하고, 코드 블록 밖의 행동 줄이면 안쪽 문장을 돌려준다. */
 function readLine(line: string, state: { inCodeBlock: boolean }): string | undefined {
@@ -190,50 +190,36 @@ function parseJudgeOutput(output: unknown): { stress: number; dopamine: number; 
 }
 
 /**
- * Haiku 한 번으로 묻고 구조화 출력을 돌려준다. 도구 없이, 사용자 설정(hook·플러그인)과 격리해 부른다.
+ * Haiku 한 번으로 묻고 구조화 출력을 돌려준다.
  * 실패해도 쓴 비용은 기록한다. 실패한 판단은 기억하지 않아 다음에 다시 판단하므로 빠뜨리면 계속 샌다.
  */
 async function askHaiku(
-  queryFn: OneShotQueryFn,
-  env: Record<string, string | undefined>,
+  modelClient: ModelClient,
   onCost: (usd: number) => void,
   request: { prompt: string; schema: Record<string, unknown>; signal: AbortSignal },
 ): Promise<unknown> {
-  const abortController = new AbortController();
-  request.signal.addEventListener("abort", () => abortController.abort(), { once: true });
-  const options: Options = {
-    model: JUDGE_MODEL,
-    tools: [],
-    settingSources: [],
-    // one-shot 세션이 /resume 목록에 남지 않게 한다.
-    persistSession: false,
-    // 구조화 출력은 내부 도구 호출로 끝나므로 1턴으로는 모자랄 수 있다.
-    maxTurns: ONE_SHOT_MAX_TURNS,
-    env,
-    abortController,
-    outputFormat: { type: "json_schema", schema: request.schema },
-  };
-  let result: Awaited<ReturnType<typeof runStructuredQuery>>;
   try {
-    result = await runStructuredQuery(queryFn, request.prompt, options);
+    const result = await modelClient.structured({
+      model: JUDGE_MODEL,
+      prompt: request.prompt,
+      schema: request.schema,
+      maxTokens: JUDGE_MAX_TOKENS,
+      signal: request.signal,
+    });
+    onCost(result.costUsd);
+    return result.value;
   } catch (error) {
-    if (error instanceof OneShotQueryError) {
+    if (error instanceof ModelCallError) {
       onCost(error.costUsd);
     }
     throw error;
   }
-  onCost(result.costUsd);
-  return result.output;
 }
 
 /** Haiku 한 번으로 반응을 판단한다. */
-export function createReactionJudge(
-  queryFn: OneShotQueryFn,
-  env: Record<string, string | undefined>,
-  onCost: (usd: number) => void,
-): ReactionJudge {
+export function createReactionJudge(modelClient: ModelClient, onCost: (usd: number) => void): ReactionJudge {
   return async ({ profile, state, action, signal }) => {
-    const output = await askHaiku(queryFn, env, onCost, {
+    const output = await askHaiku(modelClient, onCost, {
       prompt: buildJudgePrompt(profile, state, action),
       schema: REACTION_SCHEMA,
       signal,
@@ -342,13 +328,9 @@ function parseToneOutput(output: unknown, candidates: ToneCandidates): ToneVerdi
 }
 
 /** Haiku 한 번으로 칭찬·욕의 대상을 판단한다. */
-export function createToneJudge(
-  queryFn: OneShotQueryFn,
-  env: Record<string, string | undefined>,
-  onCost: (usd: number) => void,
-): ToneJudge {
+export function createToneJudge(modelClient: ModelClient, onCost: (usd: number) => void): ToneJudge {
   return async ({ profile, prompt, recentPrompts, candidates, signal }) => {
-    const output = await askHaiku(queryFn, env, onCost, {
+    const output = await askHaiku(modelClient, onCost, {
       prompt: buildTonePrompt(profile, prompt, recentPrompts, candidates),
       schema: toneSchema(candidates),
       signal,

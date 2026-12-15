@@ -1,11 +1,10 @@
-import type { Options, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import { ModelCallError } from "../../harness/model/client.js";
+import type { ModelClient } from "../../harness/model/client.js";
 import type { MoodReason } from "../mood.js";
-import { OneShotQueryError, runStructuredQuery } from "../oneShot.js";
-import type { OneShotQueryFn, OneShotResult } from "../oneShot.js";
 import type { PersonaProfile } from "../profile.js";
 import {
   RECENT_SUMMARIES_FOR_RECORD,
-  RECORD_BUDGET_USD,
   RECORD_MAX_FAILURES,
   RECORD_TIMEOUT_MS,
 } from "../tuning.js";
@@ -16,30 +15,25 @@ import type { RecordedItem } from "./recordPrompt.js";
 import { buildSegment } from "./segment.js";
 
 const RECORD_MODEL = "claude-haiku-5-5";
-/** 구조화 출력은 내부 도구 호출로 끝나므로 1턴으로는 모자랄 수 있다(반응 판단기와 같다). */
-const RECORD_MAX_TURNS = 3;
+/** 기록 한 번의 출력 토큰 한도(경험 3개 분량) */
+const RECORD_MAX_TOKENS = 2048;
 
-export type RecordModel = (prompt: string) => Promise<OneShotResult>;
+export type RecordModel = (prompt: string) => Promise<{ output: unknown; costUsd: number }>;
 
-/** 도구 없이, 사용자 설정(hook·플러그인)과 격리한 Haiku 호출. RECORD_TIMEOUT_MS가 지나면 중단한다. */
-export function createRecordModel(queryFn: OneShotQueryFn, env: Record<string, string | undefined>): RecordModel {
+/** Haiku 구조화 호출. RECORD_TIMEOUT_MS가 지나면 중단한다. */
+export function createRecordModel(modelClient: ModelClient): RecordModel {
   return async (prompt) => {
     const abortController = new AbortController();
     const timer = setTimeout(() => abortController.abort(), RECORD_TIMEOUT_MS);
-    const options: Options = {
-      model: RECORD_MODEL,
-      tools: [],
-      settingSources: [],
-      // one-shot 세션이 /resume 목록과 따라잡기 대상에 남지 않게 한다.
-      persistSession: false,
-      maxTurns: RECORD_MAX_TURNS,
-      maxBudgetUsd: RECORD_BUDGET_USD,
-      env,
-      abortController,
-      outputFormat: { type: "json_schema", schema: RECORD_SCHEMA },
-    };
     try {
-      return await runStructuredQuery(queryFn, prompt, options);
+      const result = await modelClient.structured({
+        model: RECORD_MODEL,
+        prompt,
+        schema: RECORD_SCHEMA,
+        maxTokens: RECORD_MAX_TOKENS,
+        signal: abortController.signal,
+      });
+      return { output: result.value, costUsd: result.costUsd };
     } finally {
       clearTimeout(timer);
     }
@@ -242,7 +236,7 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
         warn(new Error("기록 결과 형식이 맞지 않습니다"));
       }
     } catch (error) {
-      if (error instanceof OneShotQueryError) {
+      if (error instanceof ModelCallError) {
         deps.onCost(error.costUsd);
       }
       warn(error);

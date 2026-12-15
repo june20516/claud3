@@ -7,6 +7,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
 import { buildBaseOptions } from "./config.js";
+import { createAnthropicModelClient } from "./harness/model/anthropic.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import { setActionLineStyling } from "./markdown.js";
 import { openPersona } from "./persona/bootstrap.js";
@@ -193,14 +194,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   const env = { ...process.env, ANTHROPIC_API_KEY: apiKey };
+  // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
+  const modelClient = createAnthropicModelClient({ apiKey });
   let persona: PersonaRuntime | undefined;
   let relationship: PersonaRelationship | undefined;
   let growth: PersonaGrowth | undefined;
   let growthTools: GrowthTools | undefined;
   if (args.persona !== undefined) {
     const opened = await openPersona(args.persona, {
-      queryFn: query,
-      env,
+      modelClient,
       onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)),
       onWarning: (message) => console.error(message),
       extraHolidays: userConfig.holidays ?? [],
@@ -268,8 +270,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(growth === undefined ? {} : { growth }),
       createConditionSheet: (name, io) =>
         createConditionSheet(name, io, {
-          queryFn: query,
-          env,
+          modelClient,
           onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)),
           clock: () => new Date(),
           onSaved: async (sheet) => {
@@ -279,7 +280,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           },
         }),
       createPersona: (name, io) =>
-        createPersona(name, io, { queryFn: query, env, onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)), clock: () => new Date() }),
+        createPersona(name, io, { queryFn: query, modelClient, env, onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)), clock: () => new Date() }),
     },
     ...(startupCommand === undefined ? {} : { startupCommand }),
     readWorkspace: () => readWorkspaceInfo({ cwd: process.cwd() }),

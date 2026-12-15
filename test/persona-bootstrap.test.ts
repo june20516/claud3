@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SDKMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openPersona } from "../src/persona/bootstrap.js";
-import type { OneShotQueryFn } from "../src/persona/oneShot.js";
+import type { ModelClient, StructuredRequest, StructuredResult } from "../src/harness/model/client.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import type { PersonaRuntime } from "../src/persona/runtime.js";
 import { loadMemories, memoriesPath, saveMemories } from "../src/persona/memory/memoryStore.js";
@@ -23,14 +23,24 @@ import { currentProfilePath, growthPath, growthRulesPath } from "../src/persona/
 import { GROWTH_ALLOWED_TOOLS } from "../src/persona/growth/tools.js";
 import { buildSystemAppend } from "../src/persona/prompt.js";
 
-const unusedQuery: OneShotQueryFn = () => {
-  throw new Error("query should not be called");
+const NO_USAGE = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+
+const unusedClient: ModelClient = {
+  structured: async () => {
+    throw new Error("model should not be called");
+  },
 };
+
+/** 요청을 받아 값을 내는 가짜 ModelClient. */
+function clientAnswering(answer: (request: StructuredRequest) => unknown): ModelClient {
+  return {
+    structured: async (request): Promise<StructuredResult> => ({ value: answer(request), usage: NO_USAGE, costUsd: 0.001 }),
+  };
+}
 
 function deps(dir: string) {
   return {
-    queryFn: unusedQuery,
-    env: {},
+    modelClient: unusedClient,
     onCost: () => {},
     onWarning: () => {},
     dir,
@@ -348,21 +358,15 @@ describe("openPersona", () => {
     it("커서 뒤에 대화가 남은 세션을 따라잡아 기록한다", async () => {
       await saveFixture();
       await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [trackedSession] }, dir);
-      const queryFn = vi.fn(() =>
-        (async function* () {
-          yield {
-            type: "result",
-            subtype: "success",
-            // 관계 변화를 넣어 기록 뒤 관계 저장이 디스크에 보이게 한다(그 뒤 잠금 정리를 기다린다).
-            structured_output: {
-              experiences: [{ summary: "칭찬을 들었다", feeling: "…흥.", importance: 2, intimacy: 1, trust: 0 }],
-            },
-            total_cost_usd: 0.001,
-          } as unknown as SDKMessage;
-        })(),
-      );
+      // 관계 변화를 넣어 기록 뒤 관계 저장이 디스크에 보이게 한다(그 뒤 잠금 정리를 기다린다).
+      const structured = vi.fn(async (): Promise<StructuredResult> => ({
+        value: { experiences: [{ summary: "칭찬을 들었다", feeling: "…흥.", importance: 2, intimacy: 1, trust: 0 }] },
+        usage: NO_USAGE,
+        costUsd: 0.001,
+      }));
+      const modelClient: ModelClient = { structured };
       const readMessages = vi.fn(async () => [message("user", "m1", "잘했어"), message("assistant", "m2", "…네.")]);
-      await openPersona("rapi", { ...deps(dir), queryFn, readMessages });
+      await openPersona("rapi", { ...deps(dir), modelClient, readMessages });
       await vi.waitFor(async () => {
         const { file } = await loadMemories("rapi", dir);
         expect(file.experiences.map((item) => item.summary)).toEqual(["칭찬을 들었다"]);
@@ -371,21 +375,22 @@ describe("openPersona", () => {
       });
       await waitForRelationshipUnlocked(dir, "rapi");
       expect(readMessages).toHaveBeenCalledWith("old", "/other/project");
-      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(structured).toHaveBeenCalledTimes(1);
     });
 
     it("남은 대화가 없으면 모델을 부르지 않는다", async () => {
       await saveFixture();
       await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [{ ...trackedSession, cursor: "m2" }] }, dir);
-      const queryFn = vi.fn(unusedQuery);
+      const structured = vi.fn(unusedClient.structured);
+      const modelClient: ModelClient = { structured };
       const readMessages = vi.fn(async () => [message("user", "m1", "잘했어"), message("assistant", "m2", "…네.")]);
-      await openPersona("rapi", { ...deps(dir), queryFn, readMessages });
+      await openPersona("rapi", { ...deps(dir), modelClient, readMessages });
       // 읽은 시각을 저장할 때까지 기다린다(그 전에 끝내면 임시 디렉터리 삭제와 겹친다).
       await vi.waitFor(async () => {
         const { file } = await loadMemories("rapi", dir);
         expect(file.sessions[0]?.lastReadAt).not.toBeNull();
       });
-      expect(queryFn).not.toHaveBeenCalled();
+      expect(structured).not.toHaveBeenCalled();
     });
   });
   describe("관계", () => {
@@ -558,18 +563,9 @@ describe("openPersona", () => {
         recordedUntil: new Date().toISOString(),
       };
       await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [trackedSession] }, dir);
-      const queryFn = vi.fn(() =>
-        (async function* () {
-          yield {
-            type: "result",
-            subtype: "success",
-            structured_output: {
-              experiences: [{ summary: "밤새 같이 버그를 잡았다", feeling: "…피곤해요.", importance: 2, intimacy: 3, trust: 0 }],
-            },
-            total_cost_usd: 0.001,
-          } as unknown as SDKMessage;
-        })(),
-      );
+      const modelClient = clientAnswering(() => ({
+        experiences: [{ summary: "밤새 같이 버그를 잡았다", feeling: "…피곤해요.", importance: 2, intimacy: 3, trust: 0 }],
+      }));
       const message = (type: "user" | "assistant", uuid: string, text: string): SessionMessage => ({
         type,
         uuid,
@@ -579,7 +575,7 @@ describe("openPersona", () => {
         parent_agent_id: null,
       });
       const readMessages = async () => [message("user", "m1", "버그 잡자"), message("assistant", "m2", "…네.")];
-      await openPersona("rapi", { ...deps(dir), queryFn, readMessages });
+      await openPersona("rapi", { ...deps(dir), modelClient, readMessages });
       await vi.waitFor(async () => {
         const { file: memories } = await loadMemories("rapi", dir);
         const recorded = memories.experiences[0];
@@ -659,10 +655,6 @@ describe("openPersona", () => {
       parent_agent_id: null,
     });
 
-    function resultMessage(output: unknown): SDKMessage {
-      return { type: "result", subtype: "success", structured_output: output, total_cost_usd: 0.001 } as unknown as SDKMessage;
-    }
-
     it("growth 파일이 없으면 원본으로 열고 append가 그대로이며 current만 만든다", async () => {
       const profile = await saveFixture();
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now });
@@ -698,17 +690,15 @@ describe("openPersona", () => {
         "utf8",
       );
       const prompts: string[] = [];
-      const queryFn: OneShotQueryFn = ({ prompt }) => {
+      const modelClient = clientAnswering(({ prompt }) => {
         prompts.push(prompt);
         const output = prompt.includes("일기를 대신 정리한다")
           ? { experiences: [{ summary: "칭찬을 들었다", feeling: "…흥.", importance: 1, intimacy: 0, trust: 0 }] }
           : { text: "조금 가까워진 사이.", evidence: [] };
-        return (async function* () {
-          yield resultMessage(output);
-        })();
-      };
+        return output;
+      });
       const readMessages = async () => [message("user", "m1", "잘했어"), message("assistant", "m2", "…네.")];
-      await openPersona("rapi", { ...deps(dir), queryFn, readMessages, clock: () => now });
+      await openPersona("rapi", { ...deps(dir), modelClient, readMessages, clock: () => now });
       await vi.waitFor(async () => {
         const record = prompts.find((prompt) => prompt.includes("일기를 대신 정리한다"));
         const stage = prompts.find((prompt) => prompt.includes("지금 관계를 서술해 주세요"));
@@ -785,7 +775,7 @@ describe("openPersona", () => {
       await saveMemories("rapi", { ...emptyMemoryFile(), sessions: [trackedSession] }, dir);
       await writeFile(growthRulesPath("rapi", dir), JSON.stringify({ minWeight: 2 }), "utf8");
       const prompts: string[] = [];
-      const queryFn: OneShotQueryFn = ({ prompt }) => {
+      const modelClient = clientAnswering(({ prompt }) => {
         prompts.push(prompt);
         const output = prompt.includes("일기를 대신 정리한다")
           ? { experiences: [{ summary: "밤새 같이 버그를 잡았다", feeling: "…피곤해요.", importance: 2, intimacy: 1, trust: 0 }] }
@@ -795,12 +785,10 @@ describe("openPersona", () => {
               ops: [{ op: "add", path: "catchphrases", item: "…괜찮아요." }],
               evidence: [],
             };
-        return (async function* () {
-          yield resultMessage(output);
-        })();
-      };
+        return output;
+      });
       const readMessages = async () => [message("user", "m1", "버그 잡자"), message("assistant", "m2", "…네.")];
-      await openPersona("rapi", { ...deps(dir), queryFn, readMessages, clock: () => now, newId: () => "g-test" });
+      await openPersona("rapi", { ...deps(dir), modelClient, readMessages, clock: () => now, newId: () => "g-test" });
       await vi.waitFor(async () => {
         const { file: memories } = await loadMemories("rapi", dir);
         const recorded = memories.experiences[0];

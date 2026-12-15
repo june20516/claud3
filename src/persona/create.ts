@@ -1,7 +1,10 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { ModelCallError } from "../harness/model/client.js";
+import type { ModelClient } from "../harness/model/client.js";
 import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../types.js";
 import { OneShotQueryError, runStructuredQuery } from "./oneShot.js";
 import type { OneShotQueryFn } from "./oneShot.js";
+import { isRecord } from "./guards.js";
 import { DIRECTIONS, isValidPersonaName, parseDraft, validateProfile } from "./profile.js";
 import type { PersonaDraft, WorkHours } from "./profile.js";
 import { DIRECTION_LABELS } from "./prompt.js";
@@ -16,7 +19,10 @@ export interface PersonaCreateIo {
 }
 
 export interface PersonaCreateDeps {
+  /** 조사 단계(웹 도구를 쓰는 SDK query) */
   queryFn: OneShotQueryFn;
+  /** 도구 없는 구조화 호출(생성 단계) */
+  modelClient: ModelClient;
   env: Record<string, string | undefined>;
   onCost: (usd: number) => void;
   clock: () => Date;
@@ -34,8 +40,9 @@ const DEFAULT_WORK_HOURS_LABEL = "09~18시 월~금";
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const VIDEO_HOSTS = ["youtube.com", "youtu.be", "vimeo.com", "tiktok.com", "twitch.tv"];
 const RESEARCH_LIMITS = { maxTurns: 15, maxBudgetUsd: 0.5 } as const;
-/** 구조화 출력은 내부 도구 호출로 끝나므로 1턴으로는 모자랄 수 있다. */
-const GENERATION_MAX_TURNS = 3;
+const GENERATION_MODEL = "claude-sonnet-5-5";
+/** 방향별 성향·반응 예시 한 번의 출력 토큰 한도 */
+const GENERATION_MAX_TOKENS = 4096;
 
 const HEADERS = {
   source: "참고 자료",
@@ -221,7 +228,7 @@ async function runCosted<T>(deps: PersonaCreateDeps, run: () => Promise<{ value:
     deps.onCost(costUsd);
     return value;
   } catch (error) {
-    if (error instanceof OneShotQueryError) {
+    if (error instanceof OneShotQueryError || error instanceof ModelCallError) {
       deps.onCost(error.costUsd);
     }
     throw error;
@@ -263,6 +270,20 @@ export async function researchPersona(
   });
 }
 
+/** 모델이 반응 수치를 ±REACTION_LIMIT 밖으로 내도 받을 수 있게 정수로 반올림해 범위에 맞춘다(schema의 범위 제약은 API에 보내지 못한다). */
+function clampReactionValues(reactions: unknown): unknown {
+  if (!Array.isArray(reactions)) {
+    return reactions;
+  }
+  const clamp = (value: unknown): unknown =>
+    typeof value === "number" && Number.isFinite(value)
+      ? Math.max(-REACTION_LIMIT, Math.min(REACTION_LIMIT, Math.round(value)))
+      : value;
+  return reactions.map((reaction: unknown) =>
+    isRecord(reaction) ? { ...reaction, stress: clamp(reaction.stress), dopamine: clamp(reaction.dopamine) } : reaction,
+  );
+}
+
 /** 도구 없이 설문 결과로 방향별 성향과 반응을 만든다. 형식이 틀리면 던진다. */
 export async function generateDirections(
   draft: PersonaDraft,
@@ -270,18 +291,16 @@ export async function generateDirections(
   signal: AbortSignal,
 ): Promise<Required<Pick<PersonaDraft, "directions" | "reactions">>> {
   return runCosted(deps, async () => {
-    const { output, costUsd } = await runStructuredQuery(deps.queryFn, generationPrompt(draft), {
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: GENERATION_MAX_TURNS,
-      env: deps.env,
-      abortController: linkedAbortController(signal),
-      outputFormat: { type: "json_schema", schema: GENERATION_SCHEMA },
+    const { value, costUsd } = await deps.modelClient.structured({
+      model: GENERATION_MODEL,
+      prompt: generationPrompt(draft),
+      schema: GENERATION_SCHEMA,
+      maxTokens: GENERATION_MAX_TOKENS,
+      signal,
     });
-    const { directions, reactions } = parseDraft(output);
+    const { directions, reactions } = parseDraft(isRecord(value) ? { ...value, reactions: clampReactionValues(value.reactions) } : value);
     if (directions === undefined || reactions === undefined) {
-      throw new OneShotQueryError("invalid_output", costUsd);
+      throw new ModelCallError("invalid_output", costUsd);
     }
     return { value: { directions, reactions }, costUsd };
   });
@@ -467,6 +486,9 @@ export async function askOne(io: PersonaCreateIo, header: string, text: string, 
 export function errorReason(error: unknown): string {
   if (error instanceof OneShotQueryError) {
     return error.subtype;
+  }
+  if (error instanceof ModelCallError) {
+    return error.reason;
   }
   return error instanceof Error ? error.message : String(error);
 }

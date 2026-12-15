@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createActionLineTracker,
@@ -10,34 +9,14 @@ import {
   resolveTone,
 } from "../src/persona/actions.js";
 import type { ReactionJudge, ToneJudge } from "../src/persona/actions.js";
+import { fakeModelClient } from "./fakeModelClient.js";
 import { initialMood } from "../src/persona/mood.js";
-import { OneShotQueryError, runStructuredQuery } from "../src/persona/oneShot.js";
-import type { OneShotQueryFn } from "../src/persona/oneShot.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 
 const PROFILE = JSON.parse(
   readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),
 ) as PersonaProfile;
 const STATE = initialMood(new Date(2026, 10, 4, 10, 0));
-
-function message(partial: Record<string, unknown>): SDKMessage {
-  return { uuid: "u", session_id: "s1", ...partial } as unknown as SDKMessage;
-}
-
-function fakeQuery(messages: SDKMessage[]): { queryFn: OneShotQueryFn; calls: { prompt: string; options: Options }[] } {
-  const calls: { prompt: string; options: Options }[] = [];
-  const queryFn: OneShotQueryFn = (params) => {
-    calls.push(params);
-    return (async function* () {
-      yield* messages;
-    })();
-  };
-  return { queryFn, calls };
-}
-
-function successResult(output: unknown, cost = 0.01): SDKMessage {
-  return message({ type: "result", subtype: "success", structured_output: output, total_cost_usd: cost });
-}
 
 describe("extractActionLines", () => {
   it("줄 전체가 괄호인 줄의 안쪽 문장만 뽑는다", () => {
@@ -134,78 +113,32 @@ describe("resolveReactions", () => {
   });
 });
 
-describe("runStructuredQuery", () => {
-  it("성공 결과의 structured_output과 비용을 돌려준다", async () => {
-    const { queryFn } = fakeQuery([message({ type: "assistant" }), successResult({ a: 1 }, 0.02)]);
-    expect(await runStructuredQuery(queryFn, "p", {})).toEqual({ output: { a: 1 }, costUsd: 0.02 });
-  });
-
-  it("실패 결과면 subtype과 비용을 담아 던진다", async () => {
-    const { queryFn } = fakeQuery([message({ type: "result", subtype: "error_max_budget_usd", total_cost_usd: 0.5 })]);
-    const error = await runStructuredQuery(queryFn, "p", {}).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(OneShotQueryError);
-    expect(error).toMatchObject({ subtype: "error_max_budget_usd", costUsd: 0.5 });
-  });
-
-  it("structured_output이 없으면 결과 글의 JSON을 읽는다", async () => {
-    const { queryFn } = fakeQuery([
-      message({ type: "result", subtype: "success", result: "답:\n```json\n{\"a\": 2}\n```", total_cost_usd: 0 }),
-    ]);
-    expect((await runStructuredQuery(queryFn, "p", {})).output).toEqual({ a: 2 });
-  });
-
-  it("structured_output도 JSON 글도 없으면 output은 undefined", async () => {
-    const { queryFn } = fakeQuery([message({ type: "result", subtype: "success", result: "모르겠어요", total_cost_usd: 0 })]);
-    expect((await runStructuredQuery(queryFn, "p", {})).output).toBeUndefined();
-  });
-
-  it("결과 메시지 없이 끝나면 던진다", async () => {
-    const { queryFn } = fakeQuery([]);
-    await expect(runStructuredQuery(queryFn, "p", {})).rejects.toThrow();
-  });
-
-  it("onMessage로 모든 메시지를 넘겨 준다", async () => {
-    const seen: string[] = [];
-    const { queryFn } = fakeQuery([message({ type: "assistant" }), successResult({})]);
-    await runStructuredQuery(queryFn, "p", {}, (sdkMessage) => seen.push(sdkMessage.type));
-    expect(seen).toEqual(["assistant", "result"]);
-  });
-});
-
 describe("createReactionJudge", () => {
-  it("Haiku·도구 없음·설정 격리·최대 3턴·JSON schema로 묻고, 결과를 ±40 정수로 자른다", async () => {
-    const { queryFn, calls } = fakeQuery([successResult({ stress: 70, dopamine: -12.6, note: "시원함" }, 0.001)]);
+  it("Haiku·짧은 판단 토큰 한도·JSON schema로 묻고, 결과를 ±40 정수로 자른다", async () => {
+    const { client, requests } = fakeModelClient({ value: { stress: 70, dopamine: -12.6, note: "시원함" }, costUsd: 0.001 });
     const costs: number[] = [];
-    const judge = createReactionJudge(queryFn, { ANTHROPIC_API_KEY: "k" }, (usd) => costs.push(usd));
+    const judge = createReactionJudge(client, (usd) => costs.push(usd));
     const result = await judge({ profile: PROFILE, state: STATE, action: "냉각수를 넣는다", signal: new AbortController().signal });
 
     expect(result).toEqual({ action: "냉각수를 넣는다", stress: 40, dopamine: -13, note: "시원함" });
     expect(costs).toEqual([0.001]);
-    const options = calls[0]!.options;
-    expect(options).toMatchObject({
-      model: "claude-haiku-5-5",
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: 3,
-      env: { ANTHROPIC_API_KEY: "k" },
-      outputFormat: { type: "json_schema" },
-    });
-    expect(calls[0]!.prompt).toContain("냉각수를 넣는다");
-    expect(calls[0]!.prompt).toContain(PROFILE.summary);
+    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", maxTokens: 512 });
+    expect(requests[0]!.schema).toMatchObject({ type: "object", required: ["stress", "dopamine", "note"] });
+    expect(requests[0]!.prompt).toContain("냉각수를 넣는다");
+    expect(requests[0]!.prompt).toContain(PROFILE.summary);
   });
 
   it("실패 결과여도 쓴 비용을 기록한다", async () => {
-    const { queryFn } = fakeQuery([message({ type: "result", subtype: "error_max_turns", total_cost_usd: 0.003 })]);
+    const { client } = fakeModelClient({ failure: "max_tokens", costUsd: 0.003 });
     const costs: number[] = [];
-    const judge = createReactionJudge(queryFn, {}, (usd) => costs.push(usd));
+    const judge = createReactionJudge(client, (usd) => costs.push(usd));
     await judge({ profile: PROFILE, state: STATE, action: "x", signal: new AbortController().signal }).catch(() => undefined);
     expect(costs).toEqual([0.003]);
   });
 
   it("출력 형식이 틀리면 undefined", async () => {
-    const { queryFn } = fakeQuery([successResult({ stress: "많이" })]);
-    const judge = createReactionJudge(queryFn, {}, () => {});
+    const { client } = fakeModelClient({ value: { stress: "많이" } });
+    const judge = createReactionJudge(client, () => {});
     expect(await judge({ profile: PROFILE, state: STATE, action: "x", signal: new AbortController().signal })).toBeUndefined();
   });
 });
@@ -287,23 +220,15 @@ describe("createToneJudge", () => {
     signal: new AbortController().signal,
   };
 
-  it("Haiku·도구 없음·설정 격리·JSON schema로 묻고 후보별 대상을 읽는다", async () => {
-    const { queryFn, calls } = fakeQuery([successResult({ insult: "other" }, 0.002)]);
+  it("Haiku·짧은 판단 토큰 한도·JSON schema로 묻고 후보별 대상을 읽는다", async () => {
+    const { client, requests } = fakeModelClient({ value: { insult: "other" }, costUsd: 0.002 });
     const costs: number[] = [];
-    const judge = createToneJudge(queryFn, { ANTHROPIC_API_KEY: "k" }, (usd) => costs.push(usd));
+    const judge = createToneJudge(client, (usd) => costs.push(usd));
 
     expect(await judge(params)).toEqual({ insult: "other" });
     expect(costs).toEqual([0.002]);
-    expect(calls[0]!.options).toMatchObject({
-      model: "claude-haiku-5-5",
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: 3,
-      env: { ANTHROPIC_API_KEY: "k" },
-      outputFormat: { type: "json_schema" },
-    });
-    const prompt = calls[0]!.prompt;
+    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", maxTokens: 512 });
+    const prompt = requests[0]!.prompt;
     expect(prompt).toContain(PROFILE.displayName);
     expect(prompt).toContain(PROFILE.name);
     expect(prompt).toContain("우리 제미나이 멍청하다고 흉보자");
@@ -311,12 +236,12 @@ describe("createToneJudge", () => {
   });
 
   it("프롬프트에 걸린 키워드와 세 분류 설명을 넣고, 조사는 '으로'를 쓴다", async () => {
-    const { queryFn, calls } = fakeQuery([successResult({ praise: "persona", insult: "other" })]);
-    await createToneJudge(queryFn, {}, () => {})({
+    const { client, requests } = fakeModelClient({ value: { praise: "persona", insult: "other" } });
+    await createToneJudge(client, () => {})({
       ...params,
       candidates: { praise: ["최고"], insult: ["멍청"] },
     });
-    const prompt = calls[0]!.prompt;
+    const prompt = requests[0]!.prompt;
     expect(prompt).toContain('"최고"');
     expect(prompt).toContain('"멍청"');
     expect(prompt).toContain("칭찬·욕으로 보이는 말");
@@ -327,61 +252,57 @@ describe("createToneJudge", () => {
   });
 
   it("빈 최근 입력은 빼고, 입력은 JSON 문자열로 넣는다", async () => {
-    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
-    await createToneJudge(queryFn, {}, () => {})({
+    const { client, requests } = fakeModelClient({ value: { insult: "persona" } });
+    await createToneJudge(client, () => {})({
       ...params,
       prompt: '보고서에 "멍청한"이 왜 들어갔어',
       recentPrompts: ["", '그 "단어" 말이야'],
     });
-    const prompt = calls[0]!.prompt;
+    const prompt = requests[0]!.prompt;
     expect(prompt).toContain(JSON.stringify('보고서에 "멍청한"이 왜 들어갔어'));
     expect(prompt).toContain(`- ${JSON.stringify('그 "단어" 말이야')}`);
     expect(prompt).not.toContain('- ""');
   });
 
   it("schema에는 후보인 항목만 묻는다", async () => {
-    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
-    await createToneJudge(queryFn, {}, () => {})(params);
-    const format = calls[0]!.options.outputFormat;
-    expect(format).toMatchObject({ schema: { required: ["insult"] } });
-    expect(JSON.stringify(format)).not.toContain("praise");
+    const { client, requests } = fakeModelClient({ value: { insult: "persona" } });
+    await createToneJudge(client, () => {})(params);
+    expect(requests[0]!.schema).toMatchObject({ required: ["insult"] });
+    expect(JSON.stringify(requests[0]!.schema)).not.toContain("praise");
   });
 
   it("긴 입력은 1000자로 자른다", async () => {
-    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
-    await createToneJudge(queryFn, {}, () => {})({ ...params, prompt: `멍청${"가".repeat(2_000)}` });
-    expect(calls[0]!.prompt).toContain("가".repeat(998));
-    expect(calls[0]!.prompt).not.toContain("가".repeat(999));
+    const { client, requests } = fakeModelClient({ value: { insult: "persona" } });
+    await createToneJudge(client, () => {})({ ...params, prompt: `멍청${"가".repeat(2_000)}` });
+    expect(requests[0]!.prompt).toContain("가".repeat(998));
+    expect(requests[0]!.prompt).not.toContain("가".repeat(999));
   });
 
   it("최근 입력도 1000자로 자른다", async () => {
-    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
-    await createToneJudge(queryFn, {}, () => {})({ ...params, recentPrompts: [`나${"다".repeat(2_000)}`] });
-    expect(calls[0]!.prompt).toContain(`- ${JSON.stringify(`나${"다".repeat(999)}`)}`);
-    expect(calls[0]!.prompt).not.toContain("다".repeat(1_000));
+    const { client, requests } = fakeModelClient({ value: { insult: "persona" } });
+    await createToneJudge(client, () => {})({ ...params, recentPrompts: [`나${"다".repeat(2_000)}`] });
+    expect(requests[0]!.prompt).toContain(`- ${JSON.stringify(`나${"다".repeat(999)}`)}`);
+    expect(requests[0]!.prompt).not.toContain("다".repeat(1_000));
   });
 
-  it("넘긴 signal의 abort를 Haiku 호출의 abortController로 잇는다", async () => {
-    const { queryFn, calls } = fakeQuery([successResult({ insult: "persona" })]);
+  it("넘긴 signal을 모델 요청에 그대로 건넨다", async () => {
+    const { client, requests } = fakeModelClient({ value: { insult: "persona" } });
     const controller = new AbortController();
-    await createToneJudge(queryFn, {}, () => {})({ ...params, signal: controller.signal });
-    const abortController = calls[0]!.options.abortController!;
-    expect(abortController.signal.aborted).toBe(false);
-    controller.abort();
-    expect(abortController.signal.aborted).toBe(true);
+    await createToneJudge(client, () => {})({ ...params, signal: controller.signal });
+    expect(requests[0]!.signal).toBe(controller.signal);
   });
 
   it("출력 형식이 틀리면 undefined, 모르는 값만 빠뜨린다", async () => {
-    const wrong = fakeQuery([successResult("persona")]);
-    expect(await createToneJudge(wrong.queryFn, {}, () => {})(params)).toBeUndefined();
-    const unknownValue = fakeQuery([successResult({ insult: "maybe" })]);
-    expect(await createToneJudge(unknownValue.queryFn, {}, () => {})(params)).toEqual({});
+    const wrong = fakeModelClient({ value: "persona" });
+    expect(await createToneJudge(wrong.client, () => {})(params)).toBeUndefined();
+    const unknownValue = fakeModelClient({ value: { insult: "maybe" } });
+    expect(await createToneJudge(unknownValue.client, () => {})(params)).toEqual({});
   });
 
   it("실패 결과여도 쓴 비용을 기록하고 던진다", async () => {
-    const { queryFn } = fakeQuery([message({ type: "result", subtype: "error_max_turns", total_cost_usd: 0.004 })]);
+    const { client } = fakeModelClient({ failure: "refusal", costUsd: 0.004 });
     const costs: number[] = [];
-    await expect(createToneJudge(queryFn, {}, (usd) => costs.push(usd))(params)).rejects.toThrow();
+    await expect(createToneJudge(client, (usd) => costs.push(usd))(params)).rejects.toThrow();
     expect(costs).toEqual([0.004]);
   });
 });

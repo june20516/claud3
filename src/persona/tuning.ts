@@ -86,7 +86,6 @@ export const RECALL_MIN_CHARS = 4;
 /** 회상 이벤트 크기(중요도별). */
 export const RECALL_DELTAS: Readonly<Record<1 | 2 | 3, number>> = { 1: 3, 2: 5, 3: 8 };
 export const RECORD_TIMEOUT_MS = 60_000;
-export const RECORD_BUDGET_USD = 0.05;
 export const RECORD_MAX_FAILURES = 3;
 /** 압축 후에는 원문을 읽을 수 없어 PreCompact에서 기록을 기다린다. */
 export const PRECOMPACT_WAIT_MS = 20_000;
@@ -127,8 +126,7 @@ export const RARE_EVENT_COOLDOWN_DAYS = 7;
 export const REPEAT_WINDOW_MS = 30 * MINUTE_MS;
 /** 반복 체감 계수. */
 export const REPEAT_DAMPING = 0.5;
-/** 시트 초안 one-shot 예산(USD)과 시간 제한. */
-export const SHEET_BUDGET_USD = 0.1;
+/** 시트 초안 호출의 시간 제한. */
 export const SHEET_TIMEOUT_MS = 60_000;
 
 // 관계(친밀도·신뢰). 규칙 기본값은 relationship/rules.ts에 있다.
@@ -144,6 +142,5 @@ export const STAGE_PROPOSAL_MEMORIES = 15;
 export const STAGE_TEXT_MAX = 200;
 /** 단계 서술 근거 기억 수. */
 export const STAGE_EVIDENCE_MAX = 3;
-/** 단계 서술 one-shot 예산(USD)과 시간 제한. */
-export const PROPOSAL_BUDGET_USD = 0.05;
+/** 단계 서술·성장 초안 호출의 시간 제한. */
 export const PROPOSAL_TIMEOUT_MS = 60_000;

@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
-import type { Options, SDKMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { MoodReason } from "../src/persona/mood.js";
 import { emptyMemoryFile, mergeMemoryFiles } from "../src/persona/memory/experience.js";
 import type { MemoryFile, MoodMarker, TrackedSession } from "../src/persona/memory/experience.js";
 import { createMemoryRecorder, createRecordModel } from "../src/persona/memory/recorder.js";
 import type { MemoryRecorderDeps, RecordModel } from "../src/persona/memory/recorder.js";
-import { OneShotQueryError } from "../src/persona/oneShot.js";
+import { ModelCallError } from "../src/harness/model/client.js";
+import type { ModelClient, StructuredResult } from "../src/harness/model/client.js";
+import { fakeModelClient } from "./fakeModelClient.js";
+import { RECORD_TIMEOUT_MS } from "../src/persona/tuning.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 
 const PROFILE = JSON.parse(
@@ -181,7 +184,7 @@ describe("createMemoryRecorder", () => {
 
   it("실패한 호출의 비용도 기록한다", async () => {
     const model = vi.fn(async () => {
-      throw new OneShotQueryError("error_max_budget_usd", 0.01);
+      throw new ModelCallError("max_tokens", 0.01);
     });
     const { recorder, costs } = setup({ model });
     recorder.register("s1", "/work");
@@ -364,25 +367,31 @@ describe("createMemoryRecorder", () => {
 });
 
 describe("createRecordModel", () => {
-  it("도구 없이 격리한 Haiku 호출 옵션", async () => {
-    let received: Options | undefined;
-    const queryFn = (params: { prompt: string; options: Options }): AsyncIterable<SDKMessage> => {
-      received = params.options;
-      return (async function* () {
-        yield { type: "result", subtype: "success", structured_output: { experiences: [] }, total_cost_usd: 0.001 } as unknown as SDKMessage;
-      })();
-    };
-    const result = await createRecordModel(queryFn, { ANTHROPIC_API_KEY: "k" })("프롬프트");
+  it("Haiku·기록 토큰 한도·기록 schema로 묻고 값과 비용을 돌려준다", async () => {
+    const { client, requests } = fakeModelClient({ value: { experiences: [] }, costUsd: 0.001 });
+    const result = await createRecordModel(client)("프롬프트");
     expect(result).toEqual({ output: { experiences: [] }, costUsd: 0.001 });
-    expect(received).toMatchObject({
-      model: "claude-haiku-5-5",
-      tools: [],
-      settingSources: [],
-      persistSession: false,
-      maxTurns: 3,
-      maxBudgetUsd: 0.05,
-      outputFormat: { type: "json_schema" },
-    });
+    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", prompt: "프롬프트", maxTokens: 2048 });
+    expect(requests[0]!.schema).toMatchObject({ required: ["experiences"] });
+  });
+
+  it("RECORD_TIMEOUT_MS가 지나면 요청의 signal을 중단한다", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const client: ModelClient = {
+        structured: (request) => {
+          signal = request.signal;
+          return new Promise<StructuredResult>(() => {});
+        },
+      };
+      void createRecordModel(client)("프롬프트");
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(RECORD_TIMEOUT_MS);
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
