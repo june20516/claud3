@@ -1,0 +1,76 @@
+/** `Runner` 계약 (spec 3절). 하네스와 실행기 사이의 경계. */
+import type { PermissionMode, RunnerEvent } from "./events.js";
+import type { HookInput, HookOutcome, HookPoint } from "./hooks.js";
+
+/** 이 실행기가 못 지키는 계약 항목 (제한 실행기용) */
+export type RunnerLimit = { item: string; note: string };
+
+/** 실행기가 정한 이어가기 상태. 하네스는 내용을 해석하지 않는다. */
+export type RunnerState = { runnerId: string; value: unknown };
+
+export type UserInput = { text: string; source: "human" | "injected" };
+
+export type ModelOption = { id: string; label: string; description?: string };
+
+export type ToolPermissionRequest = {
+  toolName: string;
+  toolUseId: string;
+  input: Record<string, unknown>;
+  summary: string;
+  agentId?: string;
+  signal?: AbortSignal;
+};
+
+export type ToolPermissionDecision = { behavior: "allow" } | { behavior: "deny"; message: string };
+
+/** spec 2에서 정한다 */
+export type McpServerSpec = unknown;
+
+/** 하네스 도구(질문·계획·할 일·성장). 모양은 도구를 만드는 task에서 정한다. */
+export type HarnessTool = unknown;
+
+export interface RunnerConfig {
+  systemAppend: string;
+  tools: HarnessTool[];
+  mcpServers: Record<string, McpServerSpec>;
+  disabledBuiltinTools: string[];
+  /** 있으면 이 내장 도구만 쓴다 */
+  builtinTools?: string[];
+  /** spec 1 동안만. 본 대화는 true, 조사 세션은 false */
+  loadExternalSettings: boolean;
+}
+
+export interface RunnerCallbacks {
+  canUseTool(request: ToolPermissionRequest): Promise<ToolPermissionDecision>;
+  hook(point: HookPoint, input: HookInput): Promise<HookOutcome>;
+}
+
+export interface RunnerOpenParams {
+  /** 하네스 세션 id. 훅 입력에 넣는다 */
+  sessionId: string;
+  cwd: string;
+  model?: string;
+  config: RunnerConfig;
+  /** 하네스 모드. SDK 실행기가 `auto`를 넘기기 위해 읽는다 */
+  permissionMode: () => PermissionMode;
+  resume?: RunnerState;
+  callbacks: RunnerCallbacks;
+}
+
+export interface RunnerSession {
+  readonly events: AsyncIterable<RunnerEvent>;
+  /** 한 번에 한 턴. 턴 중 입력 보관은 하네스 세션이 한다 */
+  send(input: UserInput): void;
+  interrupt(): Promise<void>;
+  compact(instruction?: string): Promise<void>;
+  setModel(model: string): Promise<void>;
+  listModels(): Promise<ModelOption[]>;
+  state(): RunnerState | undefined;
+  close(): Promise<void>;
+}
+
+export interface Runner {
+  readonly id: string;
+  readonly limits: RunnerLimit[];
+  open(params: RunnerOpenParams): RunnerSession;
+}

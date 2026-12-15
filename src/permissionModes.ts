@@ -1,5 +1,3 @@
-import type { PermissionMode } from "@anthropic-ai/claude-agent-sdk";
-
 /** 사용자에게 노출하는 권한 모드. 배열 순서가 Shift+Tab 순환 순서다. */
 export const PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto"] as const;
 
@@ -26,7 +24,7 @@ export function parsePermissionMode(text: string): SelectablePermissionMode | un
  * 현재 모드가 없으면 default로 보고 다음 모드를 반환한다.
  * 목록 밖 모드(예: dontAsk, bypassPermissions)는 default를 반환한다.
  */
-export function nextPermissionMode(current: PermissionMode | undefined): SelectablePermissionMode {
+export function nextPermissionMode(current: string | undefined): SelectablePermissionMode {
   if (current === undefined) {
     return nextAfter("default");
   }
@@ -34,7 +32,7 @@ export function nextPermissionMode(current: PermissionMode | undefined): Selecta
   return selectable === undefined ? PERMISSION_MODES[0] : nextAfter(selectable);
 }
 
-export function describePermissionMode(mode: PermissionMode): string {
+export function describePermissionMode(mode: string): string {
   const selectable = parsePermissionMode(mode);
   return selectable === undefined ? mode : `${mode} — ${PERMISSION_MODE_DESCRIPTIONS[selectable]}`;
 }

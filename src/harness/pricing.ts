@@ -1,0 +1,41 @@
+import type { TokenUsage } from "./events.js";
+
+/** 1M 토큰당 USD */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export type PriceTable = Record<string, ModelPrice>;
+
+const OPUS_5_5: ModelPrice = { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 };
+
+export const DEFAULT_PRICE_TABLE: PriceTable = {
+  "claude-opus-5-5": OPUS_5_5,
+  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+  "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+};
+
+/** 같은 키 → 접두어가 가장 길게 맞는 키 → Opus 5.5 (비용을 낮게 잡지 않기 위해) */
+function findPrice(model: string, table: PriceTable): ModelPrice {
+  const exact = table[model];
+  if (exact !== undefined) return exact;
+  const prefix = Object.keys(table)
+    .filter((key) => model.startsWith(key))
+    .sort((a, b) => b.length - a.length)[0];
+  return prefix === undefined ? OPUS_5_5 : table[prefix];
+}
+
+export function estimateCostUsd(model: string, usage: TokenUsage, table: PriceTable = DEFAULT_PRICE_TABLE): number {
+  const price = findPrice(model, table);
+  return (
+    (usage.input * price.input +
+      usage.output * price.output +
+      usage.cacheRead * price.cacheRead +
+      usage.cacheWrite * price.cacheWrite) /
+    1_000_000
+  );
+}

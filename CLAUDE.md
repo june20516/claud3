@@ -15,6 +15,10 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 | `src/auth.ts` | macOS 키체인 `anthropic-api`에서 API 키 조회 |
 | `src/config.ts` | 기본 SDK 옵션 (settingSources, claude_code preset, 스트리밍, env의 API 키, 인격이 있으면 성장 도구 `allowedTools`). 성장 도구 MCP 서버는 연결마다 새 인스턴스가 필요해 여기 두지 않는다(`Session`의 `connectOptions`) |
 | `src/asyncQueue.ts` | SDK로 보내는 입력 대기열 |
+| `src/harness/events.ts` | 하네스 이벤트 타입(`HarnessEvent`·`RunnerEvent`), 하네스 `PermissionMode`, `TokenUsage`. SDK 타입을 import하지 않는다 (I/O 없음) |
+| `src/harness/runner.ts` | `Runner` 계약(`RunnerOpenParams`·`RunnerConfig`·`RunnerCallbacks`·`RunnerSession`)과 상태·입력·권한 요청 타입 (타입만) |
+| `src/harness/hooks.ts` | 훅 지점·입력·결과·처리기 타입 (타입만, 분배기는 뒤 task에서 더함) |
+| `src/harness/pricing.ts` | 모델별 가격표와 `estimateCostUsd`(같은 키 → 가장 긴 접두어 → Opus 5.5 가격) (I/O 없음) |
 | `src/permissionModes.ts` | 권한 모드 목록·순환·파싱과 설명 문구 |
 | `src/session.ts` | `query()` 수명, 한 번에 한 턴씩 입력, 중단, 재연결, 모델 변경·목록, 세션 교체, 권한 위임, 권한 모드 반영·변경, plan 계획 승인, resume 시 이전 대화 불러오기(`history` 이벤트), AskUserQuestion 답 위임(`askUser`), 연결(시작·replace·재연결)마다 불러 옵션에 얹는 `connectOptions`(연결마다 새 인스턴스가 필요한 MCP 서버용). 화면을 모른다 |
 | `src/userQuestions.ts` | AskUserQuestion 입력 검증, 답(번호·직접 입력) 해석, 질문·답 요약 문구 |
