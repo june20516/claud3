@@ -39,16 +39,16 @@
 | `src/persona/growth/ledger.ts` | growth 파일 타입·검증, 디스크와 합치기, 원본 지문 | 없음 |
 | `src/persona/growth/project.ts` | 원본 + 묶음 → current 프로필, 충돌 목록 | 없음 |
 | `src/persona/growth/draft.ts` | 초안 조건 판정, Haiku 프롬프트·schema·해석 | SDK |
-| `src/persona/growth/tracker.ts` | 초안 생성(실패 횟수·쉬기), 승인·거절·철회·undo 기록, 저장 재시도, 투사 갱신 | 주입 |
-| `src/persona/growth/tools.ts` | in-process MCP 서버 `persona`와 도구 두 개, 처리기 안 질문 창 | 주입 |
+| `src/persona/growth/tracker.ts` | 초안 생성(실패 횟수·쉬기), 승인·거절·철회·undo 기록, 저장 재시도, 투사 갱신(잠금 안에서 디스크 revision 기준), 디스크 기준 묶음 조회 | 주입 |
+| `src/persona/growth/tools.ts` | in-process MCP 서버 `persona` 팩토리(연결마다 새 인스턴스)와 도구 두 개, 처리기 안 질문 창 | 주입 |
 | `src/persona/growth/context.ts` | growth 파일·충돌·기억 → 시스템 append에 넣을 맥락(초안 메모·변경 문장·근거·충돌) | 없음 |
 | `src/persona/growth/report.ts` | `/growth` 문구, 꺼짐 문구 | 없음 |
 | `src/persona/growth/commands.ts` | `PersonaGrowth`(`report`·숨은 `undo`)와 꺼진 명령 | 주입 |
-| `src/persona/growth/store.ts` | growth·current·규칙 파일 읽기/쓰기(잠금 안에서 디스크와 합침, current는 원자적 쓰기) | 파일 |
+| `src/persona/growth/store.ts` | growth·current·규칙 파일 읽기/쓰기(잠금 안에서 디스크와 합침, current는 원자적 쓰기이며 투사·current 쓰기·`projection` 기록을 같은 growth 잠금 안에서 함) | 파일 |
 | `src/persona/prompt.ts` | 시스템 append의 `## 마음에 담아 둔 변화` 단락 | 없음 |
 | `src/persona/bootstrap.ts` | 원본 읽기 → growth 읽기 → 투사 → current로 열기, 기록기 `onRecorded`를 관계 추적기와 함께 성장 추적기에 연결, 시작 때 초안 확인(백그라운드), 도구 서버 반환 | 파일 |
 | `src/persona/store.ts` | 인격 목록에서 `.growth.json`·`.current.json`·`.growth-rules.json` 제외 | — |
-| `src/main.ts`, `src/config.ts` | 인격이 있으면 `mcpServers.persona`와 `allowedTools`에 두 도구 추가, 도구에 `ui.asker`를 늦게 묶어 넘김 | — |
+| `src/main.ts`, `src/config.ts`, `src/session.ts` | 인격이 있으면 `allowedTools`에 두 도구 추가, `mcpServers.persona`는 `Session`의 `connectOptions`로 연결마다 새 서버를 넣음, 도구에 `ui.asker`를 늦게 묶어 넘김 | — |
 | `src/commands.ts` | `/growth`, 숨은 `/growth undo <id>` | — |
 | `src/persona/validateFile.ts` | 파일 이름 `<이름>.current.json`도 `name`과 일치로 본다(종료 코드·stderr 형식은 그대로) | — |
 
@@ -140,7 +140,7 @@ interface GrowthDraft {
    - `remove`: 같은 항목이 없으면 건너뛴다.
 3. 충돌: 경로마다 마지막(되돌리지 않은) `set`의 `base`가 지금 원본 값과 다르면 충돌이다. 충돌이어도 성장분(`after`)을 쓴다.
 4. 결과를 `validateProfile`로 검사한다. 실패하면 원본으로 열고 경고한다.
-5. 원본 지문(정규화한 JSON의 sha256)이나 `revision`이 `projection`과 다르면 current를 원자적으로 다시 쓰고 `projection`을 갱신한다. current 쓰기에 실패하면 메모리의 결과로 열고 경고한다.
+5. 원본 지문(정규화한 JSON의 sha256)이나 `revision`이 `projection`과 다르면 current를 원자적으로 다시 쓰고 `projection`을 갱신한다. current 쓰기에 실패하면 메모리의 결과로 열고 경고한다. 투사·current 쓰기·`projection` 기록은 growth 잠금 안에서 디스크를 다시 읽어 그 revision으로 한다. 두 창이 이어 승인하고 앞 창의 쓰기가 늦어도, 뒤 창이 이미 최신 투사를 써 두었으면 앞 창은 쓰지 않아 current가 낡은 투사로 덮이지 않는다.
 6. 대기 초안의 연산을 지금 current로 다시 검증해 어긋난 연산을 버린다. 남은 게 없으면 초안을 비운다.
 
 ### 4.2 초안 만들기
@@ -163,7 +163,7 @@ interface GrowthDraft {
 
 ### 4.4 도구
 
-인격이 켜져 있을 때만 `createSdkMcpServer({ name: "persona" })`를 `mcpServers`에 붙이고 두 도구를 `allowedTools`에 넣는다(SDK 권한 질문 없음, 승인은 처리기가 맡음).
+인격이 켜져 있을 때만 `createSdkMcpServer({ name: "persona" })`를 `mcpServers`에 붙이고 두 도구를 `allowedTools`에 넣는다(SDK 권한 질문 없음, 승인은 처리기가 맡음). SDK는 query를 열 때마다 서버 인스턴스를 transport에 연결하고 인스턴스는 transport 하나에만 묶이므로, 연결(시작·`/clear`·`/resume`·재연결)마다 같은 도구 정의로 새 서버를 만들어 넘긴다. 질문 창과 직접 쓴 글 상태는 서버들이 공유한다.
 
 **`propose_profile_change({ message, ops, evidence })`**
 1. 연산을 지금 current로 검증한다(초안과 달라도 된다). 실패하면 이유를 도구 결과로 돌려준다(인격이 고쳐서 다시 부를 수 있다).
@@ -173,7 +173,7 @@ interface GrowthDraft {
    - `거절`: `draft` 비움, `lastDecisionAt`·`lastCheckedAt` 지금, 이력 `declined`. 결과: `사용자가 거절했어요.`
    - 직접 쓴 글: 아무것도 기록하지 않고 결과로 `사용자의 답: <글>`을 돌려준다. 다음에 승인되는 묶음의 `userReply`로 이 글을 남긴다(세션 메모리).
    - 질문 창 취소·중단·예외: 결과 `사용자가 답하지 않았어요.` 기록 없음. 답을 받은 뒤 abort 신호가 켜졌으면 승인이어도 반영하지 않는다.
-   - 근거 기억은 id 중복을 없앤 뒤 `GROWTH_EVIDENCE_MAX`(3)개까지만 쓴다.
+   - 근거 기억은 모르는 id와 중복을 없앤 뒤 `GROWTH_EVIDENCE_MAX`(3)개까지만 쓴다. 인격은 기억 id를 모르므로(맥락에 id를 넣지 않는다) 남은 근거가 없으면 대기 초안의 근거를 같은 규칙으로 걸러 쓴다. 인자 근거가 하나라도 맞으면 그것을 우선한다.
 4. 질문 창을 띄울 수 없으면(stdin이 TTY 아님, 화면 없음) `지금은 승인을 받을 수 없어요.`를 돌려준다.
 
 **`withdraw_profile_change({ reason })`** — 대기 초안을 비우고 `lastDecisionAt`·`lastCheckedAt`을 지금으로, 이력 `withdrawn`과 이유를 남긴다. 초안이 없어도 성공(결정 시각만 남긴다).
@@ -195,7 +195,9 @@ interface GrowthDraft {
 
 ### 4.6 비상구 `/growth undo <id>`
 
-잘못 승인했거나 데이터가 꼬였을 때만 쓰는 숨은 명령이다. `/help`, `/growth` 출력, 시스템 append, 도구 설명 어디에도 나오지 않고 이 문서와 코드 주석에만 적는다. 묶음 id는 growth 파일에서 직접 본다.
+잘못 승인했거나 데이터가 꼬였을 때만 쓰는 숨은 명령이다. `/help`, `/growth` 출력, 시스템 append, 도구 설명 어디에도 나오지 않고 이 문서와 코드 주석·테스트에만 이름과 동작을 적는다. 저장소 CLAUDE.md는 이 저장소에서 `--persona`로 실행하면 인격의 컨텍스트로 들어가므로 이름 없이 "숨은 하위 명령은 spec 4.6"으로만 가리킨다. 묶음 id는 growth 파일에서 직접 본다.
+
+묶음은 메모리가 아니라 디스크(growth 잠금 안에서 다시 읽음)에서 찾는다. 다른 창이 승인한 묶음도 되돌릴 수 있고, 다른 창이 이미 되돌렸으면 `그런 변경이 없어요.`다. 디스크를 읽지 못하면 `되돌리지 못했어요: <이유>`.
 
 1. 질문 창으로 한 번 확인한다(`되돌리기` / `취소`).
 2. 되돌리기면 그 묶음에 `revertedAt`을 붙이고(`revision` +1, 이력 `undone`) current를 다시 투사한다. 묶음 자체는 지우지 않는다. 결정 시각은 바꾸지 않는다.
