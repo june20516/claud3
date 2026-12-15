@@ -122,6 +122,7 @@ async function applyRulesFile(base: GrowthRules, filePath: string): Promise<Rule
     return ignoreFile(`JSON 형식 오류: ${errorMessage(error)}`);
   }
   const { rules, issues } = applyGrowthRulesOverride(base, parsed);
+  // applyGrowthRulesOverride는 객체가 아닌 입력을 path ""로 알린다.
   if (issues.some((issue) => issue.path === "")) {
     return ignoreFile("객체가 아닙니다");
   }

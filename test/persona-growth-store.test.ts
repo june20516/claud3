@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { emptyGrowthFile, withDraftFailure, withNothing } from "../src/persona/growth/ledger.js";
+import { emptyGrowthFile, withDraftFailure, withNothing, withProjection } from "../src/persona/growth/ledger.js";
 import { applyGrowthRulesOverride, DEFAULT_GROWTH_RULES } from "../src/persona/growth/rules.js";
 import {
   currentProfilePath,
@@ -155,11 +155,11 @@ describe("growth store", () => {
 
     it("동시에 불러도 둘 다 반영된다", async () => {
       await Promise.all([
-        updateGrowth("yuri", (file) => withNothing(file, now), dir),
+        updateGrowth("yuri", (file) => withProjection(file, { baseFingerprint: "a", revision: 0 }), dir),
         updateGrowth("yuri", (file) => withDraftFailure(file, now), dir),
       ]);
       const result = await loadGrowth("yuri", dir);
-      expect(result.kind === "ok" && result.file.history.map((event) => event.kind)).toEqual(["nothing"]);
+      expect(result.kind === "ok" && result.file.projection).toEqual({ baseFingerprint: "a", revision: 0 });
       expect(result.kind === "ok" && result.file.draftFailures).toBe(1);
     });
   });
