@@ -10,15 +10,13 @@ import { createInterface } from "node:readline";
 import { type HeldLock, withFileLock } from "../fileLock.js";
 import { isRecord } from "../guards.js";
 import type { RecordStore, SessionRecord } from "./store.js";
-import type { RecordEntry, RecordHeader } from "./types.js";
+import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./types.js";
 
 const SDK_ENTRYPOINT = "sdk-ts";
 const RUNNER_ID = "claude-sdk";
 const MARKS_FILE = ".migrated.json";
 /** 옮기기 잠금: `<configDir>/sessions/.migrate.lock` */
 const LOCK_BASE = ".migrate";
-/** 하네스 세션이 쓰는 도구 결과 글 상한과 같다 */
-const TOOL_RESULT_MAX_CHARS = 4000;
 /** 서브에이전트 메시지에 agentId가 없을 때 붙이는 소속 */
 const UNKNOWN_AGENT = "sidechain";
 /** 서브에이전트를 부르는 도구. 하네스 실시간 기록처럼 tool_call·tool_result로 남기지 않는다. */

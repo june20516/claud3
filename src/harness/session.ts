@@ -9,7 +9,7 @@ import { createPermissionGate, PLAN_BLOCKED_TOOLS, PLAN_MODE_CONTEXT, PLAN_MODE_
 import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
 import type { RecordStore, RecordWriter, SessionRecord } from "./record/store.js";
-import type { RecordEntry, RecordHeader } from "./record/types.js";
+import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./record/types.js";
 import type { ModelOption, Runner, RunnerConfig, RunnerSession, RunnerState } from "./runner.js";
 import { createAskUserTool, createSubmitPlanTool, createUpdateTodosTool, type HarnessTool } from "./tools.js";
 
@@ -44,7 +44,6 @@ export const QUESTION_UNSUPPORTED_MESSAGE = "이 화면에서는 질문에 답�
 
 /** 하네스 도구가 대신하는 실행기 내장 도구 */
 const REPLACED_BUILTIN_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite"];
-const TOOL_RESULT_MAX_CHARS = 4000;
 const TITLE_MAX_CHARS = 50;
 /** 소속 없는(본 대화) 글을 모으는 열쇠 */
 const MAIN_AGENT = "";
@@ -443,7 +442,7 @@ export class HarnessSession {
               at: now(),
               toolUseId: event.toolUseId,
               isError: event.isError,
-              text: sliceChars(event.summary, TOOL_RESULT_MAX_CHARS),
+              text: sliceChars(event.resultText ?? event.summary, TOOL_RESULT_MAX_CHARS),
             },
             event.agentId,
           ),

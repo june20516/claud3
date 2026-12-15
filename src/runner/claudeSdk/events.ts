@@ -2,6 +2,7 @@
 import type { SDKMessage, SDKResultMessage, SDKStatusMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ModelTokenUsage, RunnerEvent, TokenUsage, UsageByModel } from "../../harness/events.js";
 import { isRecord } from "../../harness/guards.js";
+import { TOOL_RESULT_MAX_CHARS } from "../../harness/record/types.js";
 import { summarizeToolInput } from "../../harness/toolSummary.js";
 import { displayToolName } from "./tools.js";
 
@@ -34,10 +35,17 @@ function contentBlocks(content: unknown): Record<string, unknown>[] {
   return Array.isArray(content) ? content.filter(isRecord) : [];
 }
 
+/** 도구 결과의 글. 블록 배열이면 text 블록들을 줄바꿈으로 잇는다 */
 function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
-  const textBlock = contentBlocks(content).find((block) => block.type === "text" && typeof block.text === "string");
-  return textBlock === undefined ? "" : stringField(textBlock, "text");
+  return contentBlocks(content)
+    .filter((block) => block.type === "text" && typeof block.text === "string")
+    .map((block) => stringField(block, "text"))
+    .join("\n");
+}
+
+function sliceChars(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join("");
 }
 
 function resultErrorMessage(message: SDKResultMessage): string | undefined {
@@ -261,8 +269,10 @@ export function createEventMapper(options: EventMapperOptions = { modelUsageBase
         agentIds.delete(block.tool_use_id);
         return [{ type: "agent_end", agentId: block.tool_use_id, isError }];
       }
-      const summary = truncate(firstLine(toolResultText(block.content)));
-      return [withAgent({ type: "tool_end", toolUseId: block.tool_use_id, isError, summary }, agentId)];
+      const text = toolResultText(block.content);
+      const summary = truncate(firstLine(text));
+      const resultText = sliceChars(text, TOOL_RESULT_MAX_CHARS);
+      return [withAgent({ type: "tool_end", toolUseId: block.tool_use_id, isError, summary, resultText }, agentId)];
     });
   }
 

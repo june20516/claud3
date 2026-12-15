@@ -3,6 +3,9 @@ import type { TokenUsage } from "../events.js";
 
 /** 세션 기록 항목 타입 (spec 8절). SDK 타입을 import하지 않는다. */
 
+/** 기록에 남기는 도구 결과 글의 상한(글자). 하네스 세션·옮기기·실행기가 함께 쓴다 */
+export const TOOL_RESULT_MAX_CHARS = 4000;
+
 export interface RecordHeader {
   type: "header";
   version: 1;

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 import type { RunnerEvent } from "../src/harness/events.js";
+import { TOOL_RESULT_MAX_CHARS } from "../src/harness/record/types.js";
 import { createEventMapper } from "../src/runner/claudeSdk/events.js";
 
 function loadFixture(name: string): SDKMessage[] {
@@ -181,6 +182,32 @@ describe("createEventMapper", () => {
     ]);
   });
 
+  it("tool_end의 resultText는 결과 글(text 블록을 이은 것) 앞 TOOL_RESULT_MAX_CHARS자다", () => {
+    const long = `${"가".repeat(TOOL_RESULT_MAX_CHARS)}끝`;
+    const events = mapAll([
+      sdkMessage({
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "t1", content: long },
+            {
+              type: "tool_result",
+              tool_use_id: "t2",
+              content: [
+                { type: "text", text: "첫째\n둘째" },
+                { type: "image", source: {} },
+                { type: "text", text: "셋째" },
+              ],
+            },
+          ],
+        },
+      }),
+    ]);
+    expect(events[0]).toMatchObject({ type: "tool_end", resultText: "가".repeat(TOOL_RESULT_MAX_CHARS) });
+    expect(events[1]).toMatchObject({ type: "tool_end", summary: "첫째", resultText: "첫째\n둘째\n셋째" });
+  });
+
   it("user의 tool_result → tool_end(isError, 내용 첫 줄 80자)", () => {
     const events = mapAll([
       sdkMessage({
@@ -195,8 +222,14 @@ describe("createEventMapper", () => {
       }),
     ]);
     expect(events).toEqual([
-      { type: "tool_end", toolUseId: "t1", isError: true, summary: `${"e".repeat(79)}…` },
-      { type: "tool_end", toolUseId: "t2", isError: false, summary: "done" },
+      {
+        type: "tool_end",
+        toolUseId: "t1",
+        isError: true,
+        summary: `${"e".repeat(79)}…`,
+        resultText: `${"e".repeat(100)}\nsecond line`,
+      },
+      { type: "tool_end", toolUseId: "t2", isError: false, summary: "done", resultText: "done\nmore" },
     ]);
   });
 
@@ -242,7 +275,7 @@ describe("createEventMapper", () => {
         { type: "thinking_delta", text: "생각", agentId: "a1" },
         { type: "text_delta", text: "읽어 볼게요", agentId: "a1" },
         { type: "tool_start", toolUseId: "r1", name: "Read", summary: "/a.ts", input: { file_path: "/a.ts" }, agentId: "a1" },
-        { type: "tool_end", toolUseId: "r1", isError: false, summary: "내용", agentId: "a1" },
+        { type: "tool_end", toolUseId: "r1", isError: false, summary: "내용", resultText: "내용", agentId: "a1" },
       ]);
     });
 

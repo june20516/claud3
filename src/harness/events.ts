@@ -27,7 +27,8 @@ export type RunnerEvent =
   | { type: "text_delta"; text: string; agentId?: string }
   | { type: "thinking_delta"; text: string; agentId?: string }
   | { type: "tool_start"; toolUseId: string; name: string; summary: string; input: Record<string, unknown>; agentId?: string }
-  | { type: "tool_end"; toolUseId: string; isError: boolean; summary: string; agentId?: string }
+  /** summary: 화면용 한 줄. resultText: 기록용 결과 글(앞 `TOOL_RESULT_MAX_CHARS`자). 없으면 summary를 기록한다 */
+  | { type: "tool_end"; toolUseId: string; isError: boolean; summary: string; resultText?: string; agentId?: string }
   /** parentAgentId: 서브에이전트가 부른 서브에이전트면 부른 쪽의 agentId */
   | { type: "agent_start"; agentId: string; description: string; agentType: string; parentAgentId?: string }
   | { type: "agent_end"; agentId: string; isError: boolean }

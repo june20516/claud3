@@ -358,7 +358,7 @@ describe("입력과 턴", () => {
     runner.last.emit(
       { type: "text_delta", text: "읽어 볼게요" },
       { type: "tool_start", toolUseId: "t1", name: "Read", summary: "a.ts", input: { file_path: "a.ts" } },
-      { type: "tool_end", toolUseId: "t1", isError: false, summary: longResult },
+      { type: "tool_end", toolUseId: "t1", isError: false, summary: "가가가…", resultText: longResult },
       { type: "tool_start", toolUseId: "t2", name: "Bash", summary: "ls", input: { command: "ls" }, agentId: "a1" },
       { type: "tool_end", toolUseId: "t2", isError: true, summary: "실패", agentId: "a1" },
       turnEnd(),
@@ -375,6 +375,20 @@ describe("입력과 턴", () => {
     expect(results[0]).toMatchObject({ toolUseId: "t1", isError: false });
     expect(results[0]?.text).toBe("가".repeat(4000));
     expect(results[1]).toMatchObject({ toolUseId: "t2", isError: true, text: "실패", agentId: "a1" });
+  });
+
+  it("tool_result 기록은 resultText를 쓰고 화면에는 요약을 낸다", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("질문");
+    runner.last.emit(
+      { type: "tool_start", toolUseId: "t1", name: "Bash", summary: "ls", input: { command: "ls" } },
+      { type: "tool_end", toolUseId: "t1", isError: false, summary: "a.ts", resultText: "a.ts\nb.ts\nc.ts" },
+      turnEnd(),
+    );
+    await tick();
+    expect(entriesOf(records.last.entries, "tool_result")[0]?.text).toBe("a.ts\nb.ts\nc.ts");
+    expect(ofType(events, "tool_end")[0]?.summary).toBe("a.ts");
   });
 
   it("턴 중 send는 보관했다가 turn_end 뒤 보낸다", async () => {
