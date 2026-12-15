@@ -16,6 +16,7 @@ import {
   HISTORY_HEADER,
   MultilineBuffer,
   agentLabel,
+  alwaysAllowLabel,
   createPlainUi,
   formatEvent,
   formatStatusLine,
@@ -278,6 +279,15 @@ describe("createPlainUi prompter", () => {
     expect(questionCount()).toBe(0);
   });
 
+  it("항상 허용 문구는 도구 종류에 맞춘다(같은 도구·같은 요약 단위)", () => {
+    expect(alwaysAllowLabel("Bash")).toBe("이 명령은 세션 동안 항상 허용");
+    expect(alwaysAllowLabel("Edit")).toBe("이 파일은 세션 동안 항상 허용");
+    expect(alwaysAllowLabel("Write")).toBe("이 파일은 세션 동안 항상 허용");
+    expect(alwaysAllowLabel("Read")).toBe("이 파일은 세션 동안 항상 허용");
+    expect(alwaysAllowLabel("Grep")).toBe("이 패턴은 세션 동안 항상 허용");
+    expect(alwaysAllowLabel("WebFetch")).toBe("같은 입력은 세션 동안 항상 허용");
+  });
+
   it("잘못된 답 'x' 후 'y' → 다시 묻고 allow", async () => {
     const input = new PassThrough();
     const output = new PassThrough();
@@ -288,7 +298,7 @@ describe("createPlainUi prompter", () => {
     const ui = createPlainUi({ input, output });
 
     const decision = ui.prompter({ toolName: "Bash", summary: "ls" });
-    await vi.waitFor(() => expect(written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 [a]세션 동안 항상 › "));
+    await vi.waitFor(() => expect(written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 [a]이 명령은 세션 동안 항상 허용 › "));
     input.write("x\n");
     await vi.waitFor(() => expect(written.split("허용할까요?").length - 1).toBe(2));
     input.write("y\n");

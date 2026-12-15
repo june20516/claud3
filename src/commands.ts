@@ -124,7 +124,7 @@ export const HELP_TEXT = [
   "  Ctrl+C 두 번     종료 · Ctrl+D 종료",
   "  Shift+Tab        권한 모드 순환 (default → acceptEdits → plan → auto)",
   "권한 질문",
-  "  y 이번만 허용 · n 거부 · a 이 도구는 세션 동안 항상 허용",
+  "  y 이번만 허용 · n 거부 · a 같은 명령·파일(도구와 요약이 같을 때)은 세션 동안 항상 허용",
   "  계획 승인(plan 모드): y 승인 · e 승인+편집 자동 허용 · n 계속 계획",
   "Claude의 질문",
   "  ↑/↓·Enter 또는 숫자로 답 · 복수 선택은 Space·숫자 체크 · 직접 입력 · Esc 취소",

@@ -1,7 +1,7 @@
 import { Box, Text, useInput } from "ink";
 import { useReducer, useRef } from "react";
 import type { PermissionDecision, PermissionRequest } from "../../harness/prompts.js";
-import { parseDecision, parsePlanDecision } from "../plain.js";
+import { alwaysAllowLabel, parseDecision, parsePlanDecision } from "../plain.js";
 
 interface Choice {
   label: string;
@@ -9,11 +9,13 @@ interface Choice {
   decision: PermissionDecision;
 }
 
-const TOOL_CHOICES: readonly Choice[] = [
-  { label: "이번만 허용", shortcut: "y", decision: "allow" },
-  { label: "세션 동안 항상 허용", shortcut: "a", decision: "always" },
-  { label: "거부", shortcut: "n", decision: "deny" },
-];
+function toolChoices(toolName: string): readonly Choice[] {
+  return [
+    { label: "이번만 허용", shortcut: "y", decision: "allow" },
+    { label: alwaysAllowLabel(toolName), shortcut: "a", decision: "always" },
+    { label: "거부", shortcut: "n", decision: "deny" },
+  ];
+}
 
 const PLAN_CHOICES: readonly Choice[] = [
   { label: "승인", shortcut: "y", decision: "allow" },
@@ -32,7 +34,7 @@ export interface PermissionDialogProps {
  */
 export function PermissionDialog({ request, onDecision }: PermissionDialogProps) {
   const isPlan = request.plan !== undefined;
-  const choices = isPlan ? PLAN_CHOICES : TOOL_CHOICES;
+  const choices = isPlan ? PLAN_CHOICES : toolChoices(request.toolName);
   const parse = isPlan ? parsePlanDecision : parseDecision;
   const title = isPlan ? "계획을 승인할까요?" : `${request.toolName}(${request.summary}) 허용할까요?`;
   // 한 청크의 여러 키(↓↓ Enter)가 렌더 없이 연달아 오므로 선택은 ref에서 읽고 바꾼다.

@@ -540,8 +540,14 @@ describe("PermissionDialog (도구)", () => {
 
     expect(text).toContain("Bash(rm -rf build) 허용할까요?");
     expect(text).toContain("이번만 허용");
-    expect(text).toContain("세션 동안 항상 허용");
+    expect(text).toContain("이 명령은 세션 동안 항상 허용");
     expect(text).toContain("거부");
+  });
+
+  it("파일 도구면 항상 허용 문구가 파일 단위다", () => {
+    const onDecision = vi.fn((_decision: PermissionDecision) => undefined);
+    const view = render(<PermissionDialog request={{ toolName: "Edit", summary: "a.ts" }} onDecision={onDecision} />);
+    expect(plainFrame(view.lastFrame)).toContain("이 파일은 세션 동안 항상 허용");
   });
 
   it("a는 always, y는 allow", async () => {

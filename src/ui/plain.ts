@@ -205,6 +205,20 @@ function usd(amount: number): string {
   return `$${amount.toFixed(4)}`;
 }
 
+const FILE_TOOLS: readonly string[] = ["Read", "Edit", "Write", "NotebookEdit"];
+const PATTERN_TOOLS: readonly string[] = ["Grep", "Glob"];
+
+/**
+ * 권한 질문의 "항상 허용" 문구. 하네스는 같은 도구·같은 요약(명령 첫 줄, 파일 경로 등)에만 항상 허용하므로
+ * 도구 종류에 맞춰 무엇이 허용되는지 적는다.
+ */
+export function alwaysAllowLabel(toolName: string): string {
+  if (toolName === "Bash") return "이 명령은 세션 동안 항상 허용";
+  if (FILE_TOOLS.includes(toolName)) return "이 파일은 세션 동안 항상 허용";
+  if (PATTERN_TOOLS.includes(toolName)) return "이 패턴은 세션 동안 항상 허용";
+  return "같은 입력은 세션 동안 항상 허용";
+}
+
 export function parseDecision(answer: string): PermissionDecision | undefined {
   switch (answer.trim().toLowerCase()) {
     case "y":
@@ -409,7 +423,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
     const { toolName, summary, signal, plan } = request;
     const question =
       plan === undefined
-        ? `\n${toolName}(${summary}) 허용할까요? [y]이번만 [n]거부 [a]세션 동안 항상 › `
+        ? `\n${toolName}(${summary}) 허용할까요? [y]이번만 [n]거부 [a]${alwaysAllowLabel(toolName)} › `
         : PLAN_QUESTION;
     const parse = plan === undefined ? parseDecision : parsePlanDecision;
     if (plan !== undefined && !signal?.aborted) {
