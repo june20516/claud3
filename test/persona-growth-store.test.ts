@@ -11,6 +11,7 @@ import {
   growthRulesPath,
   loadGrowth,
   loadGrowthRules,
+  syncCurrentProfile,
   updateGrowth,
   writeCurrentProfile,
 } from "../src/persona/growth/store.js";
@@ -161,6 +162,50 @@ describe("growth store", () => {
       const result = await loadGrowth("yuri", dir);
       expect(result.kind === "ok" && result.file.projection).toEqual({ baseFingerprint: "a", revision: 0 });
       expect(result.kind === "ok" && result.file.draftFailures).toBe(1);
+    });
+  });
+
+  describe("syncCurrentProfile", () => {
+    const meta = { baseFingerprint: "fp", revision: 2 };
+
+    it("잠금 안에서 읽은 디스크 파일로 plan을 부르고, current와 next를 쓴다", async () => {
+      await updateGrowth("rapi", (file) => ({ ...file, revision: 2 }), dir);
+      let seen: number | undefined;
+      const result = await syncCurrentProfile(
+        "rapi",
+        (file) => {
+          seen = file.revision;
+          return { profile: { ...fixture, summary: "rev2" }, next: withProjection(file, meta) };
+        },
+        dir,
+      );
+      expect(seen).toBe(2);
+      expect(result.projection).toEqual(meta);
+      const current = JSON.parse(await readFile(currentProfilePath("rapi", dir), "utf8")) as PersonaProfile;
+      expect(current.summary).toBe("rev2");
+      const saved = await loadGrowth("rapi", dir);
+      expect(saved.kind === "ok" && saved.file.projection).toEqual(meta);
+    });
+
+    it("plan이 null이면 아무것도 쓰지 않고 디스크 파일을 돌려준다", async () => {
+      const result = await syncCurrentProfile("rapi", () => null, dir);
+      expect(result).toEqual(emptyGrowthFile());
+      expect(await exists(currentProfilePath("rapi", dir))).toBe(false);
+      expect(await exists(growthPath("rapi", dir))).toBe(false);
+    });
+
+    it("next가 같은 객체면 current만 쓰고 growth 파일은 만들지 않는다", async () => {
+      await syncCurrentProfile("rapi", (file) => ({ profile: fixture, next: file }), dir);
+      expect(await exists(currentProfilePath("rapi", dir))).toBe(true);
+      expect(await exists(growthPath("rapi", dir))).toBe(false);
+    });
+
+    it("growth 파일이 깨졌으면 던지고 current를 쓰지 않는다", async () => {
+      await writeFile(growthPath("rapi", dir), "{ 깨짐", "utf8");
+      await expect(
+        syncCurrentProfile("rapi", (file) => ({ profile: fixture, next: withProjection(file, meta) }), dir),
+      ).rejects.toThrow("성장 파일이 깨져 저장하지 않았습니다");
+      expect(await exists(currentProfilePath("rapi", dir))).toBe(false);
     });
   });
 

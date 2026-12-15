@@ -20,8 +20,8 @@ import {
   globalGrowthRulesPath,
   loadGrowth,
   loadGrowthRules,
+  syncCurrentProfile,
   updateGrowth,
-  writeCurrentProfile,
 } from "./growth/store.js";
 import { createGrowthTools } from "./growth/tools.js";
 import type { GrowthTools } from "./growth/tools.js";
@@ -234,7 +234,7 @@ async function openGrowth(
     initialFile: loaded.kind === "ok" ? loaded.file : emptyGrowthFile(),
     rules,
     update: (mutate) => updateGrowth(name, mutate, dir),
-    writeCurrent: (profile) => writeCurrentProfile(name, profile, dir),
+    syncCurrent: (plan) => syncCurrentProfile(name, plan, dir),
     model: createGrowthDraftModel(deps.queryFn, deps.env, deps.onCost),
     experiences,
     stageText,

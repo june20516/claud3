@@ -47,6 +47,8 @@ function growthFile(patch: Partial<GrowthFile> = {}): GrowthFile {
 
 interface FakeDisk {
   file: GrowthFile;
+  /** 마지막으로 쓴 current 프로필. */
+  current: PersonaProfile | null;
   error: Error | null;
   updateCalls: number;
   update: GrowthTrackerDeps["update"];
@@ -55,6 +57,7 @@ interface FakeDisk {
 function fakeDisk(file: GrowthFile): FakeDisk {
   const disk: FakeDisk = {
     file,
+    current: null,
     error: null,
     updateCalls: 0,
     update: async (mutate) => {
@@ -67,6 +70,25 @@ function fakeDisk(file: GrowthFile): FakeDisk {
   return disk;
 }
 
+/** store의 syncCurrentProfile처럼 (잠금 안에서) 지금 디스크 파일로 plan을 부르고 current·next를 쓴다. */
+function fakeSyncCurrent(
+  disk: FakeDisk,
+  writeCurrent: (profile: PersonaProfile) => Promise<void>,
+  beforeSync: () => Promise<void>,
+): GrowthTrackerDeps["syncCurrent"] {
+  return async (plan) => {
+    await beforeSync();
+    const file = disk.file;
+    const result = plan(file);
+    if (result === null) return file;
+    await writeCurrent(result.profile);
+    disk.current = result.profile;
+    if (disk.error !== null) throw disk.error;
+    disk.file = result.next;
+    return result.next;
+  };
+}
+
 interface SetupOptions {
   original?: PersonaProfile;
   rules?: GrowthRules;
@@ -74,10 +96,16 @@ interface SetupOptions {
   experiences?: Experience[];
   stageText?: () => string | null;
   writeCurrent?: (profile: PersonaProfile) => Promise<void>;
+  /** 여러 추적기가 디스크 하나를 같이 쓸 때 넘긴다. */
+  disk?: FakeDisk;
+  /** current 동기화가 디스크를 읽기 전에 기다린다(늦은 창 흉내). */
+  beforeSync?: () => Promise<void>;
+  /** id 생성기 접두어. 디스크를 같이 쓰는 추적기끼리 id가 겹치지 않게 한다. */
+  idPrefix?: string;
 }
 
 function setup(initial: GrowthFile, options: SetupOptions = {}) {
-  const disk = fakeDisk(initial);
+  const disk = options.disk ?? fakeDisk(initial);
   const output: GrowthDraftOutput = { change: false, note: "", ops: [], evidence: [] };
   const model = vi.fn<GrowthDraftModel>(options.model ?? (async () => output));
   const writeCurrent = vi.fn<(profile: PersonaProfile) => Promise<void>>(options.writeCurrent ?? (async () => undefined));
@@ -88,12 +116,12 @@ function setup(initial: GrowthFile, options: SetupOptions = {}) {
     initialFile: initial,
     rules: options.rules ?? DEFAULT_GROWTH_RULES,
     update: disk.update,
-    writeCurrent,
+    syncCurrent: fakeSyncCurrent(disk, writeCurrent, options.beforeSync ?? (async () => undefined)),
     model,
     experiences: () => options.experiences ?? [],
     stageText: options.stageText ?? (() => null),
     clock: () => NOW,
-    newId: () => `id-${++idCount}`,
+    newId: () => `${options.idPrefix ?? "id"}-${++idCount}`,
     onWarning: (message) => warnings.push(message),
   });
   return { disk, model, writeCurrent, warnings, tracker };
@@ -402,6 +430,33 @@ describe("approve", () => {
     expect(disk.file.changes[1]?.ops).toEqual([summarySet("C", "B", PROFILE.summary)]);
     expect(tracker.latestProfile().summary).toBe("C");
     expect(tracker.sessionProfile().summary).toBe(PROFILE.summary);
+  });
+
+  it("두 창이 이어 승인하고 앞 창의 current 쓰기가 늦어도, 최종 current는 최신 revision 투사이고 메타와 맞는다", async () => {
+    const disk = fakeDisk(emptyGrowthFile());
+    const gate = deferred<void>();
+    let holdA = false;
+    const a = setup(emptyGrowthFile(), {
+      disk,
+      beforeSync: async () => {
+        if (holdA) await gate.promise;
+      },
+    });
+    const b = setup(emptyGrowthFile(), { disk, idPrefix: "b" });
+    holdA = true;
+
+    const approvingA = a.tracker.approve({ ...input, ops: [summarySet("B")] });
+    await vi.waitFor(() => expect(disk.file.revision).toBe(1));
+    await expect(b.tracker.approve({ ...input, ops: [ADD_PHRASE] })).resolves.toEqual({ ok: true });
+    expect(disk.file.revision).toBe(2);
+    gate.resolve();
+    await expect(approvingA).resolves.toEqual({ ok: true });
+
+    expect(disk.current?.summary).toBe("B");
+    expect(disk.current?.catchphrases).toContain("새 말버릇");
+    expect(disk.file.projection).toEqual({ baseFingerprint: profileFingerprint(PROFILE), revision: 2 });
+    expect(a.writeCurrent).not.toHaveBeenCalled();
+    expect(a.tracker.latestProfile().catchphrases).toContain("새 말버릇");
   });
 
   it("저장이 실패하면 이유를 돌려주고 메모리를 바꾸지 않는다", async () => {

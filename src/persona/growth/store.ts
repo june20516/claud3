@@ -92,6 +92,40 @@ export async function updateGrowth(
   );
 }
 
+/** 디스크 growth 파일을 보고 current에 쓸 프로필과 메타를 남긴 파일을 정한다. 쓸 것이 없으면 null. */
+export type CurrentPlan = (file: GrowthFile) => { profile: PersonaProfile; next: GrowthFile } | null;
+
+/**
+ * growth 잠금 안에서 디스크를 다시 읽어 plan을 부르고, current를 쓴 뒤 next를 growth에 쓴다.
+ * 두 창이 이어 승인해도 늦게 온 창이 낡은 투사로 current를 덮지 않게, 투사와 메타 기록을 같은 잠금에서 디스크 revision 기준으로 한다.
+ * next가 같은 객체면 growth 파일은 쓰지 않는다(없던 파일을 만들지 않음). 디스크가 깨졌으면 아무것도 쓰지 않고 던진다.
+ */
+export async function syncCurrentProfile(
+  name: string,
+  plan: CurrentPlan,
+  dir: string = personasDir(),
+): Promise<GrowthFile> {
+  const filePath = growthPath(name, dir);
+  return withFileLock(
+    filePath,
+    async () => {
+      const onDisk = await readGrowthFile(filePath);
+      if (onDisk === "broken") {
+        throw new Error(BROKEN_NOT_SAVED);
+      }
+      const current = onDisk ?? emptyGrowthFile();
+      const result = plan(current);
+      if (result === null) return current;
+      await writeCurrentProfile(name, result.profile, dir);
+      if (result.next !== current) {
+        await writeJsonAtomically(filePath, result.next);
+      }
+      return result.next;
+    },
+    "성장 파일",
+  );
+}
+
 /** 성장을 반영한 프로필을 `<이름>.current.json`에 쓴다. 원본 `<이름>.json`은 건드리지 않는다. */
 export async function writeCurrentProfile(
   name: string,

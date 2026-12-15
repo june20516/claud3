@@ -19,6 +19,7 @@ import type { ChangeSet, GrowthDraft, GrowthFile } from "./ledger.js";
 import { needsProjectionWrite, profileFingerprint, projectProfile } from "./project.js";
 import type { Conflict } from "./project.js";
 import type { GrowthRules } from "./rules.js";
+import type { CurrentPlan } from "./store.js";
 
 // 되돌리기(undo)는 숨은 비상구다. 사용자에게 보이는 문구에는 쓰지 않는다.
 
@@ -31,7 +32,8 @@ export interface GrowthTrackerDeps {
   rules: GrowthRules;
   /** 잠금 안에서 디스크를 읽어 mutate를 적용해 쓰고 결과를 돌려준다. 같은 객체면 쓰지 않는다. */
   update: (mutate: Mutate) => Promise<GrowthFile>;
-  writeCurrent: (profile: PersonaProfile) => Promise<void>;
+  /** 잠금 안에서 디스크를 읽어 plan을 부르고 current와 메타를 쓴 뒤 그 파일을 돌려준다(store의 syncCurrentProfile). */
+  syncCurrent: (plan: CurrentPlan) => Promise<GrowthFile>;
   model: GrowthDraftModel;
   experiences: () => readonly Experience[];
   /** 확정된 관계 단계 서술. 없으면 null. */
@@ -130,31 +132,35 @@ export function createGrowthTracker(deps: GrowthTrackerDeps): GrowthTracker {
   }
 
   /**
-   * 최신 투사를 current에 쓰고 projection을 남긴다. 실패는 경고만 하고 던지지 않는다. 큐 안에서 부른다.
+   * 디스크 revision의 투사를 current에 쓰고 projection을 남긴다. 실패는 경고만 하고 던지지 않는다. 큐 안에서 부른다.
+   * 투사·쓰기·메타 기록은 growth 잠금 안에서 디스크를 다시 읽어 한다. 그사이 다른 창이 revision을 올리고
+   * current까지 썼다면 쓰지 않으므로, 늦게 온 창이 낡은 투사로 덮지 않는다.
    * moment: 시작 때인지, 세션 중(승인·되돌리기 뒤)인지. 투사 실패 경고 문구가 다르다.
    */
   async function syncCurrent(moment: "start" | "session"): Promise<void> {
-    if (!latest.valid) {
-      if (moment === "start") warnOnce("invalid", INVALID_PROJECTION_WARNING);
-      else warnOnce("invalidSession", INVALID_SESSION_PROJECTION_WARNING);
-      return;
-    }
-    if (!needsProjectionWrite(original, state)) return;
+    let invalid = false;
+    const plan: CurrentPlan = (file) => {
+      if (!needsProjectionWrite(original, file)) return null;
+      const projection = projectProfile(original, file);
+      if (!projection.valid) {
+        invalid = true;
+        return null;
+      }
+      // growth 파일이 없던 경우에는 파일을 새로 만들지 않는다.
+      const next = isEmptyFile(file)
+        ? file
+        : withProjection(file, { baseFingerprint: profileFingerprint(original), revision: file.revision });
+      return { profile: projection.profile, next };
+    };
     try {
-      await deps.writeCurrent(latest.profile);
+      adopt(await deps.syncCurrent(plan));
     } catch (error) {
       warnOnce("current", `현재 인격 파일을 쓰지 못했습니다: ${errorMessage(error)}`);
       return;
     }
-    // growth 파일이 없던 경우에는 파일을 새로 만들지 않는다.
-    if (isEmptyFile(state)) return;
-    const meta = { baseFingerprint: profileFingerprint(original), revision: state.revision };
-    try {
-      // 그사이 다른 창이 revision을 올렸으면 그 창이 current를 쓴다.
-      adopt(await update((file) => (file.revision === meta.revision ? withProjection(file, meta) : file)));
-    } catch (error) {
-      warnOnce("record", `인격 성장 기록을 저장하지 못했습니다: ${errorMessage(error)}`);
-    }
+    if (!invalid) return;
+    if (moment === "start") warnOnce("invalid", INVALID_PROJECTION_WARNING);
+    else warnOnce("invalidSession", INVALID_SESSION_PROJECTION_WARNING);
   }
 
   /** 저장하고 revision이 바뀌었으면 current를 맞춘다. 저장 실패는 메모리를 바꾸지 않고 던진다. 큐 안에서 부른다. */

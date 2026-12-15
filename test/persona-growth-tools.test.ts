@@ -67,7 +67,11 @@ function setup(
       file = mutate(file);
       return file;
     },
-    writeCurrent: async () => undefined,
+    syncCurrent: async (plan) => {
+      const planned = plan(file);
+      if (planned !== null) file = planned.next;
+      return file;
+    },
     model: async () => ({ change: false, note: "", ops: [], evidence: [] }),
     experiences: () => options.experiences ?? [],
     stageText: () => null,
