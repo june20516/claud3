@@ -1,6 +1,7 @@
 /** `Runner` 계약 (spec 3절). 하네스와 실행기 사이의 경계. */
 import type { PermissionMode, RunnerEvent } from "./events.js";
 import type { HookInput, HookOutcome, HookPoint } from "./hooks.js";
+import type { HarnessTool } from "./tools.js";
 
 /** 이 실행기가 못 지키는 계약 항목 (제한 실행기용) */
 export type RunnerLimit = { item: string; note: string };
@@ -25,9 +26,6 @@ export type ToolPermissionDecision = { behavior: "allow" } | { behavior: "deny";
 
 /** spec 2에서 정한다 */
 export type McpServerSpec = unknown;
-
-/** 하네스 도구(질문·계획·할 일·성장). 모양은 도구를 만드는 task에서 정한다. */
-export type HarnessTool = unknown;
 
 export interface RunnerConfig {
   systemAppend: string;

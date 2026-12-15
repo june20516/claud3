@@ -444,3 +444,45 @@ async function callTool(tools: GrowthTools, name: string, args: Record<string, u
   if (content?.type !== "text") throw new Error("결과 형식이 달라요");
   return content.text;
 }
+
+describe("harnessTools", () => {
+  it("SDK 정의와 같은 이름·설명을 가진 HarnessTool을 돌려준다", () => {
+    const tools = createGrowthTools({
+      tracker: {} as never,
+      original: {} as never,
+      maxOps: 3,
+      experiences: () => [],
+    });
+    const harness = tools.harnessTools();
+    expect(harness.map((item) => item.name)).toEqual(tools.definitions.map((item) => item.name));
+    expect(harness.map((item) => item.description)).toEqual(tools.definitions.map((item) => item.description));
+    expect(harness[0]?.inputSchema.required).toEqual(["message", "ops", "evidence"]);
+    expect(harness[1]?.inputSchema.required).toEqual(["reason"]);
+  });
+
+  it("형식이 틀린 입력은 오류 결과로 돌려준다", async () => {
+    const tools = createGrowthTools({
+      tracker: {} as never,
+      original: {} as never,
+      maxOps: 3,
+      experiences: () => [],
+    });
+    const [propose, withdraw] = tools.harnessTools();
+    const signal = new AbortController().signal;
+    expect((await propose?.handler({ message: 1 }, signal))?.isError).toBe(true);
+    expect((await withdraw?.handler({}, signal))?.isError).toBe(true);
+  });
+
+  it("withdraw 처리기가 추적기를 부른다", async () => {
+    const withdraw = vi.fn(async () => ({ ok: true as const }));
+    const tools = createGrowthTools({
+      tracker: { withdraw } as never,
+      original: {} as never,
+      maxOps: 3,
+      experiences: () => [],
+    });
+    const result = await tools.harnessTools()[1]?.handler({ reason: "지금은 아니에요" }, new AbortController().signal);
+    expect(withdraw).toHaveBeenCalledWith("지금은 아니에요");
+    expect(result).toEqual({ text: "접어 두었어요." });
+  });
+});

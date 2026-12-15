@@ -1,6 +1,7 @@
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import type { McpSdkServerConfigWithInstance, SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import type { HarnessTool, HarnessToolResult } from "../../harness/tools.js";
 import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../../types.js";
 import { isRecord } from "../guards.js";
 import type { Experience } from "../memory/experience.js";
@@ -211,6 +212,75 @@ function serverOf(definitions: GrowthToolDefinition[]): McpSdkServerConfigWithIn
   return createSdkMcpServer({ name: GROWTH_SERVER_NAME, tools: definitions });
 }
 
+const PROPOSE_INPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    message: { type: "string" },
+    ops: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          op: { type: "string" },
+          path: { type: "string" },
+          after: { type: "string" },
+          item: {},
+        },
+        required: ["op", "path"],
+        additionalProperties: false,
+      },
+    },
+    evidence: { type: "array", items: { type: "string" } },
+  },
+  required: ["message", "ops", "evidence"],
+  additionalProperties: false,
+};
+const WITHDRAW_INPUT_SCHEMA = {
+  type: "object",
+  properties: { reason: { type: "string" } },
+  required: ["reason"],
+  additionalProperties: false,
+};
+
+function invalidInput(): HarnessToolResult {
+  return { text: "입력 형식을 읽지 못했어요.", isError: true };
+}
+
+function parseProposeArgs(input: unknown): ProposeArgs | undefined {
+  if (!isRecord(input) || typeof input.message !== "string") return undefined;
+  const { ops, evidence } = input;
+  if (!Array.isArray(ops) || !Array.isArray(evidence)) return undefined;
+  if (!evidence.every((id) => typeof id === "string")) return undefined;
+  return { message: input.message, ops: ops as unknown[], evidence: evidence as string[] };
+}
+
+/** SDK 정의와 같은 처리기·이름·설명을 `HarnessTool`로 낸다. */
+function harnessToolsOf(deps: GrowthToolsDeps, definitions: readonly GrowthToolDefinition[]): HarnessTool[] {
+  const propose = createProposeHandler(deps);
+  const withdraw = createWithdrawHandler(deps);
+  const describeOf = (name: string): string => definitions.find((item) => item.name === name)?.description ?? "";
+  return [
+    {
+      name: "propose_profile_change",
+      description: describeOf("propose_profile_change"),
+      inputSchema: PROPOSE_INPUT_SCHEMA,
+      async handler(input, signal) {
+        const args = parseProposeArgs(input);
+        return args === undefined ? invalidInput() : { text: await propose(args, signal) };
+      },
+    },
+    {
+      name: "withdraw_profile_change",
+      description: describeOf("withdraw_profile_change"),
+      inputSchema: WITHDRAW_INPUT_SCHEMA,
+      async handler(input) {
+        if (!isRecord(input) || typeof input.reason !== "string") return invalidInput();
+        return { text: await withdraw({ reason: input.reason }) };
+      },
+    },
+  ];
+}
+
 export interface GrowthTools {
   /**
    * 같은 정의로 새 서버를 만든다. SDK는 query를 열 때마다 서버 인스턴스를 transport에 연결하고
@@ -222,12 +292,18 @@ export interface GrowthTools {
   definitions: GrowthToolDefinition[];
   /** 화면의 질문 창을 묶는다. 묶기 전·해제 뒤에는 승인을 받을 수 없다. */
   bindAsker(ask: UserQuestionPrompter | undefined): void;
+  /** 같은 처리기(같은 질문 창·직접 쓴 글 상태)를 실행기 무관한 `HarnessTool`로 낸다. */
+  harnessTools(): HarnessTool[];
 }
 
 export function createGrowthTools(deps: Omit<GrowthToolsDeps, "ask">): GrowthTools {
   let asker: UserQuestionPrompter | undefined;
-  const definitions = createGrowthToolDefinitions({ ...deps, ask: () => asker });
+  const fullDeps = { ...deps, ask: () => asker };
+  const definitions = createGrowthToolDefinitions(fullDeps);
+  // 처리기는 한 번만 만든다(직접 쓴 글 상태 공유). 옛 SDK 정의와는 상태가 따로이며, 둘 중 한 경로만 쓴다.
+  let harness: HarnessTool[] | undefined;
   return {
+    harnessTools: () => (harness ??= harnessToolsOf(fullDeps, definitions)),
     createServer: () => serverOf(definitions),
     definitions,
     allowedTools: GROWTH_ALLOWED_TOOLS,
