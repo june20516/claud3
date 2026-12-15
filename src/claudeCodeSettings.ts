@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isRecord } from "./harness/guards.js";
 import { parsePermissionMode } from "./permissionModes.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
 
@@ -7,10 +8,6 @@ export interface ClaudeCodeModeResult {
   /** 하네스 모드로 쓸 수 있는 값일 때만 */
   mode?: SelectablePermissionMode;
   warnings: string[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** 파일의 permissions.defaultMode. 파일이 없거나 값이 없으면 undefined, JSON이 깨졌으면 "broken". */
