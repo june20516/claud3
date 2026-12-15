@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { chooseStartupCommand, parseArgs, readVersion, shouldUsePlainUi } from "../src/main.js";
+import { chooseStartupCommand, growthAskerFor, parseArgs, readVersion, shouldUsePlainUi } from "../src/main.js";
+import type { UserQuestionPrompter } from "../src/types.js";
 
 const packageVersion = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -126,5 +127,17 @@ describe("chooseStartupCommand", () => {
     expect(chooseStartupCommand({ pickResume: args.pickResume === true, pendingProposal: true, interactive: true })).toBe(
       "/relationship review",
     );
+  });
+});
+
+describe("growthAskerFor", () => {
+  const asker: UserQuestionPrompter = async () => ({});
+
+  it("stdin이 TTY면 화면의 질문 창을 성장 도구에 묶는다", () => {
+    expect(growthAskerFor(true, asker)).toBe(asker);
+  });
+
+  it("stdin이 TTY가 아니면 묶지 않는다", () => {
+    expect(growthAskerFor(false, asker)).toBeUndefined();
   });
 });

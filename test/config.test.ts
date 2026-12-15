@@ -49,4 +49,26 @@ describe("buildBaseOptions", () => {
     expect(options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "# 인격" });
     expect(options.hooks).toBe(hooks);
   });
+
+  it("persona의 mcpServers·allowedTools가 있으면 옵션에 그대로 넣는다", () => {
+    const mcpServers = { persona: { type: "stdio" as const, command: "echo" } };
+    const allowedTools = ["mcp__persona__propose_profile_change"];
+    const options = buildBaseOptions({
+      cwd: "/work",
+      apiKey: "sk-test",
+      persona: { systemAppend: "# 인격", hooks: {}, mcpServers, allowedTools },
+    });
+    expect(options.mcpServers).toBe(mcpServers);
+    expect(options.allowedTools).toEqual(allowedTools);
+    expect(options.settingSources).toEqual(["user", "project", "local"]);
+  });
+
+  it("persona가 없거나 mcpServers·allowedTools가 없으면 두 키가 없다", () => {
+    const plain = buildBaseOptions({ cwd: "/work", apiKey: "sk-test" });
+    expect("mcpServers" in plain).toBe(false);
+    expect("allowedTools" in plain).toBe(false);
+    const persona = buildBaseOptions({ cwd: "/work", apiKey: "sk-test", persona: { systemAppend: "# 인격", hooks: {} } });
+    expect("mcpServers" in persona).toBe(false);
+    expect("allowedTools" in persona).toBe(false);
+  });
 });
