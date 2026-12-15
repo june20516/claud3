@@ -60,6 +60,11 @@ describe("buildSegment", () => {
     expect(buildSegment(entries, idOf(entries[3]), "유리")).toBeUndefined();
   });
 
+  it("커서가 항목의 aliases에 있으면 그 항목 다음부터", () => {
+    const entries = [user("하나"), { ...reply("둘"), aliases: ["생각-uuid"] }, user("셋")];
+    expect(buildSegment(entries, "생각-uuid", "유리")?.lines).toEqual(["사용자: 셋"]);
+  });
+
   it("커서를 못 찾으면 마지막 compact 항목 다음부터, compact가 없으면 처음부터", () => {
     const withCompact = [user("요약 전"), compact(), user("요약 후"), reply("응답")];
     expect(buildSegment(withCompact, "사라진 id", "유리")?.lines).toEqual(["사용자: 요약 후", "유리: 응답"]);

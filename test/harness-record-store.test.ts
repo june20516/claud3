@@ -172,7 +172,7 @@ describe("list", () => {
 });
 
 describe("findBySdkSessionId", () => {
-  it("모든 프로젝트의 머리와 마지막 runner_state의 sdkSessionId를 모은다", async () => {
+  it("모든 프로젝트의 머리와 모든 runner_state의 sdkSessionId를 모은다", async () => {
     const store = makeStore();
     const a = store.create(headerOf("a", { runner: { id: "claude-sdk", state: { sdkSessionId: "sdk-1" } } }));
     await a.flush();
@@ -185,11 +185,11 @@ describe("findBySdkSessionId", () => {
     await b.flush();
     await mkdir(join(dir, "sessions", "empty"), { recursive: true });
 
-    expect(await store.findBySdkSessionId()).toEqual(new Set(["sdk-1"]));
+    expect(await store.findBySdkSessionId()).toEqual(new Set(["sdk-1", "sdk-2"]));
     const c = store.create({ ...headerOf("c"), cwd: "/third" });
     c.append({ type: "runner_state", state: { sdkSessionId: "sdk-3" } });
     await c.flush();
-    expect(await store.findBySdkSessionId()).toEqual(new Set(["sdk-1", "sdk-3"]));
+    expect(await store.findBySdkSessionId()).toEqual(new Set(["sdk-1", "sdk-2", "sdk-3"]));
   });
 
   it("기록 폴더가 없으면 빈 집합", async () => {

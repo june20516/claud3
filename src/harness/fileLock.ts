@@ -1,12 +1,15 @@
 import { mkdir, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { isMissingFile } from "./store.js";
 
-/** 잠금을 기다리는 최대 시간. 넘기면 저장 실패로 처리해 다음 기록 때 다시 시도한다. */
+function isMissingFile(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/** 잠금을 기다리는 기본 최대 시간. 넘기면 실패로 처리해 다음에 다시 시도한다. */
 const LOCK_WAIT_MS = 3_000;
 const LOCK_RETRY_MS = 25;
-/** 이보다 오래된 잠금은 죽은 프로세스가 남긴 것으로 보고 치운다(저장 한 번은 수 ms면 끝난다). */
+/** 이보다 오래된 잠금은 죽은 프로세스가 남긴 것으로 보고 치운다. */
 const LOCK_STALE_MS = 10_000;
 
 function isAlreadyExists(error: unknown): boolean {
@@ -25,13 +28,19 @@ async function isStaleLock(lockPath: string): Promise<boolean> {
 }
 
 /**
- * <파일>.lock 디렉터리로 잠그고 task를 실행한다. mkdir은 원자적이라 같은 인격의 다른 프로세스(와 같은 프로세스의
- * 다른 저장)가 "다시 읽기 → 합치기 → 쓰기" 사이에 끼어들지 못한다.
+ * <파일>.lock 디렉터리로 잠그고 task를 실행한다. mkdir은 원자적이라 다른 프로세스(와 같은 프로세스의
+ * 다른 작업)가 "다시 읽기 → 합치기 → 쓰기" 사이에 끼어들지 못한다. 인격 저장과 하네스 세션 옮기기가 함께 쓴다.
+ * `waitMs`(기본 3초) 안에 잠금을 얻지 못하면 던진다.
  */
-export async function withFileLock<T>(filePath: string, task: () => Promise<T>, label: string): Promise<T> {
+export async function withFileLock<T>(
+  filePath: string,
+  task: () => Promise<T>,
+  label: string,
+  options: { waitMs?: number } = {},
+): Promise<T> {
   const lockPath = `${filePath}.lock`;
   await mkdir(dirname(filePath), { recursive: true });
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + (options.waitMs ?? LOCK_WAIT_MS);
   for (;;) {
     try {
       await mkdir(lockPath);

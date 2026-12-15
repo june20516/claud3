@@ -41,7 +41,7 @@ export interface RecordStore {
   reopen(header: RecordHeader): RecordWriter;
   open(sessionId: string, cwd: string): Promise<SessionRecord | undefined>;
   list(cwd: string, limit: number): Promise<RecordSummary[]>;
-  /** 모든 프로젝트의 기록 머리·`runner_state`에 적힌 SDK 세션 id 집합 */
+  /** 모든 프로젝트의 기록 머리와 모든 `runner_state`에 적힌 SDK 세션 id 집합 */
   findBySdkSessionId(): Promise<Set<string>>;
 }
 
@@ -249,7 +249,8 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
           if (parsed === undefined) {
             continue;
           }
-          for (const state of [parsed.header.runner.state, lastRunnerState(parsed)]) {
+          const runnerStates = parsed.entries.flatMap((entry) => (entry.type === "runner_state" ? [entry.state] : []));
+          for (const state of [parsed.header.runner.state, ...runnerStates]) {
             const id = sdkSessionIdOf(state);
             if (id !== undefined) {
               found.add(id);

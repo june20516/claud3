@@ -37,12 +37,17 @@ function idOf(entry: RecordEntry): string | undefined {
   return "id" in entry ? entry.id : undefined;
 }
 
+/** 커서가 가리키는 항목인지. 옮긴 기록은 항목이 없는 SDK 줄의 uuid를 `aliases`로 갖는다. */
+function isCursorEntry(entry: RecordEntry, cursor: string): boolean {
+  return idOf(entry) === cursor || ("aliases" in entry && entry.aliases?.includes(cursor) === true);
+}
+
 /** 커서 다음 항목의 위치. 커서가 null이면 0, 못 찾으면(압축으로 사라짐) 마지막 compact 항목 다음. */
 function startIndex(entries: readonly RecordEntry[], cursor: string | null): number {
   if (cursor === null) {
     return 0;
   }
-  const cursorIndex = entries.findIndex((entry) => idOf(entry) === cursor);
+  const cursorIndex = entries.findIndex((entry) => isCursorEntry(entry, cursor));
   if (cursorIndex >= 0) {
     return cursorIndex + 1;
   }

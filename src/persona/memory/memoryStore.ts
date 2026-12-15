@@ -1,6 +1,6 @@
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { withFileLock } from "../fileLock.js";
+import { withFileLock } from "../../harness/fileLock.js";
 import { isMissingFile, personasDir, writeJsonAtomically } from "../store.js";
 import { emptyMemoryFile, mergeMemoryFiles, parseMemoryFile, trimSessions } from "./experience.js";
 import type { MemoryFile } from "./experience.js";

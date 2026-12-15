@@ -4,20 +4,25 @@
  * SDK 메시지 해석은 SDK 타입 없이 unknown을 좁혀서 한다 (하네스는 SDK를 import하지 않는다).
  */
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { withFileLock } from "../fileLock.js";
 import { isRecord } from "../guards.js";
-import type { RecordStore } from "./store.js";
+import type { RecordStore, SessionRecord } from "./store.js";
 import type { RecordEntry, RecordHeader } from "./types.js";
 
 const SDK_ENTRYPOINT = "sdk-ts";
 const RUNNER_ID = "claude-sdk";
 const MARKS_FILE = ".migrated.json";
+/** 옮기기 잠금: `<configDir>/sessions/.migrate.lock` */
+const LOCK_BASE = ".migrate";
 /** 하네스 세션이 쓰는 도구 결과 글 상한과 같다 */
 const TOOL_RESULT_MAX_CHARS = 4000;
-/** 서브에이전트 메시지에 agentId도 parent_tool_use_id도 없을 때 붙이는 소속 */
+/** 서브에이전트 메시지에 agentId가 없을 때 붙이는 소속 */
 const UNKNOWN_AGENT = "sidechain";
+/** 서브에이전트를 부르는 도구. 하네스 실시간 기록처럼 tool_call·tool_result로 남기지 않는다. */
+const AGENT_TOOL_NAMES: readonly string[] = ["Agent", "Task"];
 
 export interface MigrateDeps {
   claudeProjectsDir: string;
@@ -26,25 +31,40 @@ export interface MigrateDeps {
   /** SDK 세션 id로 그 세션을 쓴 인격 이름을 찾는다. 없으면 undefined. */
   findPersona: (sessionId: string) => Promise<string | undefined>;
   onWarning: (message: string) => void;
+  /** 옮기기 잠금을 기다리는 최대 시간(기본 3초). 테스트용. */
+  lockWaitMs?: number;
 }
 
 export interface MigrateResult {
   /** 새로 옮겼거나 새 줄을 이어 붙인 세션 수 */
   migrated: number;
-  /** sdk-ts 세션 중 하네스가 직접 만든 것, 이미 옮겨 새 줄이 없는 것 */
+  /** sdk-ts 세션 중 하네스가 주인인 것, 이미 옮겨 새 줄이 없는 것 */
   skipped: number;
   failed: number;
 }
 
+/** 표시 파일에 세션마다 적는 값 */
+interface Mark {
+  /** 옮긴 SDK 파일의 마지막 uuid. 다음엔 그 다음 줄부터 이어 붙인다. */
+  lastUuid: string;
+  /** 옮기기가 기록에 마지막으로 쓴 항목 id. 기록의 마지막 항목이 이것과 다르면 하네스가 이어 쓴 것이다. */
+  lastEntryId?: string;
+}
+
 /** 표시 파일 `<configDir>/sessions/.migrated.json`의 모양 */
 interface MarksFile {
-  files: Record<string, { lastUuid: string }>;
+  files: Record<string, Mark>;
 }
 
 type SdkLine = Record<string, unknown>;
 type ContentEntry = Extract<RecordEntry, { id: string }>;
 
-type Outcome = { kind: "migrated"; lastUuid: string } | { kind: "skipped" } | { kind: "failed"; reason: string };
+type Outcome =
+  | { kind: "migrated"; mark: Mark }
+  | { kind: "skipped" }
+  | { kind: "failed"; reason: string }
+  /** 표시는 있는데 하네스 기록 파일이 없어졌다 */
+  | { kind: "missing" };
 
 class MigrateError extends Error {}
 
@@ -59,6 +79,15 @@ function sliceChars(text: string, max: number): string {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function parseJson(line: string): SdkLine | undefined {
+  try {
+    const value: unknown = JSON.parse(line);
+    return isRecord(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // ---------- SDK 파일 찾기·읽기 ----------
@@ -115,30 +144,24 @@ async function firstEntrypoint(path: string): Promise<string | undefined> {
   }
 }
 
-function parseJson(line: string): SdkLine | undefined {
-  try {
-    const value: unknown = JSON.parse(line);
-    return isRecord(value) ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** 파일의 모든 줄을 읽는다. 읽을 수 없는 줄이 하나라도 있으면 실패로 본다(다음 시작에 다시 시도). */
-async function readSdkLines(path: string): Promise<SdkLine[]> {
+/**
+ * 파일의 줄을 읽는다. 중간의 깨진 줄은 null로 자리를 남기고(건너뛰되 경고하려고),
+ * 마지막 줄이 깨졌으면 SDK가 쓰는 중으로 보고 버린다(다음 시작에 다시 본다).
+ */
+async function readSdkLines(path: string): Promise<(SdkLine | null)[]> {
   const raw = await readFile(path, "utf8");
-  const lines: SdkLine[] = [];
-  for (const [index, line] of raw.split("\n").entries()) {
-    if (line.trim() === "") {
-      continue;
-    }
-    const parsed = parseJson(line);
-    if (parsed === undefined) {
-      throw new MigrateError(`${index + 1}번째 줄을 읽지 못했어요`);
-    }
-    lines.push(parsed);
+  const lines = raw
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => parseJson(line) ?? null);
+  if (lines.at(-1) === null) {
+    lines.pop();
   }
   return lines;
+}
+
+function readable(lines: (SdkLine | null)[]): SdkLine[] {
+  return lines.filter((line): line is SdkLine => line !== null);
 }
 
 // ---------- SDK 줄 → 기록 항목 ----------
@@ -170,67 +193,86 @@ function userTextOf(content: unknown): string {
   return typeof content === "string" ? content : textOfBlocks(blocksOf(content), "\n");
 }
 
-function toolResultText(content: unknown): string {
-  return sliceChars(userTextOf(content), TOOL_RESULT_MAX_CHARS);
-}
-
 /**
- * 사람이 아닌 출처의 입력인지: 메타(isMeta), 압축 요약(isCompactSummary),
+ * 사람이 아닌 출처의 입력인지: 메타(isMeta), 압축 요약(isCompactSummary), 화면 기록 전용(isVisibleInTranscriptOnly),
  * origin.kind가 human이 아닌 하네스 주입(subagent 보고 peer, 작업 알림 task-notification 등).
  */
-function isInjected(line: SdkLine): boolean {
-  if (line.isMeta === true || line.isCompactSummary === true) {
+function isInjected(value: Record<string, unknown>): boolean {
+  if (value.isMeta === true || value.isCompactSummary === true || value.isVisibleInTranscriptOnly === true) {
     return true;
   }
-  return isRecord(line.origin) && line.origin.kind !== "human";
+  return isRecord(value.origin) && value.origin.kind !== "human";
 }
 
-/** 서브에이전트 메시지의 소속. SDK가 적은 agentId, 없으면 parent_tool_use_id. 본 대화면 undefined. */
+/** 서브에이전트 메시지의 소속. SDK가 적은 agentId, 없으면 "sidechain". 본 대화면 undefined. */
 function agentOf(line: SdkLine): string | undefined {
   if (line.isSidechain !== true) {
     return undefined;
   }
-  return stringField(line, "agentId") ?? stringField(line, "parent_tool_use_id") ?? UNKNOWN_AGENT;
+  return stringField(line, "agentId") ?? UNKNOWN_AGENT;
+}
+
+/** 줄의 `attachment`가 queued_command(바쁠 때 쌓인 입력)면 그 객체 */
+function queuedCommandOf(line: SdkLine): Record<string, unknown> | undefined {
+  const { attachment } = line;
+  return line.type === "attachment" && isRecord(attachment) && attachment.type === "queued_command" ? attachment : undefined;
+}
+
+/** 파일 전체에서 서브에이전트를 부른 도구의 tool_use id */
+function agentToolIdsOf(lines: SdkLine[]): Set<string> {
+  const ids = new Set<string>();
+  for (const line of lines) {
+    if (line.type !== "assistant") continue;
+    for (const block of blocksOf(contentOf(line))) {
+      if (block.type === "tool_use" && typeof block.id === "string" && AGENT_TOOL_NAMES.includes(String(block.name))) {
+        ids.add(block.id);
+      }
+    }
+  }
+  return ids;
 }
 
 function withAgent<T extends ContentEntry>(entry: T, agentId: string | undefined): T {
   return agentId === undefined ? entry : { ...entry, agentId };
 }
 
-function assistantEntries(line: SdkLine, base: { id: string; at: string }, agentId: string | undefined): ContentEntry[] {
+interface EntryBase {
+  id: string;
+  at: string;
+}
+
+function assistantEntries(line: SdkLine, base: EntryBase, agentId: string | undefined): ContentEntry[] {
   const blocks = blocksOf(contentOf(line));
   const entries: ContentEntry[] = [];
-  const text = textOfBlocks(blocks, "");
+  const text = textOfBlocks(blocks, "\n\n");
   if (text.trim() !== "") {
     entries.push(withAgent({ type: "assistant", ...base, text }, agentId));
   }
   for (const block of blocks) {
-    if (block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
-      const input = block.input ?? {};
-      entries.push(withAgent({ type: "tool_call", ...base, toolUseId: block.id, name: block.name, input }, agentId));
+    const isTool = block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string";
+    if (isTool && !AGENT_TOOL_NAMES.includes(String(block.name))) {
+      const call = { type: "tool_call" as const, ...base, toolUseId: String(block.id), name: String(block.name), input: block.input ?? {} };
+      entries.push(withAgent(call, agentId));
     }
   }
   return entries;
 }
 
-function userEntries(line: SdkLine, base: { id: string; at: string }, agentId: string | undefined): ContentEntry[] {
+function userEntries(line: SdkLine, base: EntryBase, agentId: string | undefined, agentToolIds: Set<string>): ContentEntry[] {
   const content = contentOf(line);
   const entries: ContentEntry[] = [];
   for (const block of blocksOf(content)) {
-    if (block.type === "tool_result" && typeof block.tool_use_id === "string") {
-      entries.push(
-        withAgent(
-          {
-            type: "tool_result",
-            ...base,
-            toolUseId: block.tool_use_id,
-            isError: block.is_error === true,
-            text: toolResultText(block.content),
-          },
-          agentId,
-        ),
-      );
+    if (block.type !== "tool_result" || typeof block.tool_use_id !== "string" || agentToolIds.has(block.tool_use_id)) {
+      continue;
     }
+    const result = {
+      type: "tool_result" as const,
+      ...base,
+      toolUseId: block.tool_use_id,
+      isError: block.is_error === true,
+      text: sliceChars(userTextOf(block.content), TOOL_RESULT_MAX_CHARS),
+    };
+    entries.push(withAgent(result, agentId));
   }
   // 서브에이전트가 받은 지시는 하네스 세션도 기록하지 않는다.
   const text = userTextOf(content);
@@ -240,7 +282,7 @@ function userEntries(line: SdkLine, base: { id: string; at: string }, agentId: s
   return entries;
 }
 
-function compactEntries(line: SdkLine, base: { id: string; at: string }): ContentEntry[] {
+function compactEntries(line: SdkLine, base: EntryBase): ContentEntry[] {
   const metadata = line.compactMetadata;
   if (line.subtype !== "compact_boundary" || !isRecord(metadata)) {
     return [];
@@ -252,42 +294,115 @@ function compactEntries(line: SdkLine, base: { id: string; at: string }): Conten
   return [{ type: "compact", ...base, trigger, preTokens, ...(typeof postTokens === "number" ? { postTokens } : {}) }];
 }
 
+/** queued_command는 옛 getSessionMessages처럼 user 메시지로 본다. 메타·origin 규칙은 첨부 쪽 값으로. */
+function queuedCommandEntries(command: Record<string, unknown>, base: EntryBase): ContentEntry[] {
+  const { prompt } = command;
+  if (typeof prompt !== "string" && !Array.isArray(prompt)) {
+    return [];
+  }
+  const text = userTextOf(prompt);
+  return text.trim() === "" ? [] : [{ type: "user", ...base, text, source: isInjected(command) ? "injected" : "human" }];
+}
+
 /**
  * SDK 줄 하나를 기록 항목들로 바꾼다. 생각·첨부·대기열 같은 줄은 항목이 없다.
- * 한 줄이 여러 항목이 되면 SDK uuid는 마지막 항목에, 앞 항목에는 `<uuid>:<순번>`을 준다.
+ * 한 줄이 여러 항목이 되면 줄의 id는 마지막 항목에, 앞 항목에는 `<id>:<순번>`을 준다.
  * 기억 커서(SDK uuid)가 그 줄의 마지막 항목을 가리켜야 다음 구간이 같은 경계에서 시작하기 때문이다.
+ * queued_command는 id가 source_uuid이고, 줄 uuid가 다르면 그 항목의 aliases에 둔다.
  */
-function entriesOfSdkLine(line: SdkLine, at: string): ContentEntry[] {
+function entriesOfSdkLine(line: SdkLine, at: string, agentToolIds: Set<string>): ContentEntry[] {
   const uuid = stringField(line, "uuid");
   if (uuid === undefined) {
     return [];
   }
-  const base = { id: uuid, at };
+  const queued = queuedCommandOf(line);
+  // 옛 getSessionMessages처럼 빈 source_uuid는 없는 것으로 본다
+  const sourceUuid = queued === undefined ? undefined : stringField(queued, "source_uuid");
+  const lineId = sourceUuid === undefined || sourceUuid === "" ? uuid : sourceUuid;
+  const base = { id: lineId, at };
   const agentId = agentOf(line);
   let entries: ContentEntry[];
-  switch (line.type) {
-    case "assistant":
-      entries = assistantEntries(line, base, agentId);
-      break;
-    case "user":
-      entries = userEntries(line, base, agentId);
-      break;
-    case "system":
-      entries = compactEntries(line, base);
-      break;
-    default:
-      entries = [];
+  if (queued !== undefined) {
+    entries = queuedCommandEntries(queued, base);
+  } else if (line.type === "assistant") {
+    entries = assistantEntries(line, base, agentId);
+  } else if (line.type === "user") {
+    entries = userEntries(line, base, agentId, agentToolIds);
+  } else if (line.type === "system") {
+    entries = compactEntries(line, base);
+  } else {
+    entries = [];
   }
   const lastIndex = entries.length - 1;
-  return entries.map((entry, index) => ({ ...entry, id: index === lastIndex ? uuid : `${uuid}:${index}` }));
+  return entries.map((entry, index) => {
+    if (index !== lastIndex) {
+      return { ...entry, id: `${lineId}:${index}` };
+    }
+    return lineId === uuid ? entry : { ...entry, aliases: [uuid] };
+  });
 }
 
-function convertLines(lines: SdkLine[], fallbackAt: string): ContentEntry[] {
+/** 항목이 없을 때 uuid를 aliases로 남길 줄: 본 대화의 user·assistant 메시지와 queued_command (옛 기억 커서가 될 수 있던 줄) */
+function isAliasCandidate(line: SdkLine): boolean {
+  if (queuedCommandOf(line) !== undefined) {
+    return true;
+  }
+  return (line.type === "user" || line.type === "assistant") && agentOf(line) === undefined;
+}
+
+function addAliases(entry: ContentEntry, aliases: string[]): void {
+  entry.aliases = [...(entry.aliases ?? []), ...aliases];
+}
+
+function idsOfEntry(entry: RecordEntry): string[] {
+  return "id" in entry ? [entry.id, ...(entry.aliases ?? [])] : [];
+}
+
+interface ConvertContext {
+  /** 이미 쓴 항목 id·aliases. 같은 id가 다시 나오면(중복 queued_command 등) 새 항목을 만들지 않는다. */
+  usedIds: Set<string>;
+  agentToolIds: Set<string>;
+}
+
+/**
+ * SDK 줄들을 항목으로 바꾼다. 항목이 생기지 않는 줄(생각만 있는 줄 등)의 uuid는 직전 항목의 aliases에,
+ * 직전 항목이 없으면 다음 항목의 aliases에 붙인다.
+ */
+function convertLines(lines: SdkLine[], fallbackAt: string, context: ConvertContext): ContentEntry[] {
+  const entries: ContentEntry[] = [];
+  let pendingAliases: string[] = [];
   let at = fallbackAt;
-  return lines.flatMap((line) => {
+  for (const line of lines) {
     at = stringField(line, "timestamp") ?? at;
-    return entriesOfSdkLine(line, at);
-  });
+    let produced = entriesOfSdkLine(line, at, context.agentToolIds);
+    if (produced.some((entry) => context.usedIds.has(entry.id))) {
+      produced = [];
+    }
+    if (produced.length > 0) {
+      const first = produced[0];
+      if (first !== undefined && pendingAliases.length > 0) {
+        addAliases(first, pendingAliases);
+        pendingAliases = [];
+      }
+      for (const entry of produced) {
+        entries.push(entry);
+        idsOfEntry(entry).forEach((id) => context.usedIds.add(id));
+      }
+      continue;
+    }
+    const uuid = stringField(line, "uuid");
+    if (uuid === undefined || context.usedIds.has(uuid) || !isAliasCandidate(line)) {
+      continue;
+    }
+    context.usedIds.add(uuid);
+    const previous = entries.at(-1);
+    if (previous === undefined) {
+      pendingAliases.push(uuid);
+    } else {
+      addAliases(previous, [uuid]);
+    }
+  }
+  return entries;
 }
 
 /** listSessions의 제목처럼: 직접 지은 제목 → 자동 제목 → 자동 요약 순으로, 마지막 값의 첫 줄 */
@@ -302,13 +417,7 @@ function sdkTitleOf(lines: SdkLine[]): string | undefined {
 }
 
 function lastUuidOf(lines: SdkLine[]): string | undefined {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const uuid = stringField(lines[i] ?? {}, "uuid");
-    if (uuid !== undefined) {
-      return uuid;
-    }
-  }
-  return undefined;
+  return lines.map((line) => stringField(line, "uuid")).findLast((uuid) => uuid !== undefined);
 }
 
 function cwdOf(lines: SdkLine[]): string {
@@ -322,8 +431,16 @@ function cwdOf(lines: SdkLine[]): string {
 // ---------- 표시 파일 ----------
 
 interface LoadedMarks {
-  files: Map<string, string>;
+  files: Map<string, Mark>;
   broken: boolean;
+}
+
+function parseMark(value: unknown): Mark | undefined {
+  if (!isRecord(value) || typeof value.lastUuid !== "string") {
+    return undefined;
+  }
+  const { lastEntryId } = value;
+  return typeof lastEntryId === "string" ? { lastUuid: value.lastUuid, lastEntryId } : { lastUuid: value.lastUuid };
 }
 
 async function readMarks(path: string, onWarning: (message: string) => void): Promise<LoadedMarks> {
@@ -338,21 +455,19 @@ async function readMarks(path: string, onWarning: (message: string) => void): Pr
     onWarning(`옮기기 표시 파일을 읽지 못해 처음부터 확인해요: ${path}`);
     return { files: new Map(), broken: true };
   }
-  const files = new Map<string, string>();
-  for (const [sessionId, mark] of Object.entries(value.files)) {
-    if (isRecord(mark) && typeof mark.lastUuid === "string") {
-      files.set(sessionId, mark.lastUuid);
+  const files = new Map<string, Mark>();
+  for (const [sessionId, entry] of Object.entries(value.files)) {
+    const mark = parseMark(entry);
+    if (mark !== undefined) {
+      files.set(sessionId, mark);
     }
   }
   return { files, broken: false };
 }
 
 /** 임시 파일에 쓰고 rename해 반쯤 쓴 표시 파일이 남지 않게 한다 */
-async function writeMarks(path: string, files: Map<string, string>): Promise<void> {
-  const body: MarksFile = { files: {} };
-  for (const [sessionId, lastUuid] of files) {
-    body.files[sessionId] = { lastUuid };
-  }
+async function writeMarks(path: string, files: Map<string, Mark>): Promise<void> {
+  const body: MarksFile = { files: Object.fromEntries(files) };
   const temp = `${path}.${process.pid}.tmp`;
   await writeFile(temp, `${JSON.stringify(body, null, 2)}\n`, "utf8");
   await rename(temp, path);
@@ -364,22 +479,55 @@ async function writeMarks(path: string, files: Map<string, string>): Promise<voi
 async function verifyWritten(records: RecordStore, sessionId: string, cwd: string, lastId: string | undefined): Promise<void> {
   const record = await records.open(sessionId, cwd);
   const hasLast = lastId === undefined || record?.entries.some((entry) => "id" in entry && entry.id === lastId) === true;
-  const written = record !== undefined && hasLast;
-  if (!written) {
+  if (record === undefined || !hasLast) {
     throw new MigrateError("하네스 기록을 쓰지 못했어요");
   }
 }
 
-function lastIdOf(entries: ContentEntry[]): string | undefined {
-  return entries.at(-1)?.id;
+function lastEntryOf(entries: readonly RecordEntry[]): ContentEntry | undefined {
+  return entries.findLast((entry): entry is ContentEntry => "id" in entry);
+}
+
+/**
+ * 옮긴 기록을 하네스가 이어 쓰기 시작했는지(이어가기로 연 뒤 항목·runner_state를 씀).
+ * 그러면 SDK 파일에 늘어난 줄은 하네스가 SDK로 이어 쓴 것이라 옮기지 않는다.
+ */
+function harnessOwns(record: SessionRecord, mark: Mark): boolean {
+  if (record.entries.some((entry) => entry.type === "runner_state")) {
+    return true;
+  }
+  const last = lastEntryOf(record.entries);
+  if (mark.lastEntryId === undefined) {
+    return last !== undefined;
+  }
+  return last === undefined || !idsOfEntry(last).includes(mark.lastEntryId);
+}
+
+function warnBrokenLines(deps: MigrateDeps, file: SdkFile, lines: (SdkLine | null)[]): void {
+  if (lines.includes(null)) {
+    deps.onWarning(`이전 대화의 읽지 못한 줄을 건너뛰었어요 (${file.sessionId})`);
+  }
+}
+
+function writeEntries(deps: MigrateDeps, header: RecordHeader, entries: ContentEntry[], title: string | undefined, isNew: boolean) {
+  const writer = isNew ? deps.records.create(header) : deps.records.reopen(header);
+  for (const entry of entries) {
+    writer.append(entry);
+  }
+  if (title !== undefined) {
+    writer.append({ type: "title", title });
+  }
+  return writer.flush();
 }
 
 async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
-  const lines = await readSdkLines(file.path);
+  const allLines = await readSdkLines(file.path);
+  const lines = readable(allLines);
   const lastUuid = lastUuidOf(lines);
   if (lastUuid === undefined) {
     throw new MigrateError("uuid가 적힌 줄이 없어요");
   }
+  warnBrokenLines(deps, file, allLines);
   const cwd = cwdOf(lines);
   const firstTimestamp = lines.map((line) => stringField(line, "timestamp")).find((value) => value !== undefined);
   const createdAt = firstTimestamp ?? new Date().toISOString();
@@ -394,61 +542,58 @@ async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
     runner: { id: RUNNER_ID, state: { sdkSessionId: file.sessionId } },
     migratedFrom: "claude-sdk",
   };
-  const entries = convertLines(lines, createdAt);
-  const writer = deps.records.create(header);
-  for (const entry of entries) {
-    writer.append(entry);
-  }
-  const title = sdkTitleOf(lines);
-  if (title !== undefined) {
-    writer.append({ type: "title", title });
-  }
-  await writer.flush();
-  await verifyWritten(deps.records, file.sessionId, cwd, lastIdOf(entries));
-  return { kind: "migrated", lastUuid };
+  const entries = convertLines(lines, createdAt, { usedIds: new Set(), agentToolIds: agentToolIdsOf(lines) });
+  await writeEntries(deps, header, entries, sdkTitleOf(lines), true);
+  const lastEntryId = lastEntryOf(entries)?.id;
+  await verifyWritten(deps.records, file.sessionId, cwd, lastEntryId);
+  return { kind: "migrated", mark: lastEntryId === undefined ? { lastUuid } : { lastUuid, lastEntryId } };
 }
 
 /** 이미 옮긴 세션: 표시한 마지막 uuid 다음 줄부터 이어 붙인다 */
-async function appendNew(deps: MigrateDeps, file: SdkFile, markedUuid: string): Promise<Outcome> {
-  const lines = await readSdkLines(file.path);
-  const markedIndex = lines.findIndex((line) => line.uuid === markedUuid);
+async function appendNew(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<Outcome> {
+  const allLines = await readSdkLines(file.path);
+  const lines = readable(allLines);
+  const cwd = cwdOf(lines);
+  const record = await deps.records.open(file.sessionId, cwd);
+  if (record === undefined) {
+    return { kind: "missing" };
+  }
+  if (harnessOwns(record, mark)) {
+    return { kind: "skipped" };
+  }
+  const markedIndex = allLines.findIndex((line) => line?.uuid === mark.lastUuid);
   if (markedIndex < 0) {
     throw new MigrateError("마지막으로 옮긴 줄을 SDK 파일에서 찾지 못했어요 (파일이 다시 쓰였을 수 있어요)");
   }
-  const newLines = lines.slice(markedIndex + 1);
+  const newAllLines = allLines.slice(markedIndex + 1);
+  const newLines = readable(newAllLines);
   const lastUuid = lastUuidOf(newLines);
   if (lastUuid === undefined) {
     return { kind: "skipped" };
   }
-  const cwd = cwdOf(lines);
-  const record = await deps.records.open(file.sessionId, cwd);
-  if (record === undefined) {
-    throw new MigrateError("이어 붙일 하네스 기록을 찾지 못했어요");
-  }
-  const fallbackAt = stringField(lines[markedIndex] ?? {}, "timestamp") ?? record.header.createdAt;
-  const entries = convertLines(newLines, fallbackAt);
-  const writer = deps.records.reopen(record.header);
-  for (const entry of entries) {
-    writer.append(entry);
-  }
-  const title = sdkTitleOf(lines);
-  if (title !== undefined) {
-    writer.append({ type: "title", title });
-  }
-  await writer.flush();
-  await verifyWritten(deps.records, file.sessionId, cwd, lastIdOf(entries));
-  return { kind: "migrated", lastUuid };
+  warnBrokenLines(deps, file, newAllLines);
+  const fallbackAt = stringField(allLines[markedIndex] ?? {}, "timestamp") ?? record.header.createdAt;
+  const usedIds = new Set(record.entries.flatMap(idsOfEntry));
+  const entries = convertLines(newLines, fallbackAt, { usedIds, agentToolIds: agentToolIdsOf(lines) });
+  await writeEntries(deps, record.header, entries, sdkTitleOf(lines), false);
+  const lastEntryId = lastEntryOf(entries)?.id ?? mark.lastEntryId;
+  await verifyWritten(deps.records, file.sessionId, cwd, lastEntryId);
+  return { kind: "migrated", mark: lastEntryId === undefined ? { lastUuid } : { lastUuid, lastEntryId } };
 }
 
 /** 옮길 대상이 아니면(CLI 세션 등) undefined */
 async function migrateOne(
   deps: MigrateDeps,
   file: SdkFile,
-  markedUuid: string | undefined,
+  mark: Mark | undefined,
   owned: Set<string>,
 ): Promise<Outcome | undefined> {
-  if (markedUuid !== undefined) {
-    return appendNew(deps, file, markedUuid);
+  if (mark !== undefined) {
+    const appended = await appendNew(deps, file, mark);
+    // 기록 파일이 없어졌으면 표시를 무시하고 처음부터 옮긴다(성공하면 표시를 덮어쓴다)
+    if (appended.kind !== "missing") {
+      return appended;
+    }
   }
   // 하네스가 직접 만든 세션의 SDK 기록도 sdk-ts다. 하네스 기록이 이미 주인이다.
   if (owned.has(file.sessionId)) {
@@ -460,12 +605,7 @@ async function migrateOne(
   return migrateNew(deps, file);
 }
 
-/**
- * 앱이 만든 SDK 세션을 하네스 기록으로 옮기고, 옮긴 세션마다 마지막 uuid를 표시 파일에 적는다.
- * 파일 하나가 실패하면 경고하고 그 파일만 건너뛴다(표시하지 않으니 다음 시작에 다시 시도한다).
- */
-export async function migrateSdkSessions(deps: MigrateDeps): Promise<MigrateResult> {
-  const sessionsDir = join(deps.configDir, "sessions");
+async function migrateAll(deps: MigrateDeps, sessionsDir: string): Promise<MigrateResult> {
   const marksPath = join(sessionsDir, MARKS_FILE);
   const marks = await readMarks(marksPath, deps.onWarning);
   const owned = await deps.records.findBySdkSessionId();
@@ -479,13 +619,10 @@ export async function migrateSdkSessions(deps: MigrateDeps): Promise<MigrateResu
     } catch (error) {
       outcome = { kind: "failed", reason: errorText(error) };
     }
-    if (outcome === undefined) {
-      continue;
-    }
-    switch (outcome.kind) {
+    switch (outcome?.kind) {
       case "migrated":
         result.migrated++;
-        marks.files.set(file.sessionId, outcome.lastUuid);
+        marks.files.set(file.sessionId, outcome.mark);
         marksChanged = true;
         break;
       case "skipped":
@@ -495,16 +632,34 @@ export async function migrateSdkSessions(deps: MigrateDeps): Promise<MigrateResu
         result.failed++;
         deps.onWarning(`이전 대화를 옮기지 못했어요 (${file.sessionId}): ${outcome.reason}`);
         break;
+      default:
+        break;
     }
   }
 
   if (marksChanged || marks.broken) {
     try {
-      await mkdir(sessionsDir, { recursive: true });
       await writeMarks(marksPath, marks.files);
     } catch (error) {
       deps.onWarning(`옮기기 표시 파일을 쓰지 못했어요: ${errorText(error)}`);
     }
   }
   return result;
+}
+
+/**
+ * 앱이 만든 SDK 세션을 하네스 기록으로 옮기고, 옮긴 세션마다 마지막 uuid와 마지막 항목 id를 표시 파일에 적는다.
+ * 파일 하나가 실패하면 경고하고 그 파일만 건너뛴다(표시하지 않으니 다음 시작에 다시 시도한다).
+ * 다른 프로세스가 옮기는 중이면(잠금) 이번에는 옮기지 않는다.
+ */
+export async function migrateSdkSessions(deps: MigrateDeps): Promise<MigrateResult> {
+  const sessionsDir = join(deps.configDir, "sessions");
+  try {
+    // withFileLock이 잠금 폴더의 부모(sessionsDir)를 만든다
+    const lockOptions = deps.lockWaitMs === undefined ? {} : { waitMs: deps.lockWaitMs };
+    return await withFileLock(join(sessionsDir, LOCK_BASE), () => migrateAll(deps, sessionsDir), "이전 대화 옮기기", lockOptions);
+  } catch (error) {
+    deps.onWarning(`이번에는 이전 대화를 옮기지 않았어요: ${errorText(error)}`);
+    return { migrated: 0, skipped: 0, failed: 0 };
+  }
 }

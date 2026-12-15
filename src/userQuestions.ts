@@ -1,4 +1,4 @@
-import type { UserQuestion, UserQuestionAnswers } from "./types.js";
+import type { UserQuestion, UserQuestionAnswers } from "./harness/prompts.js";
 
 export const ASK_USER_QUESTION_TOOL = "AskUserQuestion";
 

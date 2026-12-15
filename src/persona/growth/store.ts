@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { configDir } from "../../usageStore.js";
-import { withFileLock } from "../fileLock.js";
+import { withFileLock } from "../../harness/fileLock.js";
 import type { PersonaProfile } from "../profile.js";
 import { isMissingFile, personasDir, writeJsonAtomically } from "../store.js";
 import { emptyGrowthFile, parseGrowthFile } from "./ledger.js";

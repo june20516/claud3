@@ -1,7 +1,7 @@
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { configDir } from "../../usageStore.js";
-import { withFileLock } from "../fileLock.js";
+import { withFileLock } from "../../harness/fileLock.js";
 import { isMissingFile, personasDir, writeJsonAtomically } from "../store.js";
 import { emptyRelationshipFile, parseRelationshipFile } from "./ledger.js";
 import type { RelationshipFile } from "./ledger.js";

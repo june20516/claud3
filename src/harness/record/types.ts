@@ -18,6 +18,11 @@ export interface RecordHeader {
 interface EntryBase {
   id: string;
   at: string;
+  /**
+   * 이 항목이 대신 받는 다른 id. 옮긴 기록에서 항목이 생기지 않은 SDK 줄(생각만 있는 줄 등)의 uuid를 붙여,
+   * 그 uuid로 저장된 기억 커서가 같은 경계를 찾게 한다.
+   */
+  aliases?: string[];
 }
 
 export type RecordEntry =
@@ -54,6 +59,11 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || isString(value);
 }
 
+/** 없거나(undefined) 문자열 배열이면 true */
+function isOptionalStringArray(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isString));
+}
+
 function isUsage(value: unknown): value is TokenUsage {
   return (
     isRecord(value) &&
@@ -88,7 +98,7 @@ function parseEntry(value: Record<string, unknown>): RecordEntry | undefined {
   if (value.type === "title") {
     return isString(value.title) ? (value as unknown as RecordEntry) : undefined;
   }
-  if (!isString(value.id) || !isString(value.at) || !isOptionalString(value.agentId)) {
+  if (!isString(value.id) || !isString(value.at) || !isOptionalString(value.agentId) || !isOptionalStringArray(value.aliases)) {
     return undefined;
   }
   switch (value.type) {

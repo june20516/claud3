@@ -36,6 +36,13 @@ describe("parseRecordLine", () => {
     expect(parseRecordLine(JSON.stringify({ type: "turn_end", id: "1", at: "t", model: "m", usage: {}, costUsd: 0, isError: false }))).toBeUndefined();
   });
 
+  it("aliases는 선택이고 문자열 배열이어야 한다", () => {
+    const withAliases = { type: "assistant", id: "1", at: "t", text: "답", aliases: ["a", "b"] };
+    expect(parseRecordLine(JSON.stringify(withAliases))).toEqual(withAliases);
+    expect(parseRecordLine(JSON.stringify({ ...withAliases, aliases: "a" }))).toBeUndefined();
+    expect(parseRecordLine(JSON.stringify({ ...withAliases, aliases: [1] }))).toBeUndefined();
+  });
+
   const base = { id: "1", at: "t" };
   const cases: { name: string; ok: Record<string, unknown>; bad: Record<string, unknown> }[] = [
     { name: "assistant", ok: { type: "assistant", ...base, text: "답" }, bad: { type: "assistant", ...base } },
