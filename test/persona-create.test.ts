@@ -23,7 +23,7 @@ import type { PersonaDraft, PersonaProfile } from "../src/persona/profile.js";
 import { saveProfile } from "../src/persona/store.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 import type { FakeReply } from "./fakeModelClient.js";
-import type { UserQuestion, UserQuestionAnswers, UserQuestionRequest } from "../src/types.js";
+import type { UserQuestion, UserQuestionAnswers, UserQuestionRequest } from "../src/harness/prompts.js";
 
 const FIXTURE = JSON.parse(
   await readFile(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),

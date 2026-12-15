@@ -1,45 +1,6 @@
-import type { SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { RecordStore, RecordSummary } from "../src/harness/record/store.js";
 import { formatSessionTime, loadSessionList, SESSION_LIST_LIMIT } from "../src/sessionList.js";
-
-function info(sessionId: string, lastModified: number, extra: Partial<SDKSessionInfo> = {}): SDKSessionInfo {
-  return { sessionId, summary: `${sessionId} 요약`, lastModified, ...extra };
-}
-
-describe("loadSessionList", () => {
-  it("cwd의 세션을 최신순으로 정렬하고 제목과 마지막 대화 시간을 돌려준다", async () => {
-    const lister = vi.fn(async () => [info("a", 100), info("c", 300), info("b", 200)]);
-
-    const items = await loadSessionList({ cwd: "/work", lister });
-
-    expect(lister).toHaveBeenCalledWith({ dir: "/work", limit: SESSION_LIST_LIMIT });
-    expect(items).toEqual([
-      { sessionId: "c", title: "c 요약", lastModified: 300 },
-      { sessionId: "b", title: "b 요약", lastModified: 200 },
-      { sessionId: "a", title: "a 요약", lastModified: 100 },
-    ]);
-  });
-
-  it("지금 열린 세션은 뺀다", async () => {
-    const items = await loadSessionList({
-      cwd: "/work",
-      excludeSessionId: "b",
-      lister: async () => [info("a", 100), info("b", 200)],
-    });
-
-    expect(items.map((item) => item.sessionId)).toEqual(["a"]);
-  });
-
-  it("제목은 첫 줄만 쓰고, 비어 있으면 대신할 문구를 쓴다", async () => {
-    const items = await loadSessionList({
-      cwd: "/work",
-      lister: async () => [info("a", 200, { summary: "  첫 줄\n둘째 줄" }), info("b", 100, { summary: " " })],
-    });
-
-    expect(items.map((item) => item.title)).toEqual(["첫 줄", "(제목 없음)"]);
-  });
-});
 
 describe("loadSessionList (하네스 기록)", () => {
   const summary = (sessionId: string, lastModified: number, title = `${sessionId} 제목`): RecordSummary => ({

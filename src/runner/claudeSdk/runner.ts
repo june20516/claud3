@@ -22,7 +22,8 @@ import type {
   RunnerState,
   UserInput,
 } from "../../harness/runner.js";
-import { createEventMapper, summarizeToolInput, type EventMapper } from "./events.js";
+import { summarizeToolInput } from "../../harness/toolSummary.js";
+import { createEventMapper, type EventMapper } from "./events.js";
 import { createSdkHooks } from "./hooks.js";
 import { HARNESS_SERVER_NAME, createHarnessMcpServer, displayToolName, sdkToolName } from "./tools.js";
 
@@ -287,10 +288,10 @@ class ClaudeSdkSession implements RunnerSession {
   }
 
   /**
-   * 옛 경로(인격 런타임)와 같은 근거로 가린다: SDK `source`가 system·wakeup 등 기계 입력이면 injected.
+   * SDK `source`가 system·wakeup 등 기계 입력이면 injected.
    * 그다음 이 실행기가 보낸 글과 같으면 그 입력의 source를 쓴다. 문자열 content를 그대로 보내고 SDK d.ts의
-   * `prompt`에 변형 설명이 없으며, 옛 런타임도 이 prompt를 사용자가 쓴 글 그대로 다뤘다.
-   * 같지 않은 글(작업 알림, 실행기가 만든 `/compact` 등)은 injected다. 본문 태그 검사(`isInjectedPrompt`)는 인격 몫이다.
+   * `prompt`에 변형 설명이 없어, 이 prompt를 사용자가 쓴 글 그대로 다룬다.
+   * 같지 않은 글(subagent 보고·작업 알림, 실행기가 만든 `/compact` 등)은 injected다.
    */
   private promptSource(prompt: string, sdkSource: string | undefined): UserInput["source"] {
     if (!HUMAN_SDK_SOURCES.includes(sdkSource)) return "injected";

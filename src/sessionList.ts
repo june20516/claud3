@@ -1,6 +1,4 @@
-import { listSessions } from "@anthropic-ai/claude-agent-sdk";
 import type { RecordStore } from "./harness/record/store.js";
-import type { ListSessionsOptions, SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 
 /** 고를 수 있게 보일 최대 세션 수. */
 export const SESSION_LIST_LIMIT = 50;
@@ -13,48 +11,34 @@ const DAY_MS = 24 * HOUR_MS;
 /** resume 목록의 한 줄. */
 export interface SessionListItem {
   sessionId: string;
-  /** 직접 지은 제목, 자동 요약, 첫 프롬프트 중 SDK가 고른 것의 첫 줄. */
+  /** 기록의 제목(없으면 첫 사용자 입력 앞부분)의 첫 줄. */
   title: string;
   /** 마지막 대화 시간(ms). */
   lastModified: number;
 }
-
-export type SessionLister = (options: ListSessionsOptions) => Promise<SDKSessionInfo[]>;
 
 function titleOf(summary: string): string {
   const firstLine = summary.trim().split("\n")[0]?.trim() ?? "";
   return firstLine === "" ? UNTITLED : firstLine;
 }
 
-/**
- * cwd 프로젝트의 세션을 최신순으로 읽는다. 지금 열린 세션은 뺀다.
- * `records`가 있으면 하네스 기록에서 읽고, 없으면 SDK 목록(`lister`)에서 읽는다(옛 화면 경로, T14에서 지운다).
- */
+/** cwd 프로젝트의 하네스 기록을 최신순으로 읽는다. 지금 열린 세션은 뺀다. */
 export async function loadSessionList({
   cwd,
   excludeSessionId,
   limit = SESSION_LIST_LIMIT,
   records,
-  lister = listSessions,
 }: {
   cwd: string;
   excludeSessionId?: string;
   limit?: number;
-  records?: Pick<RecordStore, "list">;
-  lister?: SessionLister;
+  records: Pick<RecordStore, "list">;
 }): Promise<SessionListItem[]> {
-  const items =
-    records === undefined
-      ? (await lister({ dir: cwd, limit })).map((session) => ({
-          sessionId: session.sessionId,
-          title: titleOf(session.summary),
-          lastModified: session.lastModified,
-        }))
-      : (await records.list(cwd, limit)).map((summary) => ({
-          sessionId: summary.sessionId,
-          title: titleOf(summary.title),
-          lastModified: summary.lastModified,
-        }));
+  const items = (await records.list(cwd, limit)).map((summary) => ({
+    sessionId: summary.sessionId,
+    title: titleOf(summary.title),
+    lastModified: summary.lastModified,
+  }));
   return items.filter((item) => item.sessionId !== excludeSessionId).sort((a, b) => b.lastModified - a.lastModified);
 }
 

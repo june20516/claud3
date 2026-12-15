@@ -1,7 +1,5 @@
 import type { UserQuestion, UserQuestionAnswers } from "./harness/prompts.js";
 
-export const ASK_USER_QUESTION_TOOL = "AskUserQuestion";
-
 /** 복수 선택한 label을 잇는 구분자 (SDK 문서의 형식). */
 const LABEL_SEPARATOR = ", ";
 

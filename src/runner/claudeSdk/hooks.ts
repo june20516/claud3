@@ -41,7 +41,7 @@ function toolResultText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-/** SDK 훅 입력 → 하네스 훅 입력. 지점과 맞지 않는 입력이면 undefined. */
+/** SDK 훅 입력 → 하네스 훅 입력. 지점과 맞지 않는 입력이나 사용자 중단으로 끝난 도구 실패면 undefined. */
 function toHookInput(point: HookPoint, input: SdkHookInput, deps: SdkHooksDeps): HookInput | undefined {
   if (input.hook_event_name !== point) return undefined;
   const common = { sessionId: deps.sessionId, cwd: input.cwd };
@@ -65,6 +65,8 @@ function toHookInput(point: HookPoint, input: SdkHookInput, deps: SdkHooksDeps):
       if (input.hook_event_name === "PostToolUse") {
         return { point: "PostToolUse", ...common, ...toolCall, toolResult: toolResultText(input.tool_response) };
       }
+      // 사용자가 중단해 끝난 실패는 도구가 실패한 것이 아니다(인격 실패 연속 등에 넣지 않는다).
+      if (input.is_interrupt === true) return undefined;
       return { point: "PostToolUseFailure", ...common, ...toolCall, error: input.error };
     }
     case "Stop":

@@ -110,6 +110,15 @@ describe("createSdkHooks", () => {
     ]);
   });
 
+  it("사용자 중단으로 끝난 도구 실패(is_interrupt)는 하네스에 묻지 않는다", async () => {
+    const { hook, fire } = setup();
+    const common = { tool_name: "Bash", tool_input: {}, tool_use_id: "t1", error: "중단" };
+    expect(await fire("PostToolUseFailure", sdkInput({ hook_event_name: "PostToolUseFailure", ...common, is_interrupt: true }))).toEqual({});
+    expect(hook).not.toHaveBeenCalled();
+    await fire("PostToolUseFailure", sdkInput({ hook_event_name: "PostToolUseFailure", ...common, is_interrupt: false }));
+    expect(hook).toHaveBeenCalledTimes(1);
+  });
+
   it("도구 입력이 객체가 아니면 빈 객체", async () => {
     const { hook, fire } = setup();
     await fire("PreToolUse", sdkInput({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: "x", tool_use_id: "t1" }));

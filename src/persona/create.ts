@@ -5,7 +5,7 @@ import { estimateCostUsd } from "../harness/pricing.js";
 import type { RunnerEvent, TokenUsage } from "../harness/events.js";
 import type { Runner, ToolPermissionDecision } from "../harness/runner.js";
 import { createSubmitResearchTool } from "../harness/tools.js";
-import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../types.js";
+import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../harness/prompts.js";
 import { isRecord } from "./guards.js";
 import { DIRECTIONS, isValidPersonaName, parseDraft, rejectedDraftFields, validateProfile } from "./profile.js";
 import type { PersonaDraft, WorkHours } from "./profile.js";

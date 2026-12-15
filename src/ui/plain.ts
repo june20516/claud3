@@ -290,7 +290,7 @@ function errorLine(message: string): string {
   return `${styleText("red", `오류: ${message}`)}\n`;
 }
 
-/** readline 기반 화면. 이벤트를 그리고, 입력과 권한 응답만 Session에 돌려준다. */
+/** readline 기반 화면. 이벤트를 그리고, 입력과 권한 응답만 하네스 세션에 돌려준다. */
 export function createPlainUi({ input, output, terminal = isTty(input), historyFile }: PlainUiIo): ChatUi {
   const initialHistory = loadHistory(historyFile);
   const rl = createInterface({

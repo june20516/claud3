@@ -2,14 +2,13 @@ import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { migrateSdkSessions } from "../src/harness/record/migrate.js";
 import { createRecordStore } from "../src/harness/record/store.js";
 import type { RecordStore } from "../src/harness/record/store.js";
 import type { RecordEntry } from "../src/harness/record/types.js";
 import { buildSegment } from "../src/persona/memory/segment.js";
-import { historyLines, messageHistoryLines } from "../src/sessionHistory.js";
+import { historyLines } from "../src/sessionHistory.js";
 
 const FIXTURES = join(import.meta.dirname, "fixtures", "sdk-sessions");
 const CWD = "/work/app";
@@ -520,40 +519,37 @@ describe("옮기기 잠금", () => {
   });
 });
 
+/**
+ * 옛 경로(SDK getSessionMessages → 화면 줄)와 같은 결과. 옛 경로를 지우기 전에 그 출력을 고정해 두었다.
+ */
 describe("옛 경로(SDK getSessionMessages)와 같은 결과", () => {
   const SESSION_ID = "22222222-2222-4222-8222-222222222222";
   const SPEAKER = "유리";
-  let savedConfigDir: string | undefined;
-
-  beforeEach(() => {
-    // SDK가 실제 ~/.claude가 아니라 임시 폴더를 읽게 한다
-    savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
-    process.env.CLAUDE_CONFIG_DIR = claudeDir;
-  });
-
-  afterEach(() => {
-    if (savedConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
-  });
 
   async function migratedAndOld(fixture: string) {
     await placeFixture(fixture, SESSION_ID, "-work-app");
     await migrate();
-    const oldMessages = await getSessionMessages(SESSION_ID, { dir: CWD });
-    expect(oldMessages.length).toBeGreaterThan(0);
-    return { entries: await entriesOf(SESSION_ID), oldMessages };
+    return { entries: await entriesOf(SESSION_ID) };
   }
 
-  it("압축 없는 대화: 이전 대화 줄이 같다", async () => {
-    const { entries, oldMessages } = await migratedAndOld("plain.jsonl");
+  const plainLines = (entries: RecordEntry[]): string[] => historyLines(entries).map((line) => stripVTControlCharacters(line));
 
-    expect(historyLines(entries)).toEqual(messageHistoryLines(oldMessages));
+  it("압축 없는 대화: 이전 대화 줄이 같다", async () => {
+    const { entries } = await migratedAndOld("plain.jsonl");
+
+    expect(plainLines(entries)).toEqual([
+      "> 첫 질문", "", "답을 찾을게요.", "", "⏺ Bash(ls)", "", "파일을 읽어요", "", "⏺ Read(a.ts)", "", "끝났어요", "",
+      "> 고마워", "", "천만에요",
+    ]);
   });
 
   it("queued_command: 전달된 것만 보이는 이전 대화 줄이 옛 경로와 같다", async () => {
-    const { entries, oldMessages } = await migratedAndOld("queued.jsonl");
+    const { entries } = await migratedAndOld("queued.jsonl");
 
-    expect(historyLines(entries)).toEqual(messageHistoryLines(oldMessages));
+    expect(plainLines(entries)).toEqual([
+      "> 시작", "", "> 이것도 해 줘", "", "네", "", "> 다음 질문", "", "> 흡수됨", "", "> 또 질문", "", "> 배달됨", "",
+      "> 마지막 질문", "", "끝", "", "> 끝에 남음",
+    ]);
   });
 
   it("압축 없는 대화: 옛 커서(SDK uuid)로 나눈 기억 구간이 옛 규칙과 같다", async () => {
@@ -591,14 +587,15 @@ describe("옛 경로(SDK getSessionMessages)와 같은 결과", () => {
   });
 
   it("압축 있는 대화: 옛 경로는 압축 뒤만, 옮긴 기록은 파일 순서로 전부 보인다", async () => {
-    const { entries, oldMessages } = await migratedAndOld("basic.jsonl");
+    const { entries } = await migratedAndOld("basic.jsonl");
 
-    const oldLines = messageHistoryLines(oldMessages);
-    const newLines = historyLines(entries);
+    // 옛 경로가 보이던 압축 뒤 부분
+    const oldLines = ["> 고마워", "", "첫째", "", "⏺ Read(a.ts)", "", "⏺ Read(b.ts)", "", "하나", "", "둘"];
+    const newLines = plainLines(entries);
     // 압축 뒤 부분은 같다
     expect(newLines.slice(-oldLines.length)).toEqual(oldLines);
     // 앞에 압축 전 내용이 더 있다 (빈 줄로 이어짐)
-    const before = newLines.slice(0, -oldLines.length).map((line) => stripVTControlCharacters(line));
+    const before = newLines.slice(0, -oldLines.length);
     expect(before[0]).toBe("> 안녕, 테스트를 돌려 줘");
     expect(before.at(-1)).toBe("");
   });

@@ -15,7 +15,7 @@ import { DIRECTIONS } from "../src/persona/profile.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import { saveProfile } from "../src/persona/store.js";
 import { SHEET_TIMEOUT_MS } from "../src/persona/tuning.js";
-import type { UserQuestionAnswers, UserQuestionRequest } from "../src/types.js";
+import type { UserQuestionAnswers, UserQuestionRequest } from "../src/harness/prompts.js";
 
 const FIXTURE = JSON.parse(
   await readFile(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),

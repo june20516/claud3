@@ -5,7 +5,7 @@ import { createGrowthCommands, disabledGrowthCommands } from "../src/persona/gro
 import type { ChangeSet, GrowthFile } from "../src/persona/growth/ledger.js";
 import { emptyGrowthFile } from "../src/persona/growth/ledger.js";
 import { formatGrowthReport, growthDisabledMessage } from "../src/persona/growth/report.js";
-import type { UserQuestionRequest } from "../src/types.js";
+import type { UserQuestionRequest } from "../src/harness/prompts.js";
 import type { UndoResult } from "../src/persona/growth/tracker.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 

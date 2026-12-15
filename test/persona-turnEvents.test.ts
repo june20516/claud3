@@ -2,7 +2,6 @@ import type { HookInput } from "../src/harness/hooks.js";
 import { describe, expect, it } from "vitest";
 import {
   bigramSimilarity,
-  isInjectedPrompt,
   normalizePrompt,
   promptEvents,
   toneCandidates,
@@ -23,20 +22,6 @@ function failure(): HookInput {
 describe("normalizePrompt", () => {
   it("소문자로 바꾸고 공백을 정리하고 행동 줄을 뺀다", () => {
     expect(normalizePrompt("  Fix   THIS\n(츄르를 준다)\n")).toBe("fix this");
-  });
-});
-
-describe("isInjectedPrompt", () => {
-  it("subagent 보고와 작업 알림은 기계가 넣은 입력이다", () => {
-    expect(isInjectedPrompt('<agent-message from="a1">\n[Subagent hand-back] 보고\n</agent-message>')).toBe(true);
-    expect(isInjectedPrompt("<task-notification>\n<task-id>a1</task-id>\n</task-notification>")).toBe(true);
-    expect(isInjectedPrompt('\n  <agent-message from="a1">\n보고')).toBe(true);
-  });
-
-  it("사용자 글은 기계 입력이 아니다(중간에 태그 이름이 나와도)", () => {
-    expect(isInjectedPrompt("빌드해 줘")).toBe(false);
-    expect(isInjectedPrompt("이 <agent-message> 태그는 뭐야?")).toBe(false);
-    expect(isInjectedPrompt("<agent-messages> 목록")).toBe(false);
   });
 });
 

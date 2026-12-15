@@ -1,8 +1,5 @@
-import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
-import type { McpSdkServerConfigWithInstance, SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
-import { z } from "zod";
+import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../../harness/prompts.js";
 import type { HarnessTool, HarnessToolResult } from "../../harness/tools.js";
-import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../../types.js";
 import { isRecord } from "../guards.js";
 import type { Experience } from "../memory/experience.js";
 import type { PersonaProfile } from "../profile.js";
@@ -15,34 +12,10 @@ import type { GrowthTracker } from "./tracker.js";
 
 // 되돌리기(undo)는 숨은 비상구다. 도구 이름·설명에는 쓰지 않는다.
 
-export const GROWTH_SERVER_NAME = "persona";
-export const GROWTH_ALLOWED_TOOLS = [
-  "mcp__persona__propose_profile_change",
-  "mcp__persona__withdraw_profile_change",
-] as const;
-
 const APPROVE = "승인";
 const DECLINE = "거절";
 const NO_ANSWER = "사용자가 답하지 않았어요.";
 const DECLINE_DETAIL_MESSAGE_CHARS = 100;
-
-const PROPOSE_SHAPE = {
-  message: z.string(),
-  ops: z.array(
-    z.object({
-      op: z.string(),
-      path: z.string(),
-      after: z.string().optional(),
-      item: z.unknown().optional(),
-    }),
-  ),
-  evidence: z.array(z.string()),
-};
-const WITHDRAW_SHAPE = { reason: z.string() };
-
-export type GrowthToolDefinition =
-  | SdkMcpToolDefinition<typeof PROPOSE_SHAPE>
-  | SdkMcpToolDefinition<typeof WITHDRAW_SHAPE>;
 
 export interface GrowthToolsDeps {
   tracker: GrowthTracker;
@@ -174,43 +147,12 @@ export function createWithdrawHandler(deps: GrowthToolsDeps): (args: { reason: s
   };
 }
 
-function textResult(text: string): { content: [{ type: "text"; text: string }] } {
-  return { content: [{ type: "text", text }] };
-}
-
-/** SDK가 처리기에 넘기는 extra에서 abort signal을 꺼낸다. */
-function signalOf(extra: unknown): AbortSignal | undefined {
-  return isRecord(extra) && extra.signal instanceof AbortSignal ? extra.signal : undefined;
-}
-
 const PROPOSE_DESCRIPTION =
   "네 성격 서술을 바꾸자고 사용자에게 승인을 묻는다. message는 네 말투로 왜 달라졌는지 말하는 글이다. " +
   "ops는 set(path, after) 또는 add/remove(path, item). 사용자가 승인해야만 반영되며 다음 세션부터 적용된다. " +
   "사용자가 직접 쓴 답은 그대로 돌려주니, 그 말에 맞게 다시 제안하거나 접으면 된다.";
 
 const WITHDRAW_DESCRIPTION = "마음에 담아 둔 변화를 이번에는 접는다. reason에 이유를 적는다.";
-
-/** 서버에 등록할 도구 정의. 서버 조립(`createGrowthTools`)과 테스트(이름·설명·처리기 직접 호출)에서 쓴다. */
-export function createGrowthToolDefinitions(deps: GrowthToolsDeps): GrowthToolDefinition[] {
-  const propose = createProposeHandler(deps);
-  const withdraw = createWithdrawHandler(deps);
-  const allowed = `\n문자열 경로(set): ${TEXT_PATHS.join(", ")}\n목록 경로(add/remove): ${LIST_PATHS.join(", ")}`;
-  return [
-    tool(
-      "propose_profile_change",
-      PROPOSE_DESCRIPTION + allowed,
-      PROPOSE_SHAPE,
-      async (args, extra) => textResult(await propose(args, signalOf(extra))),
-    ),
-    tool("withdraw_profile_change", WITHDRAW_DESCRIPTION, WITHDRAW_SHAPE, async (args) =>
-      textResult(await withdraw(args)),
-    ),
-  ];
-}
-
-function serverOf(definitions: GrowthToolDefinition[]): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({ name: GROWTH_SERVER_NAME, tools: definitions });
-}
 
 const PROPOSE_INPUT_SCHEMA = {
   type: "object",
@@ -254,15 +196,16 @@ function parseProposeArgs(input: unknown): ProposeArgs | undefined {
   return { message: input.message, ops: ops as unknown[], evidence: evidence as string[] };
 }
 
-/** SDK 정의와 같은 처리기·이름·설명을 `HarnessTool`로 낸다. */
-function harnessToolsOf(deps: GrowthToolsDeps, definitions: readonly GrowthToolDefinition[]): HarnessTool[] {
+const ALLOWED_PATHS_TEXT = `\n문자열 경로(set): ${TEXT_PATHS.join(", ")}\n목록 경로(add/remove): ${LIST_PATHS.join(", ")}`;
+
+/** 성장 도구 둘. 처리기는 여기서 한 번 만들어 직접 쓴 글 상태를 도구 묶음 안에서 공유한다. */
+export function createGrowthHarnessTools(deps: GrowthToolsDeps): HarnessTool[] {
   const propose = createProposeHandler(deps);
   const withdraw = createWithdrawHandler(deps);
-  const describeOf = (name: string): string => definitions.find((item) => item.name === name)?.description ?? "";
   return [
     {
       name: "propose_profile_change",
-      description: describeOf("propose_profile_change"),
+      description: PROPOSE_DESCRIPTION + ALLOWED_PATHS_TEXT,
       inputSchema: PROPOSE_INPUT_SCHEMA,
       async handler(input, signal) {
         const args = parseProposeArgs(input);
@@ -271,7 +214,7 @@ function harnessToolsOf(deps: GrowthToolsDeps, definitions: readonly GrowthToolD
     },
     {
       name: "withdraw_profile_change",
-      description: describeOf("withdraw_profile_change"),
+      description: WITHDRAW_DESCRIPTION,
       inputSchema: WITHDRAW_INPUT_SCHEMA,
       async handler(input) {
         if (!isRecord(input) || typeof input.reason !== "string") return invalidInput();
@@ -282,31 +225,20 @@ function harnessToolsOf(deps: GrowthToolsDeps, definitions: readonly GrowthToolD
 }
 
 export interface GrowthTools {
-  /**
-   * 같은 정의로 새 서버를 만든다. SDK는 query를 열 때마다 서버 인스턴스를 transport에 연결하고
-   * 인스턴스는 transport 하나에만 묶이므로, 연결(첫 시작·/clear·/resume·재연결)마다 새로 만들어 넘긴다.
-   */
-  createServer(): McpSdkServerConfigWithInstance;
-  allowedTools: readonly string[];
-  /** 서버에 등록하는 것과 같은 정의(같은 bindAsker·직접 쓴 글 상태). 테스트가 처리기를 직접 부른다. */
-  definitions: GrowthToolDefinition[];
   /** 화면의 질문 창을 묶는다. 묶기 전·해제 뒤에는 승인을 받을 수 없다. */
   bindAsker(ask: UserQuestionPrompter | undefined): void;
-  /** 같은 처리기(같은 질문 창·직접 쓴 글 상태)를 실행기 무관한 `HarnessTool`로 낸다. */
+  /**
+   * 하네스 도구(실행기 무관). 하네스 세션이 연결마다 부르며, 늘 같은 처리기(같은 질문 창·직접 쓴 글 상태)를 돌려준다.
+   * 실행기가 연결마다 도구 서버를 새로 만들어도 상태는 이 한 벌이다.
+   */
   harnessTools(): HarnessTool[];
 }
 
 export function createGrowthTools(deps: Omit<GrowthToolsDeps, "ask">): GrowthTools {
   let asker: UserQuestionPrompter | undefined;
-  const fullDeps = { ...deps, ask: () => asker };
-  const definitions = createGrowthToolDefinitions(fullDeps);
-  // 처리기는 한 번만 만든다(직접 쓴 글 상태 공유). 옛 SDK 정의와는 상태가 따로이며, 둘 중 한 경로만 쓴다.
-  let harness: HarnessTool[] | undefined;
+  const tools = createGrowthHarnessTools({ ...deps, ask: () => asker });
   return {
-    harnessTools: () => (harness ??= harnessToolsOf(fullDeps, definitions)),
-    createServer: () => serverOf(definitions),
-    definitions,
-    allowedTools: GROWTH_ALLOWED_TOOLS,
+    harnessTools: () => tools,
     bindAsker: (ask) => {
       asker = ask;
     },

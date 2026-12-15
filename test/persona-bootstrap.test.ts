@@ -20,8 +20,17 @@ import { relationshipPath, relationshipRulesPath } from "../src/persona/relation
 import { emptyGrowthFile } from "../src/persona/growth/ledger.js";
 import type { GrowthFile } from "../src/persona/growth/ledger.js";
 import { currentProfilePath, growthPath, growthRulesPath } from "../src/persona/growth/store.js";
-import { GROWTH_ALLOWED_TOOLS } from "../src/persona/growth/tools.js";
 import { buildSystemAppend } from "../src/persona/prompt.js";
+
+/** 사람이 보낸 입력으로 UserPromptSubmit 처리기를 부른다. */
+async function submitPrompt(runtime: Pick<PersonaRuntime, "hookHandlers">, prompt: string): Promise<void> {
+  const handler = runtime.hookHandlers.UserPromptSubmit;
+  if (handler === undefined) throw new Error("UserPromptSubmit 처리기 없음");
+  await handler.run(
+    { point: "UserPromptSubmit", sessionId: "s", cwd: "/tmp", prompt, source: "human" },
+    new AbortController().signal,
+  );
+}
 
 const NO_USAGE = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
@@ -192,14 +201,7 @@ describe("openPersona", () => {
       if (!result.ok) throw new Error("열려야 합니다");
       await expect(readFile(conditionStatePath("rapi", dir), "utf8")).rejects.toThrow();
       await result.runtime.setConditionSheet(sheet);
-      const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
-      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
-      await hook.call(
-        undefined,
-        { hook_event_name: "UserPromptSubmit", prompt: "안녕", session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
-        undefined,
-        { signal: new AbortController().signal },
-      );
+      await submitPrompt(result.runtime, "안녕");
       const saved = JSON.parse(await readFile(conditionStatePath("rapi", dir), "utf8")) as { rolledOn: string };
       expect(saved.rolledOn).toBe("2026-12-14");
       await waitForRelationshipIdle(dir, "rapi", localDateKey(now));
@@ -233,15 +235,7 @@ describe("openPersona", () => {
       await mkdir(conditionSheetPath("rapi", dir));
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now, random: () => 0.99 });
       if (!result.ok) throw new Error("열려야 합니다");
-      const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
-      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
-      const send = (prompt: string) =>
-        hook.call(
-          undefined,
-          { hook_event_name: "UserPromptSubmit", prompt, session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
-          undefined,
-          { signal: new AbortController().signal },
-        );
+      const send = (prompt: string) => submitPrompt(result.runtime, prompt);
       await send("안녕");
       await expect(readFile(conditionStatePath("rapi", dir), "utf8")).rejects.toThrow();
       await result.runtime.setConditionSheet(sheet);
@@ -261,14 +255,7 @@ describe("openPersona", () => {
       const result = await openPersona("rapi", { ...deps(dir), clock: () => now, onWarning: (text) => warnings.push(text) });
       if (!result.ok) throw new Error("열려야 합니다");
       expect(await result.runtime.conditionReport()).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작했어요: .*EISDIR/);
-      const hook = result.runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
-      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
-      await hook.call(
-        undefined,
-        { hook_event_name: "UserPromptSubmit", prompt: "안녕", session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
-        undefined,
-        { signal: new AbortController().signal },
-      );
+      await submitPrompt(result.runtime, "안녕");
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^컨디션 파일을 읽지 못해 이번 실행은 컨디션 없이 시작합니다: /);
       expect(await readdir(conditionStatePath("rapi", dir))).toEqual([]);
@@ -309,7 +296,7 @@ describe("openPersona", () => {
       await saveFixture();
       const result = await openPersona("rapi", deps(dir));
       expect(result.ok && result.runtime.systemAppend).not.toContain("## 기억");
-      expect(result.ok && result.runtime.hooks.PreCompact).toBeTruthy();
+      expect(result.ok && result.runtime.hookHandlers.PreCompact).toBeTruthy();
     });
 
     it("기억이 있으면 시작 기억을 append에 넣는다", async () => {
@@ -344,7 +331,7 @@ describe("openPersona", () => {
       const warnings: string[] = [];
       const result = await openPersona("rapi", { ...deps(dir), onWarning: (text) => warnings.push(text) });
       expect(result.ok).toBe(true);
-      expect(result.ok && result.runtime.hooks.PreCompact).toBeFalsy();
+      expect(result.ok && result.runtime.hookHandlers.PreCompact).toBeFalsy();
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toMatch(/^기억 파일을 읽지 못해 이번 실행은 기억 없이 시작합니다: /);
     });
@@ -410,14 +397,7 @@ describe("openPersona", () => {
     }
 
     async function sendPrompt(runtime: PersonaRuntime, prompt: string): Promise<void> {
-      const hook = runtime.hooks.UserPromptSubmit?.[0]?.hooks[0];
-      if (hook === undefined) throw new Error("UserPromptSubmit 훅 없음");
-      await hook.call(
-        undefined,
-        { hook_event_name: "UserPromptSubmit", prompt, session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" },
-        undefined,
-        { signal: new AbortController().signal },
-      );
+      await submitPrompt(runtime, prompt);
     }
 
     it("관계 파일이 없으면 시작값으로 열고 관계 단락을 넣지 않으며 파일을 만들지 않는다", async () => {
@@ -645,7 +625,10 @@ describe("openPersona", () => {
       expect(result.runtime.systemAppend).toBe(buildSystemAppend(profile, { memories: [] }, null, null));
       expect(JSON.parse(await readFile(currentProfilePath("rapi", dir), "utf8"))).toEqual(profile);
       await expect(readFile(growthPath("rapi", dir), "utf8")).rejects.toThrow();
-      expect(result.growthTools?.allowedTools).toEqual(GROWTH_ALLOWED_TOOLS);
+      expect(result.growthTools?.harnessTools().map((tool) => tool.name)).toEqual([
+        "propose_profile_change",
+        "withdraw_profile_change",
+      ]);
       expect(result.growth.report()).not.toMatch(/^성장 기능이 꺼져 있어요/);
     });
 

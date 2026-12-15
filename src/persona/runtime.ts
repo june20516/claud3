@@ -1,10 +1,3 @@
-import type {
-  HookCallback,
-  HookCallbackMatcher,
-  HookEvent,
-  HookInput as SdkHookInput,
-  HookJSONOutput,
-} from "@anthropic-ai/claude-agent-sdk";
 import type { HookHandlers, HookInput, HookOutcome } from "../harness/hooks.js";
 import { computeCondition, noCondition } from "./condition/compute.js";
 import type { Condition } from "./condition/compute.js";
@@ -13,7 +6,6 @@ import { conditionDisabledMessage, conditionFailedMessage, formatConditionReport
 import type { ConditionSheet } from "./condition/sheet.js";
 import { initialConditionState, recordStress, recordUserTurn, rollDay } from "./condition/state.js";
 import type { ConditionState } from "./condition/state.js";
-import { isRecord } from "./guards.js";
 import { extractActionLines, resolveReactions, resolveTone } from "./actions.js";
 import type { ReactionJudge, ToneJudge } from "./actions.js";
 import {
@@ -40,7 +32,7 @@ import type { RelationshipSnapshot } from "./relationship/ledger.js";
 import { signalEvents } from "./signals.js";
 import type { SignalSources } from "./signals.js";
 import { MOOD_MARKERS, PRECOMPACT_WAIT_MS, RECORD_EVERY_TURNS, REPEAT_WINDOW_MS } from "./tuning.js";
-import { isInjectedPrompt, normalizePrompt, promptEvents, toolEvents, turnDurationEvents } from "./turnEvents.js";
+import { normalizePrompt, promptEvents, toolEvents, turnDurationEvents } from "./turnEvents.js";
 
 /** 반응 판단(최대 2번 × 10초, 대상 판단은 동시에 최대 10초)과 sysctl을 기다릴 수 있도록 넉넉히 둔다. */
 const HOOK_TIMEOUT_MS = 30_000;
@@ -48,8 +40,6 @@ const HOOK_TIMEOUT_MS = 30_000;
 const HOOK_MARGIN_MS = 5_000;
 /** 기록을 기다리는 PreCompact·SessionEnd 처리기의 시간 제한. */
 const MEMORY_HOOK_TIMEOUT_MS = PRECOMPACT_WAIT_MS + HOOK_MARGIN_MS;
-/** 사용자가 직접 보낸 입력의 source. 작업 알림 같은 기계 입력은 수치를 바꾸지 않는다(본문 검사는 isInjectedPrompt). */
-const USER_SOURCES = new Set([undefined, "user", "sdk"]);
 
 export interface PersonaSnapshot {
   profile: PersonaProfile;
@@ -120,8 +110,6 @@ export interface PersonaRuntime {
   readonly systemAppend: string;
   /** 하네스 훅 처리기. 하네스 세션의 `hookHandlers`로 넘긴다. */
   readonly hookHandlers: HookHandlers;
-  /** 옛 화면 경로용 SDK hooks. `hookHandlers`를 감싼 변환이다(T14에서 지운다). */
-  readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
   snapshot(): PersonaSnapshot;
   subscribe(listener: (snapshot: PersonaSnapshot) => void): () => void;
   /** 기록기가 구간 시간대의 기분을 요약할 때 쓴다. */
@@ -139,66 +127,8 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** SDK 훅 입력을 하네스 훅 입력으로 바꾼다. 처리하지 않는 지점과 사용자 중단 실패는 undefined. */
-function fromSdkInput(input: SdkHookInput): HookInput | undefined {
-  const common = { sessionId: input.session_id, cwd: input.cwd };
-  switch (input.hook_event_name) {
-    case "UserPromptSubmit": {
-      const isUser = USER_SOURCES.has(input.source) && !isInjectedPrompt(input.prompt);
-      return { ...common, point: "UserPromptSubmit", prompt: input.prompt, source: isUser ? "human" : "injected" };
-    }
-    case "PostToolUse":
-      return {
-        ...common,
-        point: "PostToolUse",
-        toolName: input.tool_name,
-        toolInput: isRecord(input.tool_input) ? input.tool_input : {},
-        toolUseId: input.tool_use_id,
-        toolResult: "",
-      };
-    case "PostToolUseFailure":
-      return input.is_interrupt === true
-        ? undefined
-        : {
-            ...common,
-            point: "PostToolUseFailure",
-            toolName: input.tool_name,
-            toolInput: isRecord(input.tool_input) ? input.tool_input : {},
-            toolUseId: input.tool_use_id,
-            error: input.error,
-          };
-    case "Stop":
-      return { ...common, point: "Stop" };
-    case "PreCompact":
-      return { ...common, point: "PreCompact", trigger: input.trigger };
-    case "SessionEnd":
-      return { ...common, point: "SessionEnd", reason: input.reason };
-    default:
-      return undefined;
-  }
-}
-
-/** 하네스 처리기를 SDK hooks로 감싼다. 처리 로직은 처리기에만 있다. */
-function toSdkHooks(handlers: HookHandlers): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
-  const hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>> = {};
-  for (const event of ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop", "PreCompact", "SessionEnd"] as const) {
-    const handler = handlers[event];
-    if (handler === undefined) continue;
-    const callback: HookCallback = async (sdkInput, _toolUseId, options) => {
-      const input = fromSdkInput(sdkInput);
-      if (input === undefined) return {};
-      const outcome = await handler.run(input, options.signal);
-      return input.point === "UserPromptSubmit" && outcome.additionalContext !== undefined
-        ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: outcome.additionalContext } }
-        : {};
-    };
-    hooks[event] = [{ hooks: [callback], timeout: (handler.timeoutMs ?? HOOK_TIMEOUT_MS) / 1000 }];
-  }
-  return hooks;
-}
-
 /**
- * 기분 상태를 들고 SDK hook을 처리한다. 모든 갱신은 한 줄로 세워(직렬화) 병렬 도구 hook이 서로 덮어쓰지 않게 한다.
+ * 기분 상태를 들고 하네스 훅을 처리한다. 모든 갱신은 한 줄로 세워(직렬화) 병렬 도구 hook이 서로 덮어쓰지 않게 한다.
  * hook 안의 예외는 경고만 하고 삼켜서, 인격 기능 때문에 대화가 멈추지 않게 한다.
  */
 export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
@@ -579,7 +509,6 @@ export function createPersonaRuntime(deps: PersonaRuntimeDeps): PersonaRuntime {
   return {
     systemAppend: buildSystemAppend(profile, memory?.startup, relationship?.stageText ?? null, deps.growth),
     hookHandlers,
-    hooks: toSdkHooks(hookHandlers),
     snapshot,
     subscribe(listener) {
       listeners.add(listener);

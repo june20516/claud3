@@ -70,7 +70,7 @@ export interface QuestionDialogState {
 }
 
 /**
- * Ink 화면의 상태. prompter는 화면이 그려지기 전부터 Session에 넘겨지므로 React 밖에 둔다.
+ * Ink 화면의 상태. prompter는 화면이 그려지기 전부터 하네스 세션에 넘겨지므로 React 밖에 둔다.
  * 컴포넌트는 useSyncExternalStore로 구독한다.
  */
 export class InkUiStore {
@@ -248,7 +248,7 @@ export class InkUiStore {
 }
 
 /**
- * Session 이벤트를 store에 반영하고 시작 잔액을 읽는다.
+ * 하네스 세션 이벤트를 store에 반영하고 시작 잔액을 읽는다.
  * turn_result는 사용량 기록이 끝난 뒤 다음 이벤트를 처리하고, session_closed 뒤에는 onClosed를 부른다.
  */
 export function connectSession(

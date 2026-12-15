@@ -11,7 +11,7 @@ import { DEFAULT_RELATIONSHIP_RULES } from "../src/persona/relationship/rules.js
 import type { RelationshipRules } from "../src/persona/relationship/rules.js";
 import { createRelationshipTracker } from "../src/persona/relationship/tracker.js";
 import type { RelationshipTrackerDeps } from "../src/persona/relationship/tracker.js";
-import type { UserQuestionAnswers, UserQuestionRequest } from "../src/types.js";
+import type { UserQuestionAnswers, UserQuestionRequest } from "../src/harness/prompts.js";
 
 const PROFILE = JSON.parse(
   readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),

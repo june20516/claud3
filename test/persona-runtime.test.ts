@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import type { HookCallback, HookInput as SdkHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { ReactionJudge, ToneJudge } from "../src/persona/actions.js";
 import { NO_SHEET_MESSAGE } from "../src/persona/condition/report.js";
@@ -33,7 +32,6 @@ const PROFILE = JSON.parse(
 ) as PersonaProfile;
 const START = new Date(2026, 10, 4, 10, 0);
 const BASE = { sessionId: "s", cwd: "/tmp" };
-const SDK_BASE = { session_id: "s", transcript_path: "/tmp/t", cwd: "/tmp" };
 
 /** 모든 칭찬·욕 후보가 인격을 향한 말이라고 판단하는 가짜 대상 판단기. */
 const towardPersona: ToneJudge = async () => ({ praise: "persona", insult: "persona" });
@@ -67,19 +65,11 @@ function setup(overrides: Partial<PersonaRuntimeDeps> = {}, start: Date = START)
     }
     return handler.run(input, new AbortController().signal);
   };
-  const callSdk = (input: SdkHookInput): Promise<Record<string, unknown>> => {
-    const callback: HookCallback | undefined = runtime.hooks[input.hook_event_name]?.[0]?.hooks[0];
-    if (callback === undefined) {
-      throw new Error(`hook ${input.hook_event_name} 없음`);
-    }
-    return callback(input, undefined, { signal: new AbortController().signal });
-  };
   return {
     runtime,
     saved,
     warnings,
     call,
-    callSdk,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
     },
@@ -954,42 +944,5 @@ describe("PersonaRuntime.hookHandlers 시간 제한", () => {
     const { runtime } = setup({ memory });
     expect(runtime.hookHandlers.PreCompact?.timeoutMs).toBe(25_000);
     expect(runtime.hookHandlers.SessionEnd?.timeoutMs).toBe(25_000);
-  });
-});
-
-describe("PersonaRuntime.hooks (SDK 어댑터)", () => {
-  const sdkPrompt = (text: string, source?: "user" | "sdk" | "system"): SdkHookInput => ({
-    ...SDK_BASE,
-    hook_event_name: "UserPromptSubmit",
-    prompt: text,
-    ...(source === undefined ? {} : { source }),
-  });
-
-  it("처리기와 같은 결과를 hookSpecificOutput으로 돌려준다", async () => {
-    const { callSdk } = setup();
-    const output = await callSdk(sdkPrompt("안녕"));
-    expect(output).toMatchObject({ hookSpecificOutput: { hookEventName: "UserPromptSubmit" } });
-  });
-
-  it("source가 system이거나 subagent 보고·작업 알림이면 사용자 입력으로 치지 않는다", async () => {
-    const { runtime, callSdk } = setup();
-    await callSdk(sdkPrompt("이 멍청한", "system"));
-    await callSdk(sdkPrompt('<agent-message from="a1">\n보고 이 멍청한\n</agent-message>', "sdk"));
-    await callSdk(sdkPrompt("<task-notification>\n이 멍청한\n</task-notification>"));
-    expect(runtime.snapshot().state.recentPrompts).toEqual([]);
-  });
-
-  it("사용자 중단으로 끝난 도구 실패는 반영하지 않는다", async () => {
-    const { runtime, callSdk } = setup();
-    await callSdk({ ...SDK_BASE, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: {}, tool_use_id: "u", error: "x", is_interrupt: true });
-    expect(runtime.snapshot().state.failureStreak).toBe(0);
-    await callSdk({ ...SDK_BASE, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: {}, tool_use_id: "u", error: "x" });
-    expect(runtime.snapshot().state.failureStreak).toBe(1);
-  });
-
-  it("기억이 있으면 PreCompact 제한 시간은 25초다", () => {
-    const recorder = { register: vi.fn(), request: vi.fn(async () => undefined) } as unknown as MemoryRecorder;
-    const { runtime } = setup({ memory: { recorder, startup: { memories: [] }, experiences: () => [] } });
-    expect(runtime.hooks.PreCompact?.[0]?.timeout).toBe(25);
   });
 });

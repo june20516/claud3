@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { UserQuestion } from "../src/types.js";
+import type { UserQuestion } from "../src/harness/prompts.js";
 import {
   formatAnswerSummary,
   formatQuestionPrompt,
