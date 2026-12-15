@@ -7,7 +7,7 @@ import { createReadStream } from "node:fs";
 import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { withFileLock } from "../fileLock.js";
+import { type HeldLock, withFileLock } from "../fileLock.js";
 import { isRecord } from "../guards.js";
 import type { RecordStore, SessionRecord } from "./store.js";
 import type { RecordEntry, RecordHeader } from "./types.js";
@@ -23,6 +23,8 @@ const TOOL_RESULT_MAX_CHARS = 4000;
 const UNKNOWN_AGENT = "sidechain";
 /** 서브에이전트를 부르는 도구. 하네스 실시간 기록처럼 tool_call·tool_result로 남기지 않는다. */
 const AGENT_TOOL_NAMES: readonly string[] = ["Agent", "Task"];
+/** 옛 getSessionMessages가 응답으로 보는 중단 알림 사용자 글의 앞부분 */
+const INTERRUPT_PREFIXES: readonly string[] = ["[Request interrupted", "[Tool call did not complete", "[Tool call interrupted"];
 
 export interface MigrateDeps {
   claudeProjectsDir: string;
@@ -218,6 +220,100 @@ function queuedCommandOf(line: SdkLine): Record<string, unknown> | undefined {
   return line.type === "attachment" && isRecord(attachment) && attachment.type === "queued_command" ? attachment : undefined;
 }
 
+// ---------- queued_command 전달 판단 (옛 getSessionMessages와 같은 규칙) ----------
+
+/** 전달 키: delivery_id가 있으면 그것, 없으면 source_uuid (빈 값은 없는 것) */
+function deliveryKeyOf(command: Record<string, unknown>): string | undefined {
+  const deliveryId = stringField(command, "delivery_id");
+  if (deliveryId !== undefined && deliveryId !== "") return `delivery:${deliveryId}`;
+  const sourceUuid = stringField(command, "source_uuid");
+  return sourceUuid !== undefined && sourceUuid !== "" ? `uuid:${sourceUuid}` : undefined;
+}
+
+/** `queue-operation` remove(absorbed_mid_turn) 기록으로 키마다 턴 중에 흡수된 횟수를 센다 */
+function absorbedCounts(lines: SdkLine[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const line of lines) {
+    if (line.type !== "queue-operation" || line.operation !== "remove" || line.reason !== "absorbed_mid_turn") continue;
+    const deliveryId = stringField(line, "deliveryId");
+    const commandUuid = stringField(line, "commandUuid");
+    const key =
+      deliveryId !== undefined && deliveryId !== ""
+        ? `delivery:${deliveryId}`
+        : commandUuid === undefined
+          ? undefined
+          : `uuid:${commandUuid}`;
+    if (key !== undefined) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function isInterruptText(text: unknown): boolean {
+  return typeof text === "string" && INTERRUPT_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+/** 응답으로 치는 줄: assistant, 도구 결과를 담은 사용자 줄, 중단 알림 */
+function isReplyLine(line: SdkLine): boolean {
+  if (line.type === "assistant") return true;
+  if (line.type !== "user") return false;
+  const content = contentOf(line);
+  if (typeof content === "string") return isInterruptText(content);
+  const blocks = blocksOf(content);
+  const hasParent = typeof line.parentUuid === "string" && line.parentUuid !== "";
+  if (hasParent && blocks.some((block) => block.type === "tool_result")) return true;
+  return (
+    blocks.length > 0 &&
+    blocks.every((block) => isInterruptText(block.type === "text" ? block.text : block.is_error === true ? block.content : undefined))
+  );
+}
+
+/** 사람의 새 입력으로 치는 줄 */
+function isPromptLine(line: SdkLine): boolean {
+  return line.type === "user" && line.isMeta !== true && line.isCompactSummary !== true;
+}
+
+/**
+ * 모델에 전달된 queued_command 줄의 uuid. 옛 getSessionMessages처럼
+ * 1) 같은 키의 absorbed_mid_turn 기록이 N번 있으면 그 키의 마지막 N개 사본만(source_uuid 키는 사본 내용이 서로 다르면 이 판단을 하지 않음),
+ * 2) 아니면 뒤따르는 첫 응답·입력 줄이 응답이면 전달된 것, 사람 입력이면 아닌 것, 뒤에 아무 메시지도 없으면(끝에 남은 첨부) 전달된 것.
+ */
+function deliveredQueuedUuids(allLines: SdkLine[]): Set<string> {
+  const lines = allLines.filter((line) => line.isSidechain !== true);
+  const counts = absorbedCounts(lines);
+  const decided = new Map<number, boolean>();
+  const copies = new Map<string, { indexes: number[]; contents: Set<string> }>();
+  lines.forEach((line, index) => {
+    const command = queuedCommandOf(line);
+    const key = command === undefined ? undefined : deliveryKeyOf(command);
+    if (key === undefined) return;
+    const group = copies.get(key) ?? { indexes: [], contents: new Set<string>() };
+    group.indexes.push(index);
+    group.contents.add(JSON.stringify(line.attachment));
+    copies.set(key, group);
+  });
+  for (const [key, { indexes, contents }] of copies) {
+    const mixed = key.startsWith("uuid:") && contents.size > 1;
+    const count = mixed ? 0 : (counts.get(key) ?? 0);
+    if (count === 0) continue;
+    indexes.forEach((index, order) => decided.set(index, order >= indexes.length - count));
+  }
+
+  const delivered = new Set<string>();
+  let next: "reply" | "prompt" | undefined;
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index];
+    if (line === undefined) continue;
+    const uuid = stringField(line, "uuid");
+    if (queuedCommandOf(line) !== undefined && uuid !== undefined) {
+      const isDelivered = decided.get(index) ?? next !== "prompt";
+      if (isDelivered) delivered.add(uuid);
+    }
+    if (isReplyLine(line)) next = "reply";
+    else if (isPromptLine(line)) next = "prompt";
+  }
+  return delivered;
+}
+
 /** 파일 전체에서 서브에이전트를 부른 도구의 tool_use id */
 function agentToolIdsOf(lines: SdkLine[]): Set<string> {
   const ids = new Set<string>();
@@ -310,7 +406,7 @@ function queuedCommandEntries(command: Record<string, unknown>, base: EntryBase)
  * 기억 커서(SDK uuid)가 그 줄의 마지막 항목을 가리켜야 다음 구간이 같은 경계에서 시작하기 때문이다.
  * queued_command는 id가 source_uuid이고, 줄 uuid가 다르면 그 항목의 aliases에 둔다.
  */
-function entriesOfSdkLine(line: SdkLine, at: string, agentToolIds: Set<string>): ContentEntry[] {
+function entriesOfSdkLine(line: SdkLine, at: string, context: LineContext): ContentEntry[] {
   const uuid = stringField(line, "uuid");
   if (uuid === undefined) {
     return [];
@@ -323,11 +419,12 @@ function entriesOfSdkLine(line: SdkLine, at: string, agentToolIds: Set<string>):
   const agentId = agentOf(line);
   let entries: ContentEntry[];
   if (queued !== undefined) {
-    entries = queuedCommandEntries(queued, base);
+    // 전달되지 않은 입력은 대화에 없던 것이다(옛 getSessionMessages도 보이지 않음)
+    entries = context.deliveredQueued.has(uuid) ? queuedCommandEntries(queued, base) : [];
   } else if (line.type === "assistant") {
     entries = assistantEntries(line, base, agentId);
   } else if (line.type === "user") {
-    entries = userEntries(line, base, agentId, agentToolIds);
+    entries = userEntries(line, base, agentId, context.agentToolIds);
   } else if (line.type === "system") {
     entries = compactEntries(line, base);
   } else {
@@ -358,10 +455,20 @@ function idsOfEntry(entry: RecordEntry): string[] {
   return "id" in entry ? [entry.id, ...(entry.aliases ?? [])] : [];
 }
 
-interface ConvertContext {
+/** 파일 전체를 보고 정하는 줄 해석 정보 */
+interface LineContext {
+  agentToolIds: Set<string>;
+  /** 모델에 전달된 queued_command 줄의 uuid */
+  deliveredQueued: Set<string>;
+}
+
+interface ConvertContext extends LineContext {
   /** 이미 쓴 항목 id·aliases. 같은 id가 다시 나오면(중복 queued_command 등) 새 항목을 만들지 않는다. */
   usedIds: Set<string>;
-  agentToolIds: Set<string>;
+}
+
+function lineContextOf(lines: SdkLine[]): LineContext {
+  return { agentToolIds: agentToolIdsOf(lines), deliveredQueued: deliveredQueuedUuids(lines) };
 }
 
 /**
@@ -374,7 +481,7 @@ function convertLines(lines: SdkLine[], fallbackAt: string, context: ConvertCont
   let at = fallbackAt;
   for (const line of lines) {
     at = stringField(line, "timestamp") ?? at;
-    let produced = entriesOfSdkLine(line, at, context.agentToolIds);
+    let produced = entriesOfSdkLine(line, at, context);
     if (produced.some((entry) => context.usedIds.has(entry.id))) {
       produced = [];
     }
@@ -542,7 +649,7 @@ async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
     runner: { id: RUNNER_ID, state: { sdkSessionId: file.sessionId } },
     migratedFrom: "claude-sdk",
   };
-  const entries = convertLines(lines, createdAt, { usedIds: new Set(), agentToolIds: agentToolIdsOf(lines) });
+  const entries = convertLines(lines, createdAt, { usedIds: new Set(), ...lineContextOf(lines) });
   await writeEntries(deps, header, entries, sdkTitleOf(lines), true);
   const lastEntryId = lastEntryOf(entries)?.id;
   await verifyWritten(deps.records, file.sessionId, cwd, lastEntryId);
@@ -574,7 +681,7 @@ async function appendNew(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<
   warnBrokenLines(deps, file, newAllLines);
   const fallbackAt = stringField(allLines[markedIndex] ?? {}, "timestamp") ?? record.header.createdAt;
   const usedIds = new Set(record.entries.flatMap(idsOfEntry));
-  const entries = convertLines(newLines, fallbackAt, { usedIds, agentToolIds: agentToolIdsOf(lines) });
+  const entries = convertLines(newLines, fallbackAt, { usedIds, ...lineContextOf(lines) });
   await writeEntries(deps, record.header, entries, sdkTitleOf(lines), false);
   const lastEntryId = lastEntryOf(entries)?.id ?? mark.lastEntryId;
   await verifyWritten(deps.records, file.sessionId, cwd, lastEntryId);
@@ -605,7 +712,7 @@ async function migrateOne(
   return migrateNew(deps, file);
 }
 
-async function migrateAll(deps: MigrateDeps, sessionsDir: string): Promise<MigrateResult> {
+async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock): Promise<MigrateResult> {
   const marksPath = join(sessionsDir, MARKS_FILE);
   const marks = await readMarks(marksPath, deps.onWarning);
   const owned = await deps.records.findBySdkSessionId();
@@ -613,6 +720,8 @@ async function migrateAll(deps: MigrateDeps, sessionsDir: string): Promise<Migra
   let marksChanged = false;
 
   for (const file of await listSdkFiles(deps.claudeProjectsDir)) {
+    // 처음 실행은 오래 걸릴 수 있어 세션마다 잠금을 갱신한다(다른 앱이 낡은 잠금으로 보고 치우지 않게)
+    await lock.refresh();
     let outcome: Outcome | undefined;
     try {
       outcome = await migrateOne(deps, file, marks.files.get(file.sessionId), owned);
@@ -657,7 +766,7 @@ export async function migrateSdkSessions(deps: MigrateDeps): Promise<MigrateResu
   try {
     // withFileLock이 잠금 폴더의 부모(sessionsDir)를 만든다
     const lockOptions = deps.lockWaitMs === undefined ? {} : { waitMs: deps.lockWaitMs };
-    return await withFileLock(join(sessionsDir, LOCK_BASE), () => migrateAll(deps, sessionsDir), "이전 대화 옮기기", lockOptions);
+    return await withFileLock(join(sessionsDir, LOCK_BASE), (lock) => migrateAll(deps, sessionsDir, lock), "이전 대화 옮기기", lockOptions);
   } catch (error) {
     deps.onWarning(`이번에는 이전 대화를 옮기지 않았어요: ${errorText(error)}`);
     return { migrated: 0, skipped: 0, failed: 0 };

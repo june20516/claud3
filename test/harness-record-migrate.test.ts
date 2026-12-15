@@ -1,4 +1,4 @@
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -256,16 +256,29 @@ describe("옮긴 기록의 모양", () => {
     ]);
   });
 
-  it("queued_command 첨부는 user 항목(id = source_uuid, 줄 uuid는 aliases), 메타·origin이면 injected, 중복 source_uuid는 aliases로", async () => {
+  it("queued_command 첨부는 전달된 것만 user 항목(id = source_uuid, 줄 uuid는 aliases), 메타·origin이면 injected", async () => {
     await placeFixture("queued.jsonl", "sdk-q");
 
     await migrate();
 
+    const at = (n: number) => `2026-12-08T00:00:${String(n).padStart(2, "0")}.000Z`;
     expect(await entriesOf("sdk-q")).toEqual([
-      { type: "user", id: "k1", at: "2026-12-08T00:00:01.000Z", text: "시작", source: "human" },
-      { type: "user", id: "k2-src", at: "2026-12-08T00:00:02.000Z", text: "이것도 해 줘", source: "human", aliases: ["k2"] },
-      { type: "user", id: "k3", at: "2026-12-08T00:00:03.000Z", text: "작업 알림", source: "injected" },
-      { type: "assistant", id: "k4", at: "2026-12-08T00:00:04.000Z", text: "네", aliases: ["k5"] },
+      { type: "user", id: "k1", at: at(1), text: "시작", source: "human" },
+      // 뒤따르는 첫 메시지가 응답(k4) → 전달됨
+      { type: "user", id: "k2-src", at: at(2), text: "이것도 해 줘", source: "human", aliases: ["k2"] },
+      { type: "user", id: "k3", at: at(3), text: "작업 알림", source: "injected" },
+      // k5(같은 source_uuid 중복)와 k6(뒤따르는 첫 메시지가 사람 입력 → 전달 안 됨)은 aliases로
+      { type: "assistant", id: "k4", at: at(4), text: "네", aliases: ["k5", "k6"] },
+      { type: "user", id: "k7", at: at(7), text: "다음 질문", source: "human" },
+      // absorbed_mid_turn(commandUuid) → 전달됨
+      { type: "user", id: "k9-src", at: at(9), text: "흡수됨", source: "human", aliases: ["k9"] },
+      { type: "user", id: "k10", at: at(10), text: "또 질문", source: "human" },
+      // absorbed_mid_turn(deliveryId) → 전달됨
+      { type: "user", id: "k11", at: at(11), text: "배달됨", source: "human" },
+      { type: "user", id: "k12", at: at(12), text: "마지막 질문", source: "human" },
+      { type: "assistant", id: "k13", at: at(13), text: "끝" },
+      // 뒤에 메시지가 없는 끝의 첨부 → 전달된 것으로 본다
+      { type: "user", id: "k14", at: at(14), text: "끝에 남음", source: "human" },
     ]);
   });
 
@@ -473,6 +486,28 @@ describe("옮기기 잠금", () => {
     expect(await records.open("sdk-1", CWD)).toBeUndefined();
   });
 
+  it("세션 하나를 처리할 때마다 잠금을 갱신해 오래 걸려도 다른 쪽이 낡은 잠금으로 보지 않는다", async () => {
+    await placeFixture("basic.jsonl", "sdk-1");
+    await placeFixture("sidechain.jsonl", "sdk-2");
+    const lockAges: number[] = [];
+    let calls = 0;
+
+    await migrate(async () => {
+      calls++;
+      if (calls === 1) {
+        // 첫 세션이 오래 걸린 것처럼 잠금을 낡게 만든다
+        const old = new Date(Date.now() - 60_000);
+        await utimes(lockPath(), old, old);
+      } else {
+        lockAges.push(Date.now() - (await stat(lockPath())).mtimeMs);
+      }
+      return undefined;
+    });
+
+    expect(calls).toBe(2);
+    expect(lockAges[0]).toBeLessThan(10_000);
+  });
+
   it("10초 넘은 잠금은 치우고 옮긴 뒤 잠금을 푼다", async () => {
     await placeFixture("basic.jsonl", "sdk-1");
     await mkdir(lockPath(), { recursive: true });
@@ -511,6 +546,12 @@ describe("옛 경로(SDK getSessionMessages)와 같은 결과", () => {
 
   it("압축 없는 대화: 이전 대화 줄이 같다", async () => {
     const { entries, oldMessages } = await migratedAndOld("plain.jsonl");
+
+    expect(historyLines(entries)).toEqual(messageHistoryLines(oldMessages));
+  });
+
+  it("queued_command: 전달된 것만 보이는 이전 대화 줄이 옛 경로와 같다", async () => {
+    const { entries, oldMessages } = await migratedAndOld("queued.jsonl");
 
     expect(historyLines(entries)).toEqual(messageHistoryLines(oldMessages));
   });
