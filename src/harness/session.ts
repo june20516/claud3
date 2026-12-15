@@ -148,6 +148,7 @@ export class HarnessSession {
     if (this.closed || this.connection !== undefined) return;
     if (resume !== undefined) {
       const record = await this.openResumable(resume);
+      if (this.closed) return;
       if (record !== undefined) {
         this.connectResumed(record);
         return;
@@ -215,9 +216,11 @@ export class HarnessSession {
     let record: SessionRecord | undefined;
     if (resume !== undefined) {
       record = await this.openResumable(resume);
-      if (record === undefined) return;
+      if (record === undefined || this.closed) return;
     }
     await this.disconnect();
+    // 옛 연결을 닫는 동안 close되었으면 새 연결을 열지 않는다(실행기 하위 프로세스가 남지 않게).
+    if (this.closed) return;
     this.accumulatedCostUsd = 0;
     if (record === undefined) {
       this.currentSessionId = this.newSessionId();
@@ -284,6 +287,7 @@ export class HarnessSession {
   }
 
   private connectResumed(record: SessionRecord): void {
+    if (this.closed) return;
     this.currentSessionId = record.header.sessionId;
     this.recordTarget = { header: record.header, reopen: true };
     this.hasTitle = record.title !== undefined || record.entries.some((entry) => entry.type === "user");
@@ -291,7 +295,9 @@ export class HarnessSession {
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState });
   }
 
+  /** 닫힌 세션에는 실행기 연결을 열지 않는다 */
   private connect(resume: RunnerState | undefined): void {
+    if (this.closed) return;
     this.emit({
       type: "session_start",
       sessionId: this.currentSessionId,

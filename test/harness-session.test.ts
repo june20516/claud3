@@ -815,6 +815,40 @@ describe("교체와 닫기", () => {
     expect(runner.last.sent.map((input) => input.text)).toEqual(["교체 중 입력"]);
   });
 
+  it("replace가 옛 연결을 닫는 동안 close되면 새 실행기 연결을 열지 않는다", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    const first = runner.last;
+    let releaseClose: () => void = () => {};
+    first.close.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseClose = resolve; }));
+    const replacing = session.replace();
+    const closing = session.close();
+    releaseClose();
+    await Promise.all([replacing, closing]);
+    await tick();
+
+    expect(runner.sessions).toHaveLength(1);
+    expect(ofType(events, "session_start")).toHaveLength(1);
+    expect(ofType(events, "session_closed")).toHaveLength(1);
+  });
+
+  it("start(resume)가 기록을 읽는 동안 close되면 실행기 연결을 열지 않는다", async () => {
+    const { runner, records, events, session } = setup();
+    let releaseOpen: () => void = () => {};
+    const opened = new Promise<void>((resolve) => { releaseOpen = resolve; });
+    records.open = async () => {
+      await opened;
+      return undefined;
+    };
+    const starting = session.start("s1");
+    const closing = session.close();
+    releaseOpen();
+    await Promise.all([starting, closing]);
+
+    expect(runner.sessions).toHaveLength(0);
+    expect(ofType(events, "session_closed")).toHaveLength(1);
+  });
+
   it("replace 전에 모아 둔 글을 옛 기록에 쓴다", async () => {
     const { runner, records, session } = setup();
     await session.start();
