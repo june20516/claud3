@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs as parseNodeArgs } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
 import { buildBaseOptions } from "./config.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
@@ -142,6 +143,11 @@ export function growthAskerFor(interactive: boolean, asker: UserQuestionPrompter
   return interactive ? asker : undefined;
 }
 
+/** 연결마다 성장 도구 서버를 새로 만들어 넣는 Session의 connectOptions. */
+export function growthConnectOptions(tools: Pick<GrowthTools, "createServer">): () => Partial<Options> {
+  return () => ({ mcpServers: { [GROWTH_SERVER_NAME]: tools.createServer() } });
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   let args: CliArgs;
   try {
@@ -221,12 +227,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           persona: {
             systemAppend: persona.systemAppend,
             hooks: persona.hooks,
-            ...(growthTools === undefined
-              ? {}
-              : {
-                  mcpServers: { [GROWTH_SERVER_NAME]: growthTools.server },
-                  allowedTools: [...growthTools.allowedTools],
-                }),
+            ...(growthTools === undefined ? {} : { allowedTools: [...growthTools.allowedTools] }),
           },
         }),
   });
@@ -247,6 +248,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     askUser: ui.asker,
     resume: args.resume,
     loadHistory: (sessionId) => loadHistoryLines(sessionId),
+    // SDK MCP 서버 인스턴스는 transport 하나에만 연결되므로 연결마다 새로 만든다.
+    ...(growthTools === undefined ? {} : { connectOptions: growthConnectOptions(growthTools) }),
   });
   const startupCommand = chooseStartupCommand({
     pickResume: args.pickResume === true,

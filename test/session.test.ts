@@ -92,6 +92,7 @@ function createSession(
     permissionMode?: PermissionMode;
     loadHistory?: (sessionId: string) => Promise<string[]>;
     askUser?: UserQuestionPrompter;
+    connectOptions?: () => Partial<Options>;
   } = {},
 ) {
   const sdk = new FakeSdk();
@@ -103,6 +104,7 @@ function createSession(
     resume: options.resume,
     ...(options.loadHistory === undefined ? {} : { loadHistory: options.loadHistory }),
     ...(options.askUser === undefined ? {} : { askUser: options.askUser }),
+    ...(options.connectOptions === undefined ? {} : { connectOptions: options.connectOptions }),
   });
   session.onEvent((event) => events.push(event));
   return { sdk, session, events };
@@ -484,6 +486,31 @@ describe("Session", () => {
     await session.replace();
     await canUseTool(sdk.calls[1]!)("Edit", { file_path: "/b" }, toolOptions);
     expect(prompter).toHaveBeenCalledTimes(1);
+  });
+
+  it("connectOptions는 연결마다 새로 불러 그 결과를 옵션에 얹는다(첫 연결과 replace)", async () => {
+    let made = 0;
+    const servers: object[] = [];
+    const connectOptions = vi.fn(() => {
+      const server = { made: ++made };
+      servers.push(server);
+      return { mcpServers: { persona: server } } as unknown as Partial<Options>;
+    });
+    const { sdk, session } = createSession({ connectOptions });
+    session.start();
+    await session.replace();
+    await session.replace("other");
+    expect(connectOptions).toHaveBeenCalledTimes(3);
+    expect(sdk.calls.map((call) => call.options.mcpServers?.persona)).toEqual(servers);
+    expect(new Set(sdk.calls.map((call) => call.options.mcpServers?.persona)).size).toBe(3);
+    expect(sdk.calls[2]?.options.cwd).toBe("/work");
+    expect(sdk.calls[2]?.options.resume).toBe("other");
+  });
+
+  it("connectOptions가 없으면 baseOptions만 쓴다", async () => {
+    const { sdk, session } = createSession();
+    session.start();
+    expect("mcpServers" in (sdk.calls[0]?.options ?? {})).toBe(false);
   });
 
   describe("AskUserQuestion", () => {

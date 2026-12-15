@@ -65,15 +65,28 @@ function errorText(errors: readonly string[]): string {
   return `변경을 확인하지 못했어요:\n${errors.map((line) => `- ${line}`).join("\n")}`;
 }
 
-/** 근거 id를 기억 목록에서 찾아 줄로 만든다. 모르는 id는 뺀다. */
-function evidenceLines(ids: readonly string[], experiences: readonly Experience[]): { ids: string[]; lines: string[] } {
+/** 근거 id를 기억 목록에서 찾는다. 모르는 id와 중복은 빼고 최대 GROWTH_EVIDENCE_MAX개. */
+function pickEvidence(ids: readonly string[], experiences: readonly Experience[]): Experience[] {
   const known = new Map(experiences.map((item) => [item.id, item]));
   const picked: Experience[] = [];
   for (const id of ids) {
     const item = known.get(id);
     if (item !== undefined && !picked.includes(item)) picked.push(item);
   }
-  const used = picked.slice(0, GROWTH_EVIDENCE_MAX);
+  return picked.slice(0, GROWTH_EVIDENCE_MAX);
+}
+
+/**
+ * 근거를 줄로 만든다. 인격은 기억 id를 모르므로 인자 근거가 비면 대기 초안의 근거를 쓴다.
+ * 인자 근거가 하나라도 맞으면 그것을 우선한다.
+ */
+function evidenceLines(
+  argIds: readonly string[],
+  draftIds: readonly string[],
+  experiences: readonly Experience[],
+): { ids: string[]; lines: string[] } {
+  const fromArgs = pickEvidence(argIds, experiences);
+  const used = fromArgs.length > 0 ? fromArgs : pickEvidence(draftIds, experiences);
   return {
     ids: used.map((item) => item.id),
     lines: used.map((item) => {
@@ -117,7 +130,7 @@ export function createProposeHandler(
     const ask = deps.ask();
     if (ask === undefined) return "지금은 승인을 받을 수 없어요.";
 
-    const evidence = evidenceLines(args.evidence, deps.experiences());
+    const evidence = evidenceLines(args.evidence, tracker.current().draft?.evidence ?? [], deps.experiences());
     const question = buildQuestion(args.message, checked.ops, evidence.lines);
     if (isAborted(signal)) return NO_ANSWER;
     let answers: UserQuestionAnswers | undefined;
@@ -198,14 +211,14 @@ function serverOf(definitions: GrowthToolDefinition[]): McpSdkServerConfigWithIn
   return createSdkMcpServer({ name: GROWTH_SERVER_NAME, tools: definitions });
 }
 
-export function createGrowthMcpServer(deps: GrowthToolsDeps): McpSdkServerConfigWithInstance {
-  return serverOf(createGrowthToolDefinitions(deps));
-}
-
 export interface GrowthTools {
-  server: McpSdkServerConfigWithInstance;
+  /**
+   * 같은 정의로 새 서버를 만든다. SDK는 query를 열 때마다 서버 인스턴스를 transport에 연결하고
+   * 인스턴스는 transport 하나에만 묶이므로, 연결(첫 시작·/clear·/resume·재연결)마다 새로 만들어 넘긴다.
+   */
+  createServer(): McpSdkServerConfigWithInstance;
   allowedTools: readonly string[];
-  /** 서버에 등록한 것과 같은 정의(같은 bindAsker 상태). 테스트가 처리기를 직접 부른다. */
+  /** 서버에 등록하는 것과 같은 정의(같은 bindAsker·직접 쓴 글 상태). 테스트가 처리기를 직접 부른다. */
   definitions: GrowthToolDefinition[];
   /** 화면의 질문 창을 묶는다. 묶기 전·해제 뒤에는 승인을 받을 수 없다. */
   bindAsker(ask: UserQuestionPrompter | undefined): void;
@@ -215,7 +228,7 @@ export function createGrowthTools(deps: Omit<GrowthToolsDeps, "ask">): GrowthToo
   let asker: UserQuestionPrompter | undefined;
   const definitions = createGrowthToolDefinitions({ ...deps, ask: () => asker });
   return {
-    server: serverOf(definitions),
+    createServer: () => serverOf(definitions),
     definitions,
     allowedTools: GROWTH_ALLOWED_TOOLS,
     bindAsker: (ask) => {

@@ -6,11 +6,13 @@ export interface BaseOptionsParams {
   apiKey: string;
   model?: string;
   permissionMode?: SelectablePermissionMode;
-  /** --persona로 켠 인격. 시스템 프롬프트 끝에 붙일 소개와 SDK hooks, 성장 도구 서버와 허용 목록. */
+  /**
+   * --persona로 켠 인격. 시스템 프롬프트 끝에 붙일 소개와 SDK hooks, 성장 도구 허용 목록.
+   * 성장 도구 MCP 서버는 연결마다 새 인스턴스가 필요해 여기 두지 않고 Session의 connectOptions로 넣는다.
+   */
   persona?: {
     systemAppend: string;
     hooks: NonNullable<Options["hooks"]>;
-    mcpServers?: Options["mcpServers"];
     allowedTools?: string[];
   };
 }
@@ -29,7 +31,6 @@ export function buildBaseOptions({ cwd, apiKey, model, permissionMode, persona }
         ? { type: "preset", preset: "claude_code" }
         : { type: "preset", preset: "claude_code", append: persona.systemAppend },
     ...(persona === undefined ? {} : { hooks: persona.hooks }),
-    ...(persona?.mcpServers === undefined ? {} : { mcpServers: persona.mcpServers }),
     ...(persona?.allowedTools === undefined ? {} : { allowedTools: persona.allowedTools }),
     includePartialMessages: true,
     env: { ...process.env, ANTHROPIC_API_KEY: apiKey },

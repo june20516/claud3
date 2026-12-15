@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
+import { describe, expect, it, vi } from "vitest";
 import { describeOp } from "../src/persona/growth/changes.js";
 import { emptyGrowthFile } from "../src/persona/growth/ledger.js";
-import type { GrowthFile } from "../src/persona/growth/ledger.js";
+import type { GrowthDraft, GrowthFile } from "../src/persona/growth/ledger.js";
 import { DEFAULT_GROWTH_RULES } from "../src/persona/growth/rules.js";
 import { createGrowthTracker } from "../src/persona/growth/tracker.js";
 import {
@@ -13,6 +14,7 @@ import {
   createWithdrawHandler,
 } from "../src/persona/growth/tools.js";
 import type { GrowthTools, GrowthToolsDeps } from "../src/persona/growth/tools.js";
+import { isRecord } from "../src/persona/guards.js";
 import type { Experience } from "../src/persona/memory/experience.js";
 import { formatMemoryDate } from "../src/persona/prompt.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
@@ -50,8 +52,11 @@ function fakeAsker(replies: (string | undefined)[]) {
   return { ask, requests };
 }
 
-function setup(ask: UserQuestionPrompter | undefined, options: { experiences?: Experience[]; saveError?: Error } = {}) {
-  let file: GrowthFile = emptyGrowthFile();
+function setup(
+  ask: UserQuestionPrompter | undefined,
+  options: { experiences?: Experience[]; saveError?: Error; initial?: GrowthFile } = {},
+) {
+  let file: GrowthFile = options.initial ?? emptyGrowthFile();
   let idCount = 0;
   const tracker = createGrowthTracker({
     original: PROFILE,
@@ -81,6 +86,15 @@ function setup(ask: UserQuestionPrompter | undefined, options: { experiences?: E
 }
 
 const base = { message: "요즘 좀 달라졌어요", ops: [SET_SUMMARY], evidence: [] as string[] };
+
+function memory(id: string, summary: string): Experience {
+  return { ...MEMORY, id, summary, feeling: "" };
+}
+
+function withDraftEvidence(evidence: string[]): GrowthFile {
+  const draft: GrowthDraft = { id: "d-1", createdAt: "2026-12-10T09:00:00.000Z", note: "조금 달라졌어요", ops: [], evidence };
+  return { ...emptyGrowthFile(), draft };
+}
 
 describe("propose 검증", () => {
   it("무효 연산이 있으면 질문 창 없이 오류 문구를 돌려준다", async () => {
@@ -276,6 +290,47 @@ describe("propose 응답", () => {
   });
 });
 
+describe("propose 근거", () => {
+  const memories = [MEMORY, memory("e2", "둘째 기억"), memory("e3", "셋째 기억"), memory("e4", "넷째 기억")];
+
+  it("근거 없이 부르면 대기 초안의 근거(모르는 id 제외, 중복 제외, 최대 3개)로 채운다", async () => {
+    const { ask, requests } = fakeAsker(["승인"]);
+    const initial = withDraftEvidence(["e2", "없는-id", "e2", "e1", "e3", "e4"]);
+    const { deps, disk } = setup(ask, { experiences: memories, initial });
+    await createProposeHandler(deps)(base);
+    const question = requests[0]?.questions[0]?.question ?? "";
+    expect(question.split("\n").slice(-4)).toEqual([
+      "근거",
+      `- ${formatMemoryDate(MEMORY.at)} 둘째 기억`,
+      `- ${formatMemoryDate(MEMORY.at)} 함께 버그를 잡았다 (뿌듯했다)`,
+      `- ${formatMemoryDate(MEMORY.at)} 셋째 기억`,
+    ]);
+    expect(disk().changes[0]?.evidence).toEqual(["e2", "e1", "e3"]);
+  });
+
+  it("인자 근거가 모두 모르는 id여도 대기 초안의 근거를 쓴다", async () => {
+    const { ask } = fakeAsker(["승인"]);
+    const { deps, disk } = setup(ask, { experiences: memories, initial: withDraftEvidence(["e4"]) });
+    await createProposeHandler(deps)({ ...base, evidence: ["없는-id"] });
+    expect(disk().changes[0]?.evidence).toEqual(["e4"]);
+  });
+
+  it("인자 근거가 유효하면 초안 근거보다 그것을 쓴다", async () => {
+    const { ask } = fakeAsker(["승인"]);
+    const { deps, disk } = setup(ask, { experiences: memories, initial: withDraftEvidence(["e2", "e3"]) });
+    await createProposeHandler(deps)({ ...base, evidence: ["e1"] });
+    expect(disk().changes[0]?.evidence).toEqual(["e1"]);
+  });
+
+  it("인자 근거도 초안도 없으면 근거가 빈 채로 저장된다", async () => {
+    const { ask, requests } = fakeAsker(["승인"]);
+    const { deps, disk } = setup(ask, { experiences: memories });
+    await createProposeHandler(deps)(base);
+    expect(requests[0]?.questions[0]?.question).not.toContain("근거");
+    expect(disk().changes[0]?.evidence).toEqual([]);
+  });
+});
+
 describe("withdraw", () => {
   it("접어 두고 이유를 이력에 남긴다", async () => {
     const { deps, disk } = setup(undefined);
@@ -312,7 +367,7 @@ describe("도구 묶음", () => {
     const { ask: _unused, ...rest } = deps;
     const tools = createGrowthTools(rest);
     expect(tools.allowedTools).toEqual(GROWTH_ALLOWED_TOOLS);
-    expect(tools.server.name).toBe("persona");
+    expect(tools.createServer().name).toBe("persona");
 
     const before = await callTool(tools, "propose_profile_change", base);
     expect(before).toBe("지금은 승인을 받을 수 없어요.");
@@ -325,7 +380,56 @@ describe("도구 묶음", () => {
     tools.bindAsker(undefined);
     expect(await callTool(tools, "propose_profile_change", base)).toBe("지금은 승인을 받을 수 없어요.");
   });
+
+  it("createServer는 부를 때마다 새 서버를 만들고, 서버들이 같은 질문 창·직접 쓴 글 상태를 쓴다", async () => {
+    const { deps, disk } = setup(undefined);
+    const { ask: _unused, ...rest } = deps;
+    const tools = createGrowthTools(rest);
+    const first = tools.createServer();
+    const second = tools.createServer();
+    expect(second.instance).not.toBe(first.instance);
+
+    const reply = "소개는 그대로 둬";
+    const { ask, requests } = fakeAsker([reply, "승인"]);
+    tools.bindAsker(ask);
+    // 서버마다 연결해 부른다. 같은 인스턴스였다면 두 번째 연결이 실패한다.
+    expect(await callServerTool(first, "propose_profile_change", base)).toBe(`사용자의 답: ${reply}`);
+    expect(await callServerTool(second, "propose_profile_change", { ...base, ops: [ADD_PHRASE] })).toBe(
+      "승인됐어요. 다음 세션부터 반영돼요.",
+    );
+    expect(requests).toHaveLength(2);
+    expect(disk().changes[0]?.userReply).toBe(reply);
+  });
 });
+
+type Transport = Parameters<McpSdkServerConfigWithInstance["instance"]["connect"]>[0];
+type JSONRPCMessage = Parameters<Transport["send"]>[0];
+
+/** 서버 인스턴스를 가짜 transport에 연결하고 tools/call 요청을 보내 결과 글을 받는다. */
+async function callServerTool(
+  server: McpSdkServerConfigWithInstance,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<string> {
+  const responses: JSONRPCMessage[] = [];
+  const transport: Transport = {
+    start: async () => undefined,
+    send: async (message) => {
+      responses.push(message);
+    },
+    close: async () => undefined,
+  };
+  await server.instance.connect(transport);
+  transport.onmessage?.({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+  await vi.waitFor(() => expect(responses).toHaveLength(1));
+  const response = responses[0];
+  if (response === undefined || !("result" in response)) throw new Error("결과 형식이 달라요");
+  const content: unknown = response.result.content;
+  if (!Array.isArray(content) || !isRecord(content[0]) || typeof content[0].text !== "string") {
+    throw new Error("결과 형식이 달라요");
+  }
+  return content[0].text;
+}
 
 /** 묶음이 내놓은 정의의 처리기를 부른다(bindAsker 상태를 서버와 공유한다). */
 async function callTool(tools: GrowthTools, name: string, args: Record<string, unknown>): Promise<string> {

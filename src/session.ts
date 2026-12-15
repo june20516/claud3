@@ -23,6 +23,11 @@ export interface SessionDeps {
   loadHistory?: (sessionId: string) => Promise<string[]>;
   /** AskUserQuestion 도구의 질문을 사용자에게 묻는다. 없으면 그 도구를 거부한다. */
   askUser?: UserQuestionPrompter;
+  /**
+   * query를 열 때마다(시작·replace·재연결) 불러 baseOptions 위에 얹는 옵션.
+   * 연결마다 새 인스턴스가 필요한 것(예: SDK MCP 서버)을 넣는다. 같은 키는 baseOptions를 덮는다.
+   */
+  connectOptions?: () => Partial<Options>;
 }
 
 const DENIED_MESSAGE = "사용자가 거부했습니다";
@@ -213,6 +218,7 @@ export class Session {
       prompt: this.input,
       options: {
         ...this.deps.baseOptions,
+        ...this.deps.connectOptions?.(),
         ...(this.currentModelName === undefined ? {} : { model: this.currentModelName }),
         ...(this.currentPermissionModeValue === undefined ? {} : { permissionMode: this.currentPermissionModeValue }),
         ...(resume === undefined ? {} : { resume }),

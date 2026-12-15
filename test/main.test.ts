@@ -1,7 +1,8 @@
+import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { chooseStartupCommand, growthAskerFor, parseArgs, readVersion, shouldUsePlainUi } from "../src/main.js";
+import { chooseStartupCommand, growthAskerFor, growthConnectOptions, parseArgs, readVersion, shouldUsePlainUi } from "../src/main.js";
 import type { UserQuestionPrompter } from "../src/types.js";
 
 const packageVersion = (
@@ -139,5 +140,15 @@ describe("growthAskerFor", () => {
 
   it("stdin이 TTY가 아니면 묶지 않는다", () => {
     expect(growthAskerFor(false, asker)).toBeUndefined();
+  });
+});
+
+describe("growthConnectOptions", () => {
+  it("부를 때마다 createServer로 새 서버를 persona 이름에 넣는다", () => {
+    const servers = [{ type: "sdk", name: "persona" }, { type: "sdk", name: "persona" }] as unknown as McpSdkServerConfigWithInstance[];
+    let index = 0;
+    const connect = growthConnectOptions({ createServer: () => servers[index++]! });
+    expect(connect().mcpServers?.persona).toBe(servers[0]);
+    expect(connect().mcpServers?.persona).toBe(servers[1]);
   });
 });
