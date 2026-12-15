@@ -1,7 +1,7 @@
 import type { CommandContext } from "../commands.js";
+import type { PermissionPrompter, UserQuestionPrompter } from "../harness/prompts.js";
+import type { HarnessSession } from "../harness/session.js";
 import type { PersonaRuntime } from "../persona/runtime.js";
-import type { Session } from "../session.js";
-import type { PermissionPrompter, UserQuestionPrompter } from "../types.js";
 import type { UsageSnapshot } from "../usageStore.js";
 import type { WorkspaceInfo } from "../workspaceInfo.js";
 
@@ -11,8 +11,11 @@ export interface UiRunOptions {
   commandContext: Omit<CommandContext, "print" | "pickSession" | "askQuestions" | "commandSignal">;
   /** 시작하자마자 실행할 명령 (값 없는 --resume이면 "/resume"). */
   startupCommand?: string;
+  /** --resume <id>. 화면이 이벤트를 구독한 뒤 이 기록으로 세션을 시작한다. */
+  resume?: string;
   /** 상태 줄에 보일 현재 디렉터리와 git 브랜치. 시작할 때와 턴이 끝날 때마다 다시 읽는다. */
   readWorkspace?: () => Promise<WorkspaceInfo>;
+  /** 턴 비용(하네스가 토큰×가격표로 추정)을 누적 비용에 더하고 새 사용량을 돌려준다. */
   recordUsage: (costUsd: number) => Promise<UsageSnapshot>;
   /** --persona로 켠 인격. 화면이 구독해 캐릭터 패널을 그린다. */
   persona?: Pick<PersonaRuntime, "snapshot" | "subscribe">;
@@ -20,7 +23,7 @@ export interface UiRunOptions {
 
 export interface ChatUi {
   prompter: PermissionPrompter;
-  /** AskUserQuestion 도구의 질문에 답을 받는다. */
+  /** 하네스 `ask_user` 도구의 질문에 답을 받는다. */
   asker: UserQuestionPrompter;
-  run(session: Session, options: UiRunOptions): Promise<void>;
+  run(session: HarnessSession, options: UiRunOptions): Promise<void>;
 }

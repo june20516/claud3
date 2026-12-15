@@ -1,3 +1,5 @@
+import type { UserQuestionPrompter } from "./harness/prompts.js";
+import type { HarnessSession } from "./harness/session.js";
 import {
   PERMISSION_MODES,
   PERMISSION_MODE_DESCRIPTIONS,
@@ -8,10 +10,8 @@ import { NO_PERSONA_MESSAGE } from "./persona/condition/report.js";
 import type { PersonaCreateIo } from "./persona/create.js";
 import type { PersonaGrowth } from "./persona/growth/commands.js";
 import type { PersonaRelationship } from "./persona/relationship/review.js";
-import type { Session } from "./session.js";
 import type { SessionListItem } from "./sessionList.js";
 import { remainingCreditUsd } from "./usageStore.js";
-import type { UserQuestionPrompter } from "./types.js";
 import type { UsageSnapshot } from "./usageStore.js";
 
 const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship", "growth"] as const;
@@ -23,7 +23,7 @@ export type ParsedInput =
 
 export interface CommandContext {
   session: Pick<
-    Session,
+    HarnessSession,
     | "isBusy"
     | "totalCostUsd"
     | "currentModel"
@@ -34,11 +34,14 @@ export interface CommandContext {
     | "currentPermissionMode"
     | "setPermissionMode"
     | "send"
+    | "compact"
   >;
   readUsage: () => Promise<UsageSnapshot>;
   print: (text: string) => void;
-  /** 이 프로젝트의 세션 목록(최신순). 인자 없는 /resume에서 쓴다. */
+  /** 이 프로젝트의 세션 목록(최신순, 하네스 기록). 인자 없는 /resume에서 쓴다. */
   listSessions?: () => Promise<SessionListItem[]>;
+  /** 시작 때 띄운 이전 대화 옮기기가 아직 도는지. 돌면 /resume 목록 위에 안내 줄을 보인다. */
+  migrationInProgress?: () => boolean;
   /** 목록에서 세션을 고르게 한다. 화면이 제공하고, 취소하면 undefined. */
   pickSession?: (items: SessionListItem[]) => Promise<string | undefined>;
   /** 명령에서 질문을 띄운다(/persona-create). 화면이 제공한다. */
@@ -60,6 +63,7 @@ export interface CommandContext {
 }
 
 const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
+export const MIGRATING_MESSAGE = "이전 대화를 옮기는 중이에요";
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODEL_HINT = "바꾸려면: /model <ID>";
 const MODE_HINT = "바꾸려면: /mode <이름> · Shift+Tab";
@@ -135,8 +139,9 @@ async function formatModelList(session: CommandContext["session"]): Promise<stri
   const lines = [`현재 모델: ${session.currentModel ?? "기본값"}`];
   try {
     for (const model of await session.listModels()) {
-      const marker = model.value === session.currentModel ? "*" : " ";
-      lines.push(`${marker} ${model.value}  ${model.displayName} — ${model.description}`);
+      const marker = model.id === session.currentModel ? "*" : " ";
+      const description = model.description === undefined ? "" : ` — ${model.description}`;
+      lines.push(`${marker} ${model.id}  ${model.label}${description}`);
     }
   } catch (error) {
     lines.push(`모델 목록을 가져오지 못했습니다: ${errorText(error)}`);
@@ -147,7 +152,7 @@ async function formatModelList(session: CommandContext["session"]): Promise<stri
 
 function formatPermissionModeList(session: CommandContext["session"]): string {
   const current = session.currentPermissionMode;
-  const lines = [`현재 모드: ${current ?? "알 수 없음"}`];
+  const lines = [`현재 모드: ${current}`];
   for (const mode of PERMISSION_MODES) {
     lines.push(`${mode === current ? "*" : " "} ${mode.padEnd(12)} ${PERMISSION_MODE_DESCRIPTIONS[mode]}`);
   }
@@ -180,8 +185,8 @@ async function runMutation(
   }
 }
 
-function withPreviousSession(message: string, previousSessionId: string | undefined): string {
-  return previousSessionId === undefined ? message : `${message} (이전 세션: ${previousSessionId})`;
+function withPreviousSession(message: string, previousSessionId: string): string {
+  return `${message} (이전 세션: ${previousSessionId})`;
 }
 
 async function resumeSession(context: CommandContext, sessionId: string): Promise<void> {
@@ -293,7 +298,7 @@ async function runGrowth(context: CommandContext, argument: string): Promise<voi
 async function pickAndResume(context: CommandContext): Promise<void> {
   const { session, print, listSessions, pickSession } = context;
   if (listSessions === undefined || pickSession === undefined) {
-    print(`사용법: /resume <session-id>  (현재 세션: ${session.sessionId ?? "없음"})`);
+    print(`사용법: /resume <session-id>  (현재 세션: ${session.sessionId})`);
     return;
   }
   if (session.isBusy) {
@@ -306,6 +311,10 @@ async function pickAndResume(context: CommandContext): Promise<void> {
   } catch (error) {
     print(`세션 목록을 가져오지 못했습니다: ${errorText(error)}`);
     return;
+  }
+  // 옮기기가 끝나기 전에는 이미 옮긴 기록만 목록에 있다.
+  if (context.migrationInProgress?.() === true) {
+    print(MIGRATING_MESSAGE);
   }
   if (items.length === 0) {
     print("이어서 열 세션이 없습니다");
@@ -345,12 +354,16 @@ export async function runCommand(
       return;
     }
     case "compact":
-      // SDK가 /compact prompt를 압축으로 처리한다. 진행과 결과는 compact 이벤트로 화면에 표시된다.
+      // 압축도 한 턴이다. 진행과 결과는 compact 이벤트로 화면에 표시된다.
       if (session.isBusy) {
         print(BUSY_MESSAGE);
         return;
       }
-      session.send(argument === "" ? "/compact" : `/compact ${argument}`);
+      try {
+        await session.compact(argument === "" ? undefined : argument);
+      } catch (error) {
+        print(errorText(error));
+      }
       return;
     case "model":
       if (argument === "") {

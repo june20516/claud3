@@ -1,6 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { useReducer, useRef } from "react";
-import type { UserQuestion } from "../../types.js";
+import type { UserQuestion } from "../../harness/prompts.js";
 import { formatOption, formatQuestionTitle, joinLabels } from "../../userQuestions.js";
 
 const TYPE_OWN_ANSWER = "직접 입력";

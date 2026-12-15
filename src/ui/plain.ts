@@ -1,21 +1,21 @@
 import { createInterface, emitKeypressEvents } from "node:readline";
 import { styleText } from "node:util";
-import type { PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 import { parseInput, runCommand } from "../commands.js";
 import { formatDiffSummary, formatToolDiff } from "../diffView.js";
-import { HISTORY_SIZE, createHistorySaver, loadHistory } from "../inputHistory.js";
-import { createMarkdownRenderer } from "../markdown.js";
-import { describePermissionMode, nextPermissionMode } from "../permissionModes.js";
-import type { Session } from "../session.js";
+import type { HarnessEvent, PermissionMode, TodoStatus, TokenUsage } from "../harness/events.js";
 import type {
   PermissionDecision,
   PermissionPrompter,
   PermissionRequest,
-  UiEvent,
   UserQuestionAnswers,
   UserQuestionPrompter,
   UserQuestionRequest,
-} from "../types.js";
+} from "../harness/prompts.js";
+import type { HarnessSession } from "../harness/session.js";
+import { HISTORY_SIZE, createHistorySaver, loadHistory } from "../inputHistory.js";
+import { createMarkdownRenderer } from "../markdown.js";
+import { describePermissionMode, nextPermissionMode } from "../permissionModes.js";
+import { historyLines } from "../sessionHistory.js";
 import { remainingCreditUsd } from "../usageStore.js";
 import { formatQuestionPrompt, parseQuestionAnswer } from "../userQuestions.js";
 import { formatSessionTime } from "../sessionList.js";
@@ -42,8 +42,51 @@ export function formatTokenCount(count: number): string {
   return count < 100_000 ? `${(count / 1_000).toFixed(1)}k` : `${Math.round(count / 1_000)}k`;
 }
 
+/** 턴 진행 표시의 보낸 토큰: 입력과 캐시 읽기·쓰기를 모두 더한다. */
+export function sentTokens(usage: TokenUsage): number {
+  return usage.input + usage.cacheRead + usage.cacheWrite;
+}
+
+/** 연결될 때마다 남기는 머리줄. 모델이 비었으면 설정의 기본 모델로 연 것이다. */
+export function formatSessionHeader(event: Extract<HarnessEvent, { type: "session_start" }>): string {
+  return `claud3 · ${event.runner} · ${event.model === "" ? "기본 모델" : event.model}`;
+}
+
+/** 할 일 목록의 한 줄 요약. */
+export function formatTodoSummary(items: readonly { status: TodoStatus }[]): string {
+  const done = items.filter((item) => item.status === "done").length;
+  return `할 일 ${items.length}개 중 ${done}개 완료`;
+}
+
+const AGENT_INDENT = "  ";
+
+/** 서브에이전트 묶음 줄. depth만큼 부모 묶음 아래로 들여쓴다. */
+export function formatAgentLine(agentType: string, description: string, depth: number): string {
+  return `${AGENT_INDENT.repeat(depth)}⏺ ${agentType === "" ? "Agent" : agentType}(${description})`;
+}
+
+/** 서브에이전트가 부른 도구 줄. 그 묶음 줄 아래 depth만큼 들여쓴다. */
+export function formatAgentToolLine(name: string, summary: string, depth: number): string {
+  return `${AGENT_INDENT.repeat(depth)}⎿ ${name}(${summary})`;
+}
+
+/** 서브에이전트 글·생각·도구 끝은 메인 대화 흐름에 그리지 않는다. */
+function isSubagentDetail(event: HarnessEvent): boolean {
+  return (
+    (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "tool_end") &&
+    event.agentId !== undefined
+  );
+}
+
+/** plain이 그리지 않는 이벤트. 입력은 readline이 이미 보였고, 생각·서브에이전트 끝·토큰 진행은 그리지 않는다. */
+const SILENT_EVENTS: readonly HarnessEvent["type"][] = ["input", "thinking_delta", "agent_end", "token_usage"];
+
+function drawsNothing(event: HarnessEvent): boolean {
+  return SILENT_EVENTS.includes(event.type) || isSubagentDetail(event);
+}
+
 /** 압축 완료 줄. 압축 후 토큰을 모르면 압축 전만 보인다. */
-export function formatCompactDone(event: Extract<UiEvent, { type: "compact_done" }>): string {
+export function formatCompactDone(event: Extract<HarnessEvent, { type: "compact_done" }>): string {
   const trigger = event.trigger === "manual" ? "수동" : "자동";
   const tokens =
     event.postTokens === undefined
@@ -162,19 +205,39 @@ export function formatPlanPreview(request: PermissionRequest, plan: { text?: str
 export interface FormatEventOptions {
   /** 터미널 폭. 주면 diff의 바뀐 줄 배경을 폭 끝까지 채운다. */
   width?: number;
+  /** 서브에이전트 줄(agent_start, agentId 있는 tool_start)의 들여쓰기 단계. 부르는 쪽이 소속을 따라 정한다. */
+  depth?: number;
 }
 
-export function formatEvent(event: UiEvent, { width }: FormatEventOptions = {}): string {
+export function formatEvent(event: HarnessEvent, { width, depth = 0 }: FormatEventOptions = {}): string {
+  if (drawsNothing(event)) {
+    return "";
+  }
   switch (event.type) {
     case "session_start":
-      return `${styleText("dim", `claud3 · API key(${event.apiKeySource}) · Agent SDK · ${event.model}`)}\n`;
-    case "history":
-      return `\n${styleText("dim", HISTORY_HEADER)}\n${event.lines.join("\n")}\n`;
+      return `${styleText("dim", formatSessionHeader(event))}\n`;
+    case "history": {
+      const lines = historyLines(event.entries);
+      return lines.length === 0 ? "" : `\n${styleText("dim", HISTORY_HEADER)}\n${lines.join("\n")}\n`;
+    }
     case "text_delta":
       return event.text;
+    case "input":
+    case "thinking_delta":
+    case "agent_end":
     case "token_usage":
       return "";
+    case "agent_start": {
+      const line = styleText("dim", formatAgentLine(event.agentType, event.description, depth));
+      // 최상위 묶음은 도구 줄처럼 빈 줄로 띄우고, 안쪽 묶음은 부모 묶음에 붙인다.
+      return depth === 0 ? `\n${line}\n` : `${line}\n`;
+    }
+    case "todo_update":
+      return `\n${styleText("dim", formatTodoSummary(event.items))}\n`;
     case "tool_start": {
+      if (event.agentId !== undefined) {
+        return `${styleText("dim", formatAgentToolLine(event.name, event.summary, depth))}\n`;
+      }
       const diff = formatToolDiff(event.name, event.input, { width });
       const summary = formatDiffSummary(event.name, event.input);
       // 도구 줄과 요약은 메시지보다 흐리게 보여 대화 흐름과 구분한다.
@@ -207,14 +270,11 @@ export function formatEvent(event: UiEvent, { width }: FormatEventOptions = {}):
       return `${styleText("red", formatCompactFailed(event.message))}\n`;
     case "error":
       return `\n${styleText("red", `오류: ${event.message}`)}\n`;
-    case "session_closed": {
-      const lines: string[] = [];
-      if (event.sessionId) {
-        lines.push(`세션 ID: ${event.sessionId}  (이어서: claud3 --resume ${event.sessionId})`);
-      }
-      lines.push(`누적 비용 ${usd(event.totalCostUsd)}`);
-      return `\n${lines.join("\n")}\n`;
-    }
+    case "session_closed":
+      return (
+        `\n세션 ID: ${event.sessionId}  (이어서: claud3 --resume ${event.sessionId})\n` +
+        `누적 비용 ${usd(event.totalCostUsd)}\n`
+      );
   }
 }
 
@@ -242,7 +302,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
     history: [...initialHistory],
   });
   let activeQuestion: AbortController | undefined;
-  let activeSession: Session | undefined;
+  let activeSession: HarnessSession | undefined;
   let lastIdleInterruptAt = 0;
 
   const write = (text: string): void => {
@@ -374,14 +434,14 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
   const asker: UserQuestionPrompter = (request) => enqueue(() => askQuestions(request));
   const pickSession = (items: SessionListItem[]): Promise<string | undefined> => enqueue(() => askSession(items));
 
-  const interruptTurn = (session: Session): void => {
+  const interruptTurn = (session: HarnessSession): void => {
     void session.interrupt();
     write(`\n${styleText("yellow", "(중단됨)")}\n`);
   };
 
   const run = (
-    session: Session,
-    { commandContext, recordUsage, startupCommand, readWorkspace }: UiRunOptions,
+    session: HarnessSession,
+    { commandContext, recordUsage, startupCommand, readWorkspace, resume }: UiRunOptions,
   ): Promise<void> =>
     new Promise((resolve) => {
       activeSession = session;
@@ -419,17 +479,31 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         }
       };
 
-      const renderEvent = async (event: UiEvent): Promise<void> => {
-        if (event.type === "text_delta") {
+      // 서브에이전트 id → 묶음 줄의 들여쓰기 단계. 그 서브에이전트의 도구는 한 단계 더 들여쓴다.
+      const agentDepths = new Map<string, number>();
+      const depthOf = (event: HarnessEvent): number => {
+        if (event.type === "agent_start") {
+          const depth = event.parentAgentId === undefined ? 0 : (agentDepths.get(event.parentAgentId) ?? 0) + 1;
+          agentDepths.set(event.agentId, depth);
+          return depth;
+        }
+        if (event.type === "tool_start" && event.agentId !== undefined) {
+          return (agentDepths.get(event.agentId) ?? 0) + 1;
+        }
+        return 0;
+      };
+
+      const renderEvent = async (event: HarnessEvent): Promise<void> => {
+        if (event.type === "text_delta" && event.agentId === undefined) {
           write(markdown.push(event.text));
           return;
         }
-        // 응답 조각마다 오므로 마크다운 줄을 끊지 않도록 flush하지 않는다. plain은 토큰 진행을 그리지 않는다.
-        if (event.type === "token_usage") {
+        // 응답 조각마다 오거나 그리지 않는 이벤트는 마크다운 줄을 끊지 않도록 flush하지 않는다.
+        if (drawsNothing(event)) {
           return;
         }
         write(markdown.flush());
-        write(formatEvent(event, { width: columnsOf(output) }));
+        write(formatEvent(event, { width: columnsOf(output), depth: depthOf(event) }));
         if (event.type === "turn_result") {
           await printStatusLine(event.costUsd);
         }
@@ -527,7 +601,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         });
       }
 
-      session.start();
+      void session.start(resume);
       if (startupCommand === undefined) {
         rl.prompt();
       } else {

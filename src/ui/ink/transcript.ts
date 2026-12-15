@@ -1,8 +1,15 @@
-import type { PermissionMode } from "@anthropic-ai/claude-agent-sdk";
+import type { HarnessEvent, PermissionMode, TokenUsage } from "../../harness/events.js";
 import { renderMarkdownLine } from "../../markdown.js";
 import { describePermissionMode } from "../../permissionModes.js";
-import type { UiEvent } from "../../types.js";
-import { CREDIT_HINT, formatCompactDone, formatCompactFailed } from "../plain.js";
+import { historyLines } from "../../sessionHistory.js";
+import {
+  CREDIT_HINT,
+  formatCompactDone,
+  formatCompactFailed,
+  formatSessionHeader,
+  formatTodoSummary,
+  sentTokens,
+} from "../plain.js";
 
 export type NoticeTone = "info" | "error" | "dim";
 
@@ -16,12 +23,19 @@ export type NoticeItem = { kind: "notice"; id: number; tone: NoticeTone; text: s
 /** resume한 세션의 이전 대화. 머리말 아래에 그대로 그린다. */
 export type HistoryItem = { kind: "history"; id: number; text: string };
 
+/** 서브에이전트 묶음 줄. depth는 부모 묶음 아래로 들어간 단계(최상위 0)다. */
+export type AgentItem = { kind: "agent"; id: number; depth: number; agentType: string; description: string };
+/** 서브에이전트가 부른 도구. 그 묶음 줄 아래 depth만큼 들여 그린다(diff 없이 한 줄). */
+export type AgentToolItem = { kind: "agentTool"; id: number; depth: number; name: string; summary: string };
+
 export type TranscriptItem =
   | { kind: "user"; id: number; text: string }
   | AssistantItem
   | ToolItem
   | NoticeItem
-  | HistoryItem;
+  | HistoryItem
+  | AgentItem
+  | AgentToolItem;
 
 /** 동적 영역에 한 줄로 보이는 실행 중 표시. */
 export interface RunningTool {
@@ -66,6 +80,8 @@ export interface TranscriptState {
   header?: string;
   /** 진행 중인 턴. 없으면 응답을 기다리고 있지 않다. */
   turn?: TurnProgress;
+  /** 서브에이전트 id → 묶음 줄의 depth. 그 서브에이전트의 도구는 depth + 1로 그린다. */
+  agents?: Readonly<Record<string, number>>;
 }
 
 export const initialTranscript: TranscriptState = {
@@ -74,6 +90,41 @@ export const initialTranscript: TranscriptState = {
   nextId: 0,
   sessionCostUsd: 0,
 };
+
+/** done 끝에 항목 하나를 넣는다. id는 nextId에서 받는다. */
+function appendItem(state: TranscriptState, build: (id: number) => TranscriptItem): TranscriptState {
+  return { ...state, done: [...state.done, build(state.nextId)], nextId: state.nextId + 1 };
+}
+
+function agentDepth(state: TranscriptState, agentId: string): number {
+  return state.agents?.[agentId] ?? 0;
+}
+
+function addAgent(state: TranscriptState, event: Extract<HarnessEvent, { type: "agent_start" }>): TranscriptState {
+  const depth = event.parentAgentId === undefined ? 0 : agentDepth(state, event.parentAgentId) + 1;
+  const next = appendItem(state, (id) => ({
+    kind: "agent",
+    id,
+    depth,
+    agentType: event.agentType,
+    description: event.description,
+  }));
+  return { ...next, agents: { ...state.agents, [event.agentId]: depth } };
+}
+
+/** 서브에이전트 글·생각·도구 끝은 메인 대화 흐름에 그리지 않는다. */
+function isSubagentDetail(event: HarnessEvent): boolean {
+  return (
+    (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "tool_end") &&
+    event.agentId !== undefined
+  );
+}
+
+function withTokens(state: TranscriptState, usage: TokenUsage): TranscriptState {
+  return state.turn === undefined
+    ? state
+    : { ...state, turn: { ...state.turn, inputTokens: sentTokens(usage), outputTokens: usage.output } };
+}
 
 function usd(amount: number): string {
   return `$${amount.toFixed(4)}`;
@@ -165,30 +216,40 @@ export function addNotice(state: TranscriptState, tone: NoticeTone, text: string
   return appendNotice(commitStreaming(state), tone, text);
 }
 
-export function reduceTranscript(state: TranscriptState, event: UiEvent): TranscriptState {
-  if (event.type === "text_delta") {
-    return appendTextDelta(state, event.text);
+export function reduceTranscript(state: TranscriptState, event: HarnessEvent): TranscriptState {
+  if (isSubagentDetail(event)) {
+    return state;
   }
-  // 응답 조각마다 오므로 진행 중인 응답 줄을 확정하지 않는다.
-  if (event.type === "token_usage") {
-    return state.turn === undefined
-      ? state
-      : { ...state, turn: { ...state.turn, inputTokens: event.inputTokens, outputTokens: event.outputTokens } };
+  switch (event.type) {
+    case "text_delta":
+      return appendTextDelta(state, event.text);
+    // 응답 조각마다 오므로 진행 중인 응답 줄을 확정하지 않는다.
+    case "token_usage":
+      return withTokens(state, event);
+    // 입력은 화면이 보낼 때 이미 그렸고, 생각과 서브에이전트 끝은 지금 그리지 않는다.
+    case "input":
+    case "thinking_delta":
+    case "agent_end":
+      return state;
   }
 
   const committed = commitStreaming(state);
   switch (event.type) {
-    case "session_start":
-      return {
-        ...committed,
-        model: event.model,
-        header: `claud3 · API key(${event.apiKeySource}) · Agent SDK · ${event.model}`,
-      };
-    case "history": {
-      const item: HistoryItem = { kind: "history", id: committed.nextId, text: event.lines.join("\n") };
-      return { ...committed, done: [...committed.done, item], nextId: committed.nextId + 1 };
+    case "session_start": {
+      const model = event.model === "" ? undefined : event.model;
+      return { ...committed, model, header: formatSessionHeader(event) };
     }
+    case "history": {
+      const lines = historyLines(event.entries);
+      return lines.length === 0 ? committed : appendItem(committed, (id) => ({ kind: "history", id, text: lines.join("\n") }));
+    }
+    case "agent_start":
+      return addAgent(committed, event);
     case "tool_start": {
+      if (event.agentId !== undefined) {
+        const depth = agentDepth(committed, event.agentId) + 1;
+        return appendItem(committed, (id) => ({ kind: "agentTool", id, depth, name: event.name, summary: event.summary }));
+      }
       // plain처럼 도구 줄과 diff는 바로 확정하고, 동적 영역에는 실행 중 표시 한 줄만 둔다.
       const tool: ToolItem = {
         kind: "tool",
@@ -222,6 +283,8 @@ export function reduceTranscript(state: TranscriptState, event: UiEvent): Transc
       };
       return { ...next, done: [...next.done, notice], nextId: next.nextId + 1 };
     }
+    case "todo_update":
+      return appendNotice(committed, "dim", formatTodoSummary(event.items));
     case "turn_result": {
       let next: TranscriptState = { ...committed, sessionCostUsd: event.totalCostUsd, turn: undefined };
       if (event.isError && event.errorMessage) {
@@ -248,12 +311,8 @@ export function reduceTranscript(state: TranscriptState, event: UiEvent): Transc
       // 연결이 끊기면 turn_result 없이 턴이 끝난다.
       return appendNotice({ ...committed, turn: undefined }, "error", `오류: ${event.message}`);
     case "session_closed": {
-      const lines: string[] = [];
-      if (event.sessionId) {
-        lines.push(`세션 ID: ${event.sessionId}  (이어서: claud3 --resume ${event.sessionId})`);
-      }
-      lines.push(`누적 비용 ${usd(event.totalCostUsd)}`);
-      return appendNotice({ ...committed, turn: undefined }, "info", lines.join("\n"));
+      const text = `세션 ID: ${event.sessionId}  (이어서: claud3 --resume ${event.sessionId})\n누적 비용 ${usd(event.totalCostUsd)}`;
+      return appendNotice({ ...committed, turn: undefined }, "info", text);
     }
   }
 }

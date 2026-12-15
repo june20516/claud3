@@ -1,4 +1,4 @@
-import { readFile, rename } from "node:fs/promises";
+import { readdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { withFileLock } from "../../harness/fileLock.js";
 import { isMissingFile, personasDir, writeJsonAtomically } from "../store.js";
@@ -33,6 +33,30 @@ async function readMemoryFile(filePath: string): Promise<MemoryFile | "broken" |
 export async function readMemories(name: string, dir: string = personasDir()): Promise<MemoryFile | undefined> {
   const file = await readMemoryFile(memoriesPath(name, dir));
   return file === "broken" ? undefined : file;
+}
+
+/**
+ * 그 세션 id를 등록한 인격 이름. 이전 대화 옮기기가 기록 머리의 인격을 정할 때 쓴다(하네스는 인격을 import하지 않는다).
+ * 폴더가 없거나 등록한 인격이 없으면 undefined. 깨졌거나 읽지 못하는 기억 파일은 건너뛰고 옮기지 않는다.
+ */
+export async function findPersonaBySession(sessionId: string, dir: string = personasDir()): Promise<string | undefined> {
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+  const names = entries.filter((entry) => entry.endsWith(MEMORIES_SUFFIX)).map((entry) => entry.slice(0, -MEMORIES_SUFFIX.length));
+  for (const name of names.sort()) {
+    const file = await readMemories(name, dir).catch(() => undefined);
+    if (file?.sessions.some((session) => session.sessionId === sessionId) === true) {
+      return name;
+    }
+  }
+  return undefined;
 }
 
 /** 없으면 빈 기억, 깨졌으면 .broken으로 옮기고 경고와 함께 빈 기억. */

@@ -11,13 +11,21 @@ import {
   startTurn,
   type TranscriptState,
 } from "../src/ui/ink/transcript.js";
-import type { UiEvent } from "../src/types.js";
+import type { HarnessEvent } from "../src/harness/events.js";
+import type { RecordEntry } from "../src/harness/record/types.js";
+import { historyLines } from "../src/sessionHistory.js";
 
-function reduceAll(events: UiEvent[], start: TranscriptState = initialTranscript): TranscriptState {
+function reduceAll(events: HarnessEvent[], start: TranscriptState = initialTranscript): TranscriptState {
   return events.reduce(reduceTranscript, start);
 }
 
-const toolStart: UiEvent = {
+const ZERO_USAGE = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+
+function turnResult(fields: { costUsd: number; totalCostUsd: number; isError: boolean; errorMessage?: string }): HarnessEvent {
+  return { type: "turn_result", usage: ZERO_USAGE, model: "opus", ...fields };
+}
+
+const toolStart: HarnessEvent = {
   type: "tool_start",
   toolUseId: "t1",
   name: "Read",
@@ -163,14 +171,14 @@ describe("reduceTranscript", () => {
   });
 
   it("turn_result는 누적 비용을 갱신하고 비용 dim notice를 넣는다", () => {
-    const state = reduceAll([{ type: "turn_result", costUsd: 0.0123, totalCostUsd: 0.5, isError: false }]);
+    const state = reduceAll([turnResult({ costUsd: 0.0123, totalCostUsd: 0.5, isError: false })]);
     expect(state.sessionCostUsd).toBe(0.5);
     expect(state.done).toEqual([{ kind: "notice", id: 0, tone: "dim", text: "── $0.0123 · 누적 $0.5000" }]);
   });
 
   it("오류 turn_result는 error notice를 비용 notice 앞에 넣는다", () => {
     const state = reduceAll([
-      { type: "turn_result", costUsd: 0, totalCostUsd: 0, isError: true, errorMessage: "boom" },
+      turnResult({ costUsd: 0, totalCostUsd: 0, isError: true, errorMessage: "boom" }),
     ]);
     expect(state.done.map((item) => (item.kind === "notice" ? [item.tone, item.text] : item.kind))).toEqual([
       ["error", "boom"],
@@ -180,16 +188,30 @@ describe("reduceTranscript", () => {
 
   it("credit balance 오류면 크레딧 안내를 하나 더 넣는다", () => {
     const state = reduceAll([
-      { type: "turn_result", costUsd: 0, totalCostUsd: 0, isError: true, errorMessage: "Credit balance is too low" },
+      turnResult({ costUsd: 0, totalCostUsd: 0, isError: true, errorMessage: "Credit balance is too low" }),
     ]);
     expect(state.done[1]).toMatchObject({ kind: "notice", tone: "error", text: CREDIT_HINT });
     expect(state.done).toHaveLength(3);
   });
 
-  it("session_start는 header와 model을 설정한다", () => {
-    const state = reduceAll([{ type: "session_start", sessionId: "s", model: "opus", apiKeySource: "env" }]);
+  it("session_start는 header(실행기·모델)와 model을 설정한다", () => {
+    const state = reduceAll([{ type: "session_start", sessionId: "s", runner: "claude-sdk", model: "opus" }]);
     expect(state.model).toBe("opus");
-    expect(state.header).toBe("claud3 · API key(env) · Agent SDK · opus");
+    expect(state.header).toBe("claud3 · claude-sdk · opus");
+  });
+
+  it("session_start의 모델이 비었으면(설정 기본값) model을 두지 않고 기본 모델로 보인다", () => {
+    const state = reduceAll([{ type: "session_start", sessionId: "s", runner: "claude-sdk", model: "" }]);
+    expect(state.model).toBeUndefined();
+    expect(state.header).toBe("claud3 · claude-sdk · 기본 모델");
+  });
+
+  it("input·thinking_delta는 화면에 아무것도 더하지 않는다(입력은 화면이 이미 그렸다)", () => {
+    const state = reduceAll([
+      { type: "input", entryId: "e1", text: "안녕", source: "human" },
+      { type: "thinking_delta", text: "생각" },
+    ]);
+    expect(state).toEqual(initialTranscript);
   });
 
   it("permission_mode는 모드를 설정하고 dim notice를 넣는다", () => {
@@ -217,11 +239,6 @@ describe("reduceTranscript", () => {
     ]);
   });
 
-  it("session_closed에 세션 ID가 없으면 비용만 보인다", () => {
-    const state = reduceAll([{ type: "session_closed", totalCostUsd: 0 }]);
-    expect(state.done[0]).toMatchObject({ text: "누적 비용 $0.0000" });
-  });
-
   it("원본 state를 바꾸지 않는다", () => {
     const before = reduceAll([toolStart]);
     const snapshot = structuredClone(before);
@@ -232,17 +249,87 @@ describe("reduceTranscript", () => {
 });
 
 describe("history 이벤트", () => {
-  it("이전 대화 줄을 history 항목으로 done에 추가한다", () => {
-    const state = reduceAll([{ type: "history", lines: ["> 이전 입력", "", "이전 응답"] }]);
+  const AT = "2026-12-15T00:00:00.000Z";
+  const entries: RecordEntry[] = [
+    { type: "user", id: "u1", at: AT, text: "이전 입력", source: "human" },
+    { type: "assistant", id: "a1", at: AT, text: "**이전** 응답" },
+    { type: "tool_call", id: "c1", at: AT, toolUseId: "t1", name: "Bash", input: { command: "npm test" } },
+    { type: "tool_call", id: "c2", at: AT, toolUseId: "t2", name: "Read", input: { file_path: "x" }, agentId: "a9" },
+  ];
 
-    expect(state.done).toEqual([{ kind: "history", id: 0, text: "> 이전 입력\n\n이전 응답" }]);
+  it("기록 항목을 지금 화면 줄(사용자·응답 마크다운·도구 요약)로 그려 history 항목으로 넣는다", () => {
+    const state = reduceAll([{ type: "history", entries }]);
+
+    expect(state.done).toEqual([{ kind: "history", id: 0, text: historyLines(entries).join("\n") }]);
+    const plainText = stripVTControlCharacters(state.done[0]?.kind === "history" ? state.done[0].text : "");
+    expect(plainText).toBe("> 이전 입력\n\n이전 응답\n\n⏺ Bash(npm test)");
     expect(state.nextId).toBe(1);
     expect(HISTORY_HEADER).toContain("이전 대화");
+  });
+
+  it("보일 항목이 없으면 history 항목을 넣지 않는다", () => {
+    const state = reduceAll([{ type: "history", entries: [{ type: "title", title: "제목" }] }]);
+    expect(state.done).toEqual([]);
+  });
+});
+
+describe("서브에이전트", () => {
+  const agentStart: HarnessEvent = { type: "agent_start", agentId: "a1", description: "코드 찾기", agentType: "Explore" };
+
+  it("agent_start는 묶음 줄을 넣는다", () => {
+    const state = reduceAll([agentStart]);
+    expect(state.done).toEqual([{ kind: "agent", id: 0, depth: 0, agentType: "Explore", description: "코드 찾기" }]);
+  });
+
+  it("agentId 있는 tool_start는 메인 도구 줄이 아니라 그 묶음 아래 들여쓴 줄로 넣고 실행 중 표시를 두지 않는다", () => {
+    const state = reduceAll([agentStart, { ...toolStart, toolUseId: "t9", agentId: "a1" }]);
+    expect(state.done[1]).toEqual({ kind: "agentTool", id: 1, depth: 1, name: "Read", summary: "a.ts" });
+    expect(state.done.some((item) => item.kind === "tool")).toBe(false);
+    expect(state.running).toEqual([]);
+  });
+
+  it("parentAgentId가 있으면 부모 묶음 아래로 한 단계 더 들여쓴다", () => {
+    const state = reduceAll([
+      agentStart,
+      { type: "agent_start", agentId: "a2", description: "더 찾기", agentType: "Explore", parentAgentId: "a1" },
+      { ...toolStart, toolUseId: "t9", agentId: "a2" },
+    ]);
+    expect(state.done[1]).toMatchObject({ kind: "agent", depth: 1, description: "더 찾기" });
+    expect(state.done[2]).toMatchObject({ kind: "agentTool", depth: 2 });
+  });
+
+  it("서브에이전트의 글·도구 끝은 진행 중인 메인 응답을 건드리지 않는다", () => {
+    const before = reduceAll([{ type: "text_delta", text: "메인" }, agentStart, { type: "text_delta", text: "중간" }]);
+    const state = reduceAll(
+      [
+        { type: "text_delta", text: "서브 글\n", agentId: "a1" },
+        { type: "tool_end", toolUseId: "t9", isError: true, summary: "실패", agentId: "a1" },
+        { type: "agent_end", agentId: "a1", isError: false },
+      ],
+      before,
+    );
+    expect(state).toEqual(before);
+  });
+});
+
+describe("todo_update", () => {
+  it("할 일 목록을 한 줄 요약 notice로 넣는다", () => {
+    const state = reduceAll([
+      {
+        type: "todo_update",
+        items: [
+          { text: "a", status: "done" },
+          { text: "b", status: "in_progress" },
+          { text: "c", status: "pending" },
+        ],
+      },
+    ]);
+    expect(state.done).toEqual([{ kind: "notice", id: 0, tone: "dim", text: "할 일 3개 중 1개 완료" }]);
   });
 });
 
 describe("턴 진행 표시", () => {
-  const usage = (inputTokens: number, outputTokens: number): UiEvent => ({ type: "token_usage", inputTokens, outputTokens });
+  const usage = (input: number, output: number): HarnessEvent => ({ type: "token_usage", input, cacheRead: 0, cacheWrite: 0, output });
 
   it("startTurn은 시작 시각을 정하고 토큰을 0으로 둔다", () => {
     const state = startTurn(initialTranscript, 1_000);
@@ -264,15 +351,26 @@ describe("턴 진행 표시", () => {
     expect(state.done).toEqual([]);
   });
 
+  it("보낸 토큰은 입력·캐시 읽기·캐시 쓰기를 더한 값이다", () => {
+    const state = reduceTranscript(startTurn(initialTranscript, 0), {
+      type: "token_usage",
+      input: 1000,
+      cacheRead: 150,
+      cacheWrite: 50,
+      output: 7,
+    });
+    expect(state.turn).toMatchObject({ inputTokens: 1200, outputTokens: 7 });
+  });
+
   it("턴이 없으면 token_usage는 무시한다", () => {
     expect(reduceAll([usage(1, 1)]).turn).toBeUndefined();
   });
 
   it("turn_result·error·session_closed는 턴을 끝낸다", () => {
-    const events: UiEvent[] = [
-      { type: "turn_result", costUsd: 0, totalCostUsd: 0, isError: false },
+    const events: HarnessEvent[] = [
+      turnResult({ costUsd: 0, totalCostUsd: 0, isError: false }),
       { type: "error", message: "끊김" },
-      { type: "session_closed", totalCostUsd: 0 },
+      { type: "session_closed", sessionId: "s", totalCostUsd: 0 },
     ];
     for (const event of events) {
       expect(reduceTranscript(startTurn(initialTranscript, 0), event).turn).toBeUndefined();

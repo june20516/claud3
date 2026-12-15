@@ -1,9 +1,29 @@
-import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { chooseStartupCommand, growthAskerFor, growthConnectOptions, parseArgs, readVersion, shouldUsePlainUi } from "../src/main.js";
-import type { UserQuestionPrompter } from "../src/types.js";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { AsyncQueue } from "../src/asyncQueue.js";
+import type { HarnessEvent, RunnerEvent } from "../src/harness/events.js";
+import type { HookInput } from "../src/harness/hooks.js";
+import type { UserQuestionPrompter } from "../src/harness/prompts.js";
+import { createRecordStore } from "../src/harness/record/store.js";
+import type { Runner, RunnerOpenParams, RunnerSession, UserInput } from "../src/harness/runner.js";
+import type { HarnessTool } from "../src/harness/tools.js";
+import {
+  chooseStartupCommand,
+  createChatSession,
+  growthAskerFor,
+  parseArgs,
+  readVersion,
+  shouldUsePlainUi,
+  startMigration,
+} from "../src/main.js";
+import type { MemoryRecorder } from "../src/persona/memory/recorder.js";
+import { initialMood } from "../src/persona/mood.js";
+import type { PersonaProfile } from "../src/persona/profile.js";
+import { createPersonaRuntime } from "../src/persona/runtime.js";
+import { RECORD_EVERY_TURNS } from "../src/persona/tuning.js";
 
 const packageVersion = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
@@ -143,12 +163,183 @@ describe("growthAskerFor", () => {
   });
 });
 
-describe("growthConnectOptions", () => {
-  it("부를 때마다 createServer로 새 서버를 persona 이름에 넣는다", () => {
-    const servers = [{ type: "sdk", name: "persona" }, { type: "sdk", name: "persona" }] as unknown as McpSdkServerConfigWithInstance[];
-    let index = 0;
-    const connect = growthConnectOptions({ createServer: () => servers[index++]! });
-    expect(connect().mcpServers?.persona).toBe(servers[0]);
-    expect(connect().mcpServers?.persona).toBe(servers[1]);
+const ZERO_USAGE = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+const CWD = "/work/app";
+
+/**
+ * 받은 입력마다 실제 실행기처럼 UserPromptSubmit·Stop 훅을 하네스에 묻고 턴을 끝내는 가짜 실행기.
+ * 응답 글은 "답: <입력>"이다.
+ */
+class TurnRunner implements Runner {
+  readonly id = "fake-runner";
+  readonly limits = [];
+  readonly opened: RunnerOpenParams[] = [];
+
+  open(params: RunnerOpenParams): RunnerSession {
+    this.opened.push(params);
+    const events = new AsyncQueue<RunnerEvent>();
+    const hook = (input: HookInput) => params.callbacks.hook(input.point, input);
+    const common = { sessionId: params.sessionId, cwd: params.cwd };
+    return {
+      events,
+      send: (input: UserInput) => {
+        void (async () => {
+          await hook({ ...common, point: "UserPromptSubmit", prompt: input.text, source: input.source });
+          events.push({ type: "text_delta", text: `답: ${input.text}` });
+          await hook({ ...common, point: "Stop" });
+          events.push({ type: "turn_end", usage: ZERO_USAGE, model: "opus", isError: false });
+        })();
+      },
+      interrupt: async () => undefined,
+      permissionModeChanged: () => undefined,
+      compact: async () => undefined,
+      setModel: async () => undefined,
+      listModels: async () => [],
+      state: () => undefined,
+      close: async () => events.close(),
+    };
+  }
+}
+
+const PROFILE = JSON.parse(
+  readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),
+) as PersonaProfile;
+
+function personaRuntime(recorder?: MemoryRecorder) {
+  const start = new Date(2026, 11, 15, 10, 0);
+  return createPersonaRuntime({
+    profile: PROFILE,
+    initialState: initialMood(start),
+    saveMood: async () => undefined,
+    signalSources: (now) => ({ now, readMemoryAvailablePercent: async () => 50, loadAverage1m: 0, cpuCount: 8 }),
+    judge: async () => undefined,
+    toneJudge: async () => undefined,
+    clock: () => start,
+    onWarning: () => undefined,
+    ...(recorder === undefined ? {} : { memory: { recorder, startup: { memories: [] }, experiences: () => [] } }),
+  });
+}
+
+function growthTool(name: string): HarnessTool {
+  return { name, description: name, inputSchema: { type: "object" }, handler: async () => ({ text: "ok" }) };
+}
+
+describe("createChatSession", () => {
+  function setup(extra: Partial<Parameters<typeof createChatSession>[0]> = {}) {
+    const runner = new TurnRunner();
+    const records = createRecordStore({
+      configDir: mkdtempSync(join(tmpdir(), "claud3-main-")),
+      onWarning: () => undefined,
+      clock: () => new Date(),
+    });
+    const session = createChatSession({
+      runner,
+      records,
+      cwd: CWD,
+      prompter: async () => "allow",
+      askUser: async () => undefined,
+      initialMode: "default",
+      onWarning: () => undefined,
+      ...extra,
+    });
+    const events: HarnessEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    return { runner, records, session, events };
+  }
+
+  it("인격이 없으면 하네스 도구만 넣고 시스템 append는 비어 있다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    const config = runner.opened[0]?.config;
+    expect(config?.systemAppend).toBe("");
+    expect(config?.tools.map((tool) => tool.name)).toEqual(["ask_user", "submit_plan", "update_todos"]);
+  });
+
+  it("인격이 있으면 시스템 append와 성장 도구(하네스 도구)가 실행기에 들어가고 기록 머리에 인격 이름이 남는다", async () => {
+    const persona = personaRuntime();
+    const growthTools = { harnessTools: () => [growthTool("propose_profile_change"), growthTool("withdraw_profile_change")] };
+    const { runner, records, session, events } = setup({ persona, growthTools });
+    await session.start();
+
+    const config = runner.opened[0]?.config;
+    expect(config?.systemAppend).toBe(persona.systemAppend);
+    expect(config?.tools.map((tool) => tool.name)).toEqual([
+      "ask_user",
+      "submit_plan",
+      "update_todos",
+      "propose_profile_change",
+      "withdraw_profile_change",
+    ]);
+
+    session.send("안녕");
+    await vi.waitFor(() => expect(events.some((event) => event.type === "turn_result")).toBe(true));
+    await session.close();
+    expect((await records.open(session.sessionId, CWD))?.header.persona).toBe(PROFILE.name);
+  });
+
+  it("인격 훅 처리기가 하네스 훅 분배기로 불린다", async () => {
+    const persona = personaRuntime();
+    const { session, events } = setup({ persona });
+    await session.start();
+    session.send("안녕");
+    await vi.waitFor(() => expect(events.some((event) => event.type === "turn_result")).toBe(true));
+    expect(persona.snapshot().state.recentPrompts.length).toBe(1);
+  });
+
+  it(`${RECORD_EVERY_TURNS}턴마다 인격 기억 기록을 그 하네스 세션 id로 요청하고, 그 id로 하네스 기록을 읽을 수 있다`, async () => {
+    const requested: string[] = [];
+    const recorder = {
+      register: vi.fn(),
+      request: vi.fn(async (sessionId: string) => {
+        requested.push(sessionId);
+      }),
+      catchUp: async () => undefined,
+      current: () => ({ version: 1 as const, experiences: [], sessions: [] }),
+    } satisfies MemoryRecorder;
+    const { records, session, events } = setup({ persona: personaRuntime(recorder) });
+    await session.start();
+
+    for (let turn = 1; turn <= RECORD_EVERY_TURNS; turn++) {
+      session.send(`입력 ${turn}`);
+      await vi.waitFor(() => expect(events.filter((event) => event.type === "turn_result")).toHaveLength(turn));
+    }
+    await session.close();
+
+    expect(recorder.register).toHaveBeenCalledWith(session.sessionId, CWD);
+    expect(requested).toEqual([session.sessionId]);
+    const entries = (await records.open(session.sessionId, CWD))?.entries ?? [];
+    expect(entries.filter((entry) => entry.type === "user")).toHaveLength(RECORD_EVERY_TURNS);
+    expect(entries.filter((entry) => entry.type === "assistant").map((entry) => entry.type === "assistant" && entry.text)).toContain(
+      `답: 입력 ${RECORD_EVERY_TURNS}`,
+    );
+  });
+});
+
+describe("startMigration", () => {
+  it("옮기기가 끝날 때까지 진행 중이고, 끝나면 아니다", async () => {
+    let finish: () => void = () => undefined;
+    const status = startMigration(
+      () => new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+      () => undefined,
+    );
+    expect(status.inProgress()).toBe(true);
+    finish();
+    await status.done;
+    expect(status.inProgress()).toBe(false);
+  });
+
+  it("옮기기가 던지면 경고 한 줄을 내고 끝난 것으로 본다", async () => {
+    const warnings: string[] = [];
+    const status = startMigration(
+      async () => {
+        throw new Error("디스크 오류");
+      },
+      (message) => warnings.push(message),
+    );
+    await status.done;
+    expect(warnings).toEqual(["이전 대화를 옮기지 못했어요: 디스크 오류"]);
+    expect(status.inProgress()).toBe(false);
   });
 });

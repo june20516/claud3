@@ -1,9 +1,10 @@
-import type { ModelInfo, PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { HELP_TEXT, parseInput, runCommand } from "../src/commands.js";
 import { NO_PERSONA_MESSAGE } from "../src/persona/condition/report.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { CommandContext, ParsedInput } from "../src/commands.js";
+import type { PermissionMode } from "../src/harness/events.js";
+import type { ModelOption } from "../src/harness/runner.js";
 import type { SessionListItem } from "../src/sessionList.js";
 
 type CommandInput = Extract<ParsedInput, { kind: "command" }>;
@@ -12,9 +13,10 @@ function command(name: CommandInput["name"], argument = ""): CommandInput {
   return { kind: "command", name, argument };
 }
 
-const MODELS: ModelInfo[] = [
-  { value: "claude-a", displayName: "A", description: "첫째" },
-  { value: "claude-b", displayName: "B", description: "둘째" },
+const MODELS: ModelOption[] = [
+  { id: "claude-a", label: "A", description: "첫째" },
+  { id: "claude-b", label: "B", description: "둘째" },
+  { id: "claude-c", label: "C" },
 ];
 
 const VALID_ID = "123e4567-e89b-12d3-a456-426614174000";
@@ -25,13 +27,14 @@ function createContext(overrides: Partial<CommandContext["session"]> = {}) {
     isBusy: false,
     totalCostUsd: 1.23456,
     currentModel: "claude-a" as string | undefined,
-    sessionId: "sess-1" as string | undefined,
+    sessionId: "sess-1",
     setModel: vi.fn(async (_model: string) => {}),
     listModels: vi.fn(async () => MODELS),
     replace: vi.fn(async (_resume?: string) => {}),
-    currentPermissionMode: "default" as PermissionMode | undefined,
+    currentPermissionMode: "default" as PermissionMode,
     setPermissionMode: vi.fn(async (_mode: PermissionMode) => {}),
     send: vi.fn((_text: string) => {}),
+    compact: vi.fn(async (_instruction?: string) => {}),
     ...overrides,
   } satisfies CommandContext["session"];
   const context: CommandContext = {
@@ -88,12 +91,6 @@ describe("runCommand", () => {
     expect(printed).toEqual(["새 대화를 시작했습니다 (이전 세션: sess-1)"]);
   });
 
-  it("/clear는 이전 세션이 없으면 이전 세션 표기를 붙이지 않는다", async () => {
-    const { context, printed } = createContext({ sessionId: undefined });
-    await runCommand(command("clear"), context);
-    expect(printed).toEqual(["새 대화를 시작했습니다"]);
-  });
-
   it("/model x는 모델을 바꾼다", async () => {
     const { context, session, printed } = createContext();
     await runCommand(command("model", "x"), context);
@@ -109,6 +106,7 @@ describe("runCommand", () => {
         "현재 모델: claude-a",
         "* claude-a  A — 첫째",
         "  claude-b  B — 둘째",
+        "  claude-c  C",
         "바꾸려면: /model <ID>",
       ].join("\n"),
     ]);
@@ -143,12 +141,6 @@ describe("runCommand", () => {
     await runCommand(command("resume", VALID_ID), context);
     expect(session.replace).toHaveBeenCalledWith(VALID_ID);
     expect(printed).toEqual([`세션 ${VALID_ID}(으)로 이동했습니다 (이전 세션: sess-1)`]);
-  });
-
-  it("/resume은 이전 세션이 없으면 이전 세션 표기를 붙이지 않는다", async () => {
-    const { context, printed } = createContext({ sessionId: undefined });
-    await runCommand(command("resume", VALID_ID), context);
-    expect(printed).toEqual([`세션 ${VALID_ID}(으)로 이동했습니다`]);
   });
 
   it("/resume 인자가 세션 ID 형식이 아니면 replace를 부르지 않는다", async () => {
@@ -226,9 +218,28 @@ describe("runCommand", () => {
     });
 
     it("화면이 목록 선택을 지원하지 않으면 사용법을 출력한다", async () => {
-      const { context, printed } = createContext({ sessionId: undefined });
+      const { context, printed } = createContext();
       await runCommand(command("resume"), context);
-      expect(printed).toEqual(["사용법: /resume <session-id>  (현재 세션: 없음)"]);
+      expect(printed).toEqual(["사용법: /resume <session-id>  (현재 세션: sess-1)"]);
+    });
+
+    it("이전 대화 옮기기가 끝나지 않았으면 목록 위에 옮기는 중 줄을 보이고 이미 옮긴 것만 고른다", async () => {
+      const { context, printed, pickSession } = pickerContext(async () => undefined);
+      const migrating: CommandContext = { ...context, migrationInProgress: () => true };
+
+      await runCommand(command("resume"), migrating);
+
+      expect(printed[0]).toBe("이전 대화를 옮기는 중이에요");
+      expect(pickSession).toHaveBeenCalledWith([items[0], items[2]]);
+    });
+
+    it("옮기기가 끝났으면 옮기는 중 줄이 없다", async () => {
+      const { context, printed } = pickerContext(async () => undefined);
+      const done: CommandContext = { ...context, migrationInProgress: () => false };
+
+      await runCommand(command("resume"), done);
+
+      expect(printed).toEqual(["세션 선택을 취소했습니다"]);
     });
   });
 
@@ -265,18 +276,6 @@ describe("runCommand", () => {
         "바꾸려면: /mode <이름> · Shift+Tab",
       ].join("\n"),
     ]);
-  });
-
-  it("/mode는 현재 모드를 모르면 알 수 없음, 목록 밖 모드면 * 없이 이름을 표시한다", async () => {
-    const unknown = createContext({ currentPermissionMode: undefined });
-    await runCommand(command("mode"), unknown.context);
-    expect(unknown.printed[0]).toMatch(/^현재 모드: 알 수 없음\n/);
-    expect(unknown.printed[0]).not.toContain("*");
-
-    const dontAsk = createContext({ currentPermissionMode: "dontAsk" });
-    await runCommand(command("mode"), dontAsk.context);
-    expect(dontAsk.printed[0]).toMatch(/^현재 모드: dontAsk\n/);
-    expect(dontAsk.printed[0]).not.toContain("*");
   });
 
   it("/mode <이름>은 setPermissionMode를 호출하고 직접 출력하지 않는다", async () => {
@@ -397,23 +396,35 @@ describe("/compact", () => {
     });
   });
 
-  it("인자 없으면 /compact를 그대로 보낸다", async () => {
-    const { context, session } = createContext();
+  it("인자 없으면 지시 없이 session.compact를 부르고 명령 문자열을 보내지 않는다", async () => {
+    const { context, session, printed } = createContext();
     await runCommand(command("compact"), context);
-    expect(session.send).toHaveBeenCalledWith("/compact");
+    expect(session.compact).toHaveBeenCalledWith(undefined);
+    expect(session.send).not.toHaveBeenCalled();
+    expect(printed).toEqual([]);
   });
 
-  it("지시가 있으면 /compact 뒤에 붙여 보낸다", async () => {
+  it("/compact 지시는 session.compact(\"지시\")를 부른다", async () => {
     const { context, session } = createContext();
     await runCommand(command("compact", "테스트 결과 위주로"), context);
-    expect(session.send).toHaveBeenCalledWith("/compact 테스트 결과 위주로");
+    expect(session.compact).toHaveBeenCalledWith("테스트 결과 위주로");
   });
 
-  it("턴 진행 중이면 보내지 않고 안내한다", async () => {
+  it("턴 진행 중이면 압축하지 않고 안내한다", async () => {
     const { context, session, printed } = createContext({ isBusy: true });
     await runCommand(command("compact"), context);
-    expect(session.send).not.toHaveBeenCalled();
+    expect(session.compact).not.toHaveBeenCalled();
     expect(printed).toEqual(["턴이 끝난 뒤 다시 입력해 주세요"]);
+  });
+
+  it("압축을 시작하지 못하면 이유를 출력한다", async () => {
+    const { context, printed } = createContext({
+      compact: vi.fn(async () => {
+        throw new Error("세션이 시작되지 않았습니다");
+      }),
+    });
+    await runCommand(command("compact"), context);
+    expect(printed).toEqual(["세션이 시작되지 않았습니다"]);
   });
 
   it("도움말에 /compact가 있다", () => {

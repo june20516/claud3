@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { initialMood, readMood } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import type { PersonaSnapshot } from "../src/persona/runtime.js";
-import type { UiEvent } from "../src/types.js";
+import type { HarnessEvent } from "../src/harness/events.js";
 import { PersonaPanel, PersonaPanelContainer, faceFor, meterBar } from "../src/ui/ink/PersonaPanel.js";
 
 const PROFILE = JSON.parse(
@@ -54,12 +54,12 @@ describe("PersonaPanel", () => {
 
 describe("PersonaPanelContainer", () => {
   function fakeSession() {
-    const listeners: ((event: UiEvent) => void)[] = [];
+    const listeners: ((event: HarnessEvent) => void)[] = [];
     return {
-      onEvent: (listener: (event: UiEvent) => void) => {
+      onEvent: (listener: (event: HarnessEvent) => void) => {
         listeners.push(listener);
       },
-      emit: (event: UiEvent) => {
+      emit: (event: HarnessEvent) => {
         for (const listener of listeners) {
           listener(event);
         }
@@ -101,7 +101,25 @@ describe("PersonaPanelContainer", () => {
     const session = fakeSession();
     const { lastFrame } = render(<PersonaPanelContainer persona={fakePersona(snapshot(0, 0))} session={session} />);
     session.emit({ type: "text_delta", text: "(고개를 끄덕인다)" });
-    session.emit({ type: "turn_result", costUsd: 0, totalCostUsd: 0, isError: false });
+    session.emit({
+      type: "turn_result",
+      usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      model: "opus",
+      costUsd: 0,
+      totalCostUsd: 0,
+      isError: false,
+    });
     await vi.waitFor(() => expect(stripVTControlCharacters(lastFrame() ?? "")).toContain("(고개를 끄덕인다)"));
+  });
+
+  it("서브에이전트 글의 행동 줄은 인격의 행동으로 보이지 않는다", async () => {
+    const session = fakeSession();
+    const { lastFrame } = render(<PersonaPanelContainer persona={fakePersona(snapshot(0, 0))} session={session} />);
+    session.emit({ type: "text_delta", text: "(고개를 끄덕인다)\n" });
+    await vi.waitFor(() => expect(stripVTControlCharacters(lastFrame() ?? "")).toContain("(고개를 끄덕인다)"));
+    session.emit({ type: "text_delta", text: "(서브가 뛴다)\n", agentId: "a1" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stripVTControlCharacters(lastFrame() ?? "")).toContain("(고개를 끄덕인다)");
+    expect(stripVTControlCharacters(lastFrame() ?? "")).not.toContain("서브가");
   });
 });

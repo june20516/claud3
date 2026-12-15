@@ -4,7 +4,7 @@ import { createActionLineTracker } from "../../persona/actions.js";
 import type { Intensity, MoodReading } from "../../persona/mood.js";
 import type { Direction } from "../../persona/profile.js";
 import type { PersonaRuntime, PersonaSnapshot } from "../../persona/runtime.js";
-import type { UiEvent } from "../../types.js";
+import type { HarnessEvent } from "../../harness/events.js";
 
 const METER_WIDTH = 10;
 const CALM_FACE = "😐";
@@ -57,7 +57,7 @@ export function PersonaPanel({ snapshot, latestAction }: PersonaPanelProps) {
 }
 
 type PersonaSource = Pick<PersonaRuntime, "snapshot" | "subscribe">;
-type EventSource = { onEvent(listener: (event: UiEvent) => void): void };
+type EventSource = { onEvent(listener: (event: HarnessEvent) => void): void };
 
 function usePersonaSnapshot(persona: PersonaSource): PersonaSnapshot {
   const [snapshot, setSnapshot] = useState(() => persona.snapshot());
@@ -81,15 +81,15 @@ function useLatestAction(session: EventSource): string | undefined {
         setLatestAction(action);
       }
     };
-    // Session.onEvent에는 해제 함수가 없어 active 플래그로 막는다.
+    // HarnessSession.onEvent에는 해제 함수가 없어 active 플래그로 막는다.
     session.onEvent((event) => {
       if (!active) {
         return;
       }
       if (event.type === "turn_result") {
-        // 줄바꿈 없이 끝난 마지막 줄도 턴이 끝나면 완성된 것이다.
+        // 줄바꿈 없이 끝난 마지막 줄도 턴이 끝나면 완성된 것이다. 서브에이전트 글은 인격의 말이 아니라 뺀다.
         show(tracker.end());
-      } else if (event.type === "text_delta") {
+      } else if (event.type === "text_delta" && event.agentId === undefined) {
         show(tracker.push(event.text));
       }
     });

@@ -4,17 +4,17 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { CommandContext } from "../../commands.js";
 import { parseInput, runCommand } from "../../commands.js";
 import { nextPermissionMode } from "../../permissionModes.js";
-import type { Session } from "../../session.js";
+import type { HarnessEvent } from "../../harness/events.js";
 import type {
   PermissionDecision,
   PermissionPrompter,
   PermissionRequest,
-  UiEvent,
   UserQuestion,
   UserQuestionAnswers,
   UserQuestionPrompter,
   UserQuestionRequest,
-} from "../../types.js";
+} from "../../harness/prompts.js";
+import type { HarnessSession } from "../../harness/session.js";
 import { remainingCreditUsd } from "../../usageStore.js";
 import { formatAnswerSummary } from "../../userQuestions.js";
 import type { SessionListItem } from "../../sessionList.js";
@@ -147,7 +147,7 @@ export class InkUiStore {
     }
   }
 
-  applyEvent(event: UiEvent): void {
+  applyEvent(event: HarnessEvent): void {
     // /compact 명령은 prompt처럼 턴을 시작하지 않고 보내므로 압축 시작으로 대기 표시를 연다.
     const before =
       event.type === "compact_start" ? startTurn(this.snapshot.transcript, Date.now()) : this.snapshot.transcript;
@@ -253,7 +253,7 @@ export class InkUiStore {
  */
 export function connectSession(
   store: InkUiStore,
-  session: Session,
+  session: HarnessSession,
   { commandContext, recordUsage, readWorkspace }: UiRunOptions,
   onClosed: () => void,
 ): void {
@@ -265,7 +265,7 @@ export function connectSession(
     );
   };
 
-  const handleEvent = async (event: UiEvent): Promise<void> => {
+  const handleEvent = async (event: HarnessEvent): Promise<void> => {
     store.applyEvent(event);
     if (event.type === "turn_result") {
       // Claude가 턴 중에 브랜치를 바꿨을 수 있다.
@@ -302,7 +302,7 @@ export function connectSession(
 
 export interface AppProps {
   store: InkUiStore;
-  session: Session;
+  session: HarnessSession;
   commandContext: UiRunOptions["commandContext"];
   initialHistory: readonly string[];
   saveHistory?: (history: string[]) => void;
@@ -504,7 +504,7 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
       </Box>
       <StatusBar
         model={session.currentModel ?? transcript.model}
-        permissionMode={session.currentPermissionMode ?? transcript.permissionMode}
+        permissionMode={session.currentPermissionMode}
         sessionCostUsd={session.totalCostUsd}
         remainingCreditUsd={remaining}
         workspace={workspace}

@@ -2,7 +2,7 @@ import { Box, Static, Text, useStdout } from "ink";
 import { useEffect, useMemo, useReducer } from "react";
 import { formatDiffSummary, formatToolDiff } from "../../diffView.js";
 import { renderMarkdownLine } from "../../markdown.js";
-import { COMPACTING_LABEL, HISTORY_HEADER, formatTokenCount } from "../plain.js";
+import { COMPACTING_LABEL, HISTORY_HEADER, formatAgentLine, formatAgentToolLine, formatTokenCount } from "../plain.js";
 import { columnsOf } from "./terminalSize.js";
 import type {
   NoticeItem,
@@ -70,12 +70,26 @@ function ItemView({ item }: { item: TranscriptItem }) {
       return <NoticeView item={item} />;
     case "history":
       return <HistoryView text={item.text} />;
+    case "agent":
+      return <Text dimColor>{formatAgentLine(item.agentType, item.description, item.depth)}</Text>;
+    case "agentTool":
+      return <Text dimColor>{formatAgentToolLine(item.name, item.summary, item.depth)}</Text>;
   }
 }
 
-/** 같은 응답의 이어지는 줄과 도구 오류 줄은 빈 줄 없이 앞 항목에 붙인다. */
+/** 같은 응답의 이어지는 줄, 도구 오류 줄, 서브에이전트 묶음 안의 줄은 빈 줄 없이 앞 항목에 붙인다. */
 function isAttached(item: TranscriptItem): boolean {
-  return (item.kind === "assistant" || item.kind === "notice") && item.attached === true;
+  switch (item.kind) {
+    case "assistant":
+    case "notice":
+      return item.attached === true;
+    case "agent":
+      return item.depth > 0;
+    case "agentTool":
+      return true;
+    default:
+      return false;
+  }
 }
 
 /** 실행 중 표시. 여럿이면 첫 도구와 나머지 개수만 보인다. */

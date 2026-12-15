@@ -6,9 +6,10 @@ import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { HELP_TEXT } from "../src/commands.js";
 import type { CommandContext } from "../src/commands.js";
-import type { PermissionMode } from "@anthropic-ai/claude-agent-sdk";
-import type { Session } from "../src/session.js";
-import type { UiEvent } from "../src/types.js";
+import type { HarnessEvent, PermissionMode } from "../src/harness/events.js";
+import type { RecordEntry } from "../src/harness/record/types.js";
+import type { HarnessSession } from "../src/harness/session.js";
+import { historyLines } from "../src/sessionHistory.js";
 import type { UsageSnapshot } from "../src/usageStore.js";
 import {
   HISTORY_HEADER,
@@ -53,10 +54,57 @@ describe("parsePlanDecision", () => {
   });
 });
 
+const ZERO_USAGE = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+
 describe("formatEvent", () => {
-  it("session_start는 API key 출처, Agent SDK, 모델을 표시", () => {
-    const text = formatEvent({ type: "session_start", sessionId: "s1", model: "claude-haiku-5-5", apiKeySource: "ANTHROPIC_API_KEY" });
-    expect(text).toContain("claud3 · API key(ANTHROPIC_API_KEY) · Agent SDK · claude-haiku-5-5");
+  it("session_start는 실행기와 모델을 표시하고, 모델이 비었으면 기본 모델로 보인다", () => {
+    const text = formatEvent({ type: "session_start", sessionId: "s1", runner: "claude-sdk", model: "claude-haiku-5-5" });
+    expect(text).toContain("claud3 · claude-sdk · claude-haiku-5-5");
+    expect(formatEvent({ type: "session_start", sessionId: "s1", runner: "claude-sdk", model: "" })).toContain(
+      "claud3 · claude-sdk · 기본 모델",
+    );
+  });
+
+  it("input·thinking_delta·agent_end와 서브에이전트 글·도구 끝은 아무것도 그리지 않는다", () => {
+    expect(formatEvent({ type: "input", entryId: "e1", text: "안녕", source: "human" })).toBe("");
+    expect(formatEvent({ type: "thinking_delta", text: "생각" })).toBe("");
+    expect(formatEvent({ type: "agent_end", agentId: "a1", isError: false })).toBe("");
+    expect(formatEvent({ type: "text_delta", text: "서브 글", agentId: "a1" })).toBe("");
+    expect(formatEvent({ type: "tool_end", toolUseId: "t1", isError: true, summary: "x", agentId: "a1" })).toBe("");
+  });
+
+  it("agent_start는 묶음 줄, agentId 있는 tool_start는 depth만큼 들여쓴 한 줄(diff 없음)", () => {
+    const agent = formatEvent({ type: "agent_start", agentId: "a1", description: "코드 찾기", agentType: "Explore" });
+    expect(stripVTControlCharacters(agent)).toBe("\n⏺ Explore(코드 찾기)\n");
+    const nested = formatEvent(
+      { type: "agent_start", agentId: "a2", description: "더", agentType: "Explore", parentAgentId: "a1" },
+      { depth: 1 },
+    );
+    expect(stripVTControlCharacters(nested)).toBe("  ⏺ Explore(더)\n");
+    const tool = formatEvent(
+      {
+        type: "tool_start",
+        toolUseId: "t1",
+        name: "Edit",
+        summary: "a.ts",
+        input: { file_path: "a.ts", old_string: "old", new_string: "new" },
+        agentId: "a1",
+      },
+      { depth: 1 },
+    );
+    expect(stripVTControlCharacters(tool)).toBe("  ⎿ Edit(a.ts)\n");
+  });
+
+  it("todo_update는 한 줄 요약", () => {
+    const text = formatEvent({
+      type: "todo_update",
+      items: [
+        { text: "a", status: "done" },
+        { text: "b", status: "pending" },
+        { text: "c", status: "pending" },
+      ],
+    });
+    expect(stripVTControlCharacters(text)).toBe("\n할 일 3개 중 1개 완료\n");
   });
 
   it("text_delta는 그대로", () => {
@@ -103,7 +151,7 @@ describe("formatEvent", () => {
   });
 
   it("token_usage는 아무것도 그리지 않는다", () => {
-    expect(formatEvent({ type: "token_usage", inputTokens: 1, outputTokens: 1 })).toBe("");
+    expect(formatEvent({ type: "token_usage", input: 1, cacheRead: 0, cacheWrite: 0, output: 1 })).toBe("");
   });
 
   it("permission_mode는 '권한 모드: <설명>' 한 줄", () => {
@@ -121,12 +169,14 @@ describe("formatEvent", () => {
   });
 
   it("turn_result는 '$0.0012 · 누적 $0.0100' 포함", () => {
-    expect(formatEvent({ type: "turn_result", costUsd: 0.0012, totalCostUsd: 0.01, isError: false })).toContain("$0.0012 · 누적 $0.0100");
+    expect(formatEvent({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.0012, totalCostUsd: 0.01, isError: false })).toContain("$0.0012 · 누적 $0.0100");
   });
 
   it("credit balance 오류면 오류 메시지와 크레딧 소진 안내 포함", () => {
     const text = formatEvent({
       type: "turn_result",
+      usage: ZERO_USAGE,
+      model: "opus",
       costUsd: 0,
       totalCostUsd: 0,
       isError: true,
@@ -137,14 +187,25 @@ describe("formatEvent", () => {
   });
 
   it("다른 오류에는 크레딧 안내가 없다", () => {
-    const text = formatEvent({ type: "turn_result", costUsd: 0, totalCostUsd: 0, isError: true, errorMessage: "boom" });
+    const text = formatEvent({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0, totalCostUsd: 0, isError: true, errorMessage: "boom" });
     expect(text).toContain("boom");
     expect(text).not.toContain("프로모션 크레딧");
   });
 
-  it("history는 머리말 아래에 이전 대화 줄을 그린다", () => {
-    const text = formatEvent({ type: "history", lines: ["> 이전 입력", "", "이전 응답"] });
-    expect(stripVTControlCharacters(text)).toBe(`\n${HISTORY_HEADER}\n> 이전 입력\n\n이전 응답\n`);
+  it("history는 기록 항목을 지금 화면 줄로 바꿔 머리말 아래에 그린다", () => {
+    const at = "2026-12-15T00:00:00.000Z";
+    const entries: RecordEntry[] = [
+      { type: "user", id: "u1", at, text: "이전 입력", source: "human" },
+      { type: "assistant", id: "a1", at, text: "이전 응답" },
+      { type: "tool_call", id: "c1", at, toolUseId: "t1", name: "Bash", input: { command: "ls" } },
+    ];
+    const text = formatEvent({ type: "history", entries });
+    expect(text).toContain(historyLines(entries).join("\n"));
+    expect(stripVTControlCharacters(text)).toBe(`\n${HISTORY_HEADER}\n> 이전 입력\n\n이전 응답\n\n⏺ Bash(ls)\n`);
+  });
+
+  it("보일 항목이 없는 history는 아무것도 그리지 않는다", () => {
+    expect(formatEvent({ type: "history", entries: [] })).toBe("");
   });
 
   it("session_closed는 'claud3 --resume <id>'와 누적 비용 포함", () => {
@@ -442,13 +503,13 @@ describe("createPlainUi 입력 기록", () => {
 
 class FakeSession {
   readonly sent: string[] = [];
-  readonly listeners: ((event: UiEvent) => void)[] = [];
+  readonly listeners: ((event: HarnessEvent) => void)[] = [];
   isBusy = false;
   totalCostUsd = 0;
   currentModel: string | undefined = "claude-test";
-  currentPermissionMode: PermissionMode | undefined = undefined;
+  currentPermissionMode: PermissionMode = "default";
   readonly setPermissionMode = vi.fn(async (_mode: PermissionMode) => undefined);
-  sessionId: string | undefined = "s1";
+  sessionId = "s1";
   readonly interrupt = vi.fn(async () => undefined);
   readonly close = vi.fn(async () => {
     this.emit({ type: "session_closed", sessionId: this.sessionId, totalCostUsd: this.totalCostUsd });
@@ -457,30 +518,32 @@ class FakeSession {
   readonly listModels = vi.fn(async () => []);
   readonly replace = vi.fn(async (_resume?: string) => undefined);
 
-  onEvent(listener: (event: UiEvent) => void): void {
+  onEvent(listener: (event: HarnessEvent) => void): void {
     this.listeners.push(listener);
   }
 
-  start(): void {}
+  readonly start = vi.fn(async (_resume?: string) => undefined);
+  readonly compact = vi.fn(async (_instruction?: string) => undefined);
 
   send(text: string): void {
     this.sent.push(text);
   }
 
-  emit(event: UiEvent): void {
+  emit(event: HarnessEvent): void {
     for (const listener of this.listeners) {
       listener(event);
     }
   }
 
-  asSession(): Session {
-    return this as unknown as Session;
+  asSession(): HarnessSession {
+    return this as unknown as HarnessSession;
   }
 }
 
 const SNAPSHOT: UsageSnapshot = { startingCreditUsd: 100, spentUsd: 0.5 };
 
 interface RunUiOverrides {
+  resume?: string;
   recordUsage?: UiRunOptions["recordUsage"];
   readUsage?: CommandContext["readUsage"];
   listSessions?: CommandContext["listSessions"];
@@ -508,6 +571,7 @@ function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
     recordUsage,
     ...(overrides.startupCommand === undefined ? {} : { startupCommand: overrides.startupCommand }),
     ...(overrides.readWorkspace === undefined ? {} : { readWorkspace: overrides.readWorkspace }),
+    ...(overrides.resume === undefined ? {} : { resume: overrides.resume }),
   });
   const plain = (): string => stripVTControlCharacters(state.written);
   return { input, state, plain, session, recordUsage, running, ui };
@@ -561,7 +625,7 @@ describe("createPlainUi 상태 줄 위치", () => {
   it("턴이 끝날 때 상태 줄 앞에 디렉터리와 브랜치를 보인다", async () => {
     const { plain, session } = createRunUi({ readWorkspace: async () => ({ directory: "~/repo", branch: "main" }) });
 
-    session.emit({ type: "turn_result", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
 
     await vi.waitFor(() => expect(plain()).toMatch(/~\/repo \(main\) · claude-test/));
   });
@@ -573,9 +637,9 @@ describe("createPlainUi 상태 줄 위치", () => {
       },
     });
 
-    session.emit({ type: "turn_result", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
 
-    await vi.waitFor(() => expect(plain()).toContain("claude-test · 세션"));
+    await vi.waitFor(() => expect(plain()).toContain("claude-test · default · 세션"));
     expect(plain()).not.toContain("git 없음");
   });
 });
@@ -585,7 +649,7 @@ describe("createPlainUi token_usage", () => {
     const { plain, session } = createRunUi();
 
     session.emit({ type: "text_delta", text: "**굵" });
-    session.emit({ type: "token_usage", inputTokens: 10, outputTokens: 1 });
+    session.emit({ type: "token_usage", input: 10, cacheRead: 0, cacheWrite: 0, output: 1 });
     session.emit({ type: "text_delta", text: "게**\n" });
 
     await vi.waitFor(() => expect(plain()).toContain("굵게\n"));
@@ -632,9 +696,9 @@ describe("createPlainUi run", () => {
     session.totalCostUsd = 0.0123;
 
     session.emit({ type: "text_delta", text: "**굵게** 끝" });
-    session.emit({ type: "turn_result", costUsd: 0.0123, totalCostUsd: 0.0123, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.0123, totalCostUsd: 0.0123, isError: false });
 
-    const statusLine = "claude-test · 세션 $0.0123 · 크레딧 잔여 추정 $99.50";
+    const statusLine = "claude-test · default · 세션 $0.0123 · 크레딧 잔여 추정 $99.50";
     await vi.waitFor(() => expect(plain()).toContain(statusLine));
     expect(recordUsage).toHaveBeenCalledWith(0.0123);
     const text = plain();
@@ -654,7 +718,7 @@ describe("createPlainUi run", () => {
     );
     const { plain, session } = createRunUi({ recordUsage });
 
-    session.emit({ type: "turn_result", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
     session.emit({ type: "error", message: "다음 오류" });
     await vi.waitFor(() => expect(recordUsage).toHaveBeenCalled());
     expect(plain()).not.toContain("다음 오류");
@@ -670,10 +734,26 @@ describe("createPlainUi run", () => {
     });
     const { plain, session } = createRunUi({ recordUsage });
 
-    session.emit({ type: "turn_result", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
 
     await vi.waitFor(() => expect(plain()).toContain("디스크 가득"));
     expect(plain()).not.toContain("크레딧 잔여 추정");
+  });
+
+  it("run은 실행 옵션의 resume으로 세션을 시작한다", async () => {
+    const { session } = createRunUi({ resume: "abc" });
+    expect(session.start).toHaveBeenCalledWith("abc");
+  });
+
+  it("parentAgentId가 있는 서브에이전트와 그 도구는 부모 묶음 아래로 한 단계씩 더 들여쓴다", async () => {
+    const { plain, session } = createRunUi();
+    session.emit({ type: "agent_start", agentId: "a1", description: "찾기", agentType: "Explore" });
+    session.emit({ type: "tool_start", toolUseId: "t1", name: "Read", summary: "a.ts", input: {}, agentId: "a1" });
+    session.emit({ type: "agent_start", agentId: "a2", description: "더 찾기", agentType: "Explore", parentAgentId: "a1" });
+    session.emit({ type: "tool_start", toolUseId: "t2", name: "Grep", summary: "foo", input: {}, agentId: "a2" });
+
+    await vi.waitFor(() => expect(plain()).toContain("Grep(foo)"));
+    expect(plain()).toContain("⏺ Explore(찾기)\n  ⎿ Read(a.ts)\n  ⏺ Explore(더 찾기)\n    ⎿ Grep(foo)\n");
   });
 
   it("이벤트 렌더링이 던져도 오류 한 줄을 출력하고 다음 이벤트를 계속 처리한다", async () => {
@@ -683,7 +763,7 @@ describe("createPlainUi run", () => {
       get message(): string {
         throw new Error("렌더 실패");
       },
-    } as UiEvent;
+    } as HarnessEvent;
 
     session.emit(broken);
     session.emit({ type: "error", message: "다음 오류" });
@@ -808,7 +888,7 @@ describe("createPlainUi 권한 모드", () => {
     const { plain, session } = createRunUi();
     session.currentPermissionMode = "plan";
 
-    session.emit({ type: "turn_result", costUsd: 0, totalCostUsd: 0, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0, totalCostUsd: 0, isError: false });
 
     await vi.waitFor(() => expect(plain()).toContain("claude-test · plan · 세션 $0.0000"));
   });

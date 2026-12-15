@@ -1,32 +1,36 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs as parseNodeArgs } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
 import { buildBaseOptions } from "./config.js";
+import type { PermissionMode } from "./harness/events.js";
 import { createAnthropicModelClient } from "./harness/model/anthropic.js";
+import type { PermissionPrompter, UserQuestionPrompter } from "./harness/prompts.js";
+import { migrateSdkSessions } from "./harness/record/migrate.js";
+import { createRecordStore } from "./harness/record/store.js";
+import type { RecordStore } from "./harness/record/store.js";
+import type { Runner } from "./harness/runner.js";
+import { HarnessSession } from "./harness/session.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import { setActionLineStyling } from "./markdown.js";
 import { openPersona } from "./persona/bootstrap.js";
 import { createConditionSheet } from "./persona/condition/create.js";
 import { createPersona } from "./persona/create.js";
 import type { PersonaGrowth } from "./persona/growth/commands.js";
-import { GROWTH_SERVER_NAME } from "./persona/growth/tools.js";
 import type { GrowthTools } from "./persona/growth/tools.js";
+import { findPersonaBySession } from "./persona/memory/memoryStore.js";
 import { validatePersonaFile } from "./persona/validateFile.js";
 import type { PersonaRelationship } from "./persona/relationship/review.js";
 import type { PersonaRuntime } from "./persona/runtime.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
 import { createClaudeSdkRunner } from "./runner/claudeSdk/runner.js";
-import { Session } from "./session.js";
-import { loadHistoryLines } from "./sessionHistory.js";
 import { loadSessionList } from "./sessionList.js";
 import { createInkUi } from "./ui/ink/index.js";
 import { createPlainUi } from "./ui/plain.js";
-import type { UserQuestionPrompter } from "./types.js";
 import type { ChatUi } from "./ui/runOptions.js";
 import { addUsage, configDir, readUsage, recordUsageInBackground } from "./usageStore.js";
 import { readUserConfig, resolvePermissionMode } from "./userConfig.js";
@@ -55,7 +59,7 @@ Claude Agent SDK로 실행하는 터미널 코딩 CLI입니다. API 키는 macOS
   --resume [id]   이전 세션을 이어서 실행 (id를 생략하면 세션 목록에서 고름)
   --model <name>  사용할 모델 (예: claude-sonnet-5-5)
   --permission-mode <mode>  권한 모드 (default, acceptEdits, plan, auto)
-                  생략하면 ~/.config/claud3/config.json의 permissionMode, 없으면 Claude Code 설정
+                  생략하면 ~/.config/claud3/config.json의 permissionMode, 없으면 default
   --persona <이름>  인격을 켜고 시작 (세션에서 /persona-create <이름>으로 만듦)
   --validate-persona <파일>  인격 파일 검사 (유효 0, 형식·이름 문제 1, 파일·JSON 오류 2)
   --plain         readline 화면으로 시작 (기본은 Ink 화면)
@@ -145,9 +149,59 @@ export function growthAskerFor(interactive: boolean, asker: UserQuestionPrompter
   return interactive ? asker : undefined;
 }
 
-/** 연결마다 성장 도구 서버를 새로 만들어 넣는 Session의 connectOptions. */
-export function growthConnectOptions(tools: Pick<GrowthTools, "createServer">): () => Partial<Options> {
-  return () => ({ mcpServers: { [GROWTH_SERVER_NAME]: tools.createServer() } });
+export interface ChatSessionParams {
+  runner: Runner;
+  records: RecordStore;
+  cwd: string;
+  prompter: PermissionPrompter;
+  askUser: UserQuestionPrompter;
+  /** --persona로 켠 인격. 시스템 append·훅 처리기·기록 머리의 인격 이름을 준다. */
+  persona?: Pick<PersonaRuntime, "systemAppend" | "hookHandlers" | "snapshot">;
+  /** 성장이 켜졌을 때만. 같은 처리기를 하네스 도구로 연결마다 실행기에 넣는다. */
+  growthTools?: Pick<GrowthTools, "harnessTools">;
+  model?: string;
+  initialMode: PermissionMode;
+  onWarning: (message: string) => void;
+}
+
+/** 본 대화 하네스 세션. 화면은 이것만 본다. */
+export function createChatSession(params: ChatSessionParams): HarnessSession {
+  const { persona, growthTools } = params;
+  return new HarnessSession({
+    runner: params.runner,
+    cwd: params.cwd,
+    records: params.records,
+    prompter: params.prompter,
+    askUser: params.askUser,
+    hookHandlers: persona === undefined ? [] : [persona.hookHandlers],
+    extraTools: () => growthTools?.harnessTools() ?? [],
+    systemAppend: persona?.systemAppend ?? "",
+    ...(persona === undefined ? {} : { persona: persona.snapshot().profile.name }),
+    ...(params.model === undefined ? {} : { model: params.model }),
+    initialMode: params.initialMode,
+    initialTotalUsd: 0,
+    onWarning: params.onWarning,
+  });
+}
+
+export interface MigrationStatus {
+  /** 아직 옮기는 중이면 true. /resume 목록 위 안내 줄에 쓴다. */
+  inProgress(): boolean;
+  /** 옮기기가 끝나면(실패 포함) resolve한다. reject하지 않는다. */
+  done: Promise<void>;
+}
+
+/** 이전 대화 옮기기를 백그라운드로 돌린다. 화면 시작을 막지 않고, 던지면 경고 한 줄만 낸다. */
+export function startMigration(run: () => Promise<unknown>, onWarning: (message: string) => void): MigrationStatus {
+  let running = true;
+  const done = run().then(
+    () => undefined,
+    (error: unknown) => onWarning(`이전 대화를 옮기지 못했어요: ${error instanceof Error ? error.message : String(error)}`),
+  );
+  const finished = done.then(() => {
+    running = false;
+  });
+  return { inProgress: () => running, done: finished };
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
@@ -194,9 +248,23 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     console.error(`설정 무시: ${warning}`);
   }
 
+  const cwd = process.cwd();
+  const warn = (message: string): void => console.error(message);
   const env = { ...process.env, ANTHROPIC_API_KEY: apiKey };
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
   const modelClient = createAnthropicModelClient({ apiKey });
+  const records = createRecordStore({ configDir: configDir(), onWarning: warn, clock: () => new Date() });
+  const migration = startMigration(
+    () =>
+      migrateSdkSessions({
+        claudeProjectsDir: join(homedir(), ".claude", "projects"),
+        configDir: configDir(),
+        records,
+        findPersona: (sessionId) => findPersonaBySession(sessionId),
+        onWarning: warn,
+      }),
+    warn,
+  );
   let persona: PersonaRuntime | undefined;
   let relationship: PersonaRelationship | undefined;
   let growth: PersonaGrowth | undefined;
@@ -204,9 +272,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   if (args.persona !== undefined) {
     const opened = await openPersona(args.persona, {
       modelClient,
-      onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)),
-      onWarning: (message) => console.error(message),
+      onCost: (usd) => void recordUsageInBackground(usd, warn),
+      onWarning: warn,
       extraHolidays: userConfig.holidays ?? [],
+      // 기억 기록기는 본 대화와 같은 하네스 기록 저장소를 읽는다.
+      readEntries: async (sessionId, entriesCwd) => (await records.open(sessionId, entriesCwd))?.entries ?? [],
     });
     if (!opened.ok) {
       console.error(opened.message);
@@ -219,22 +289,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     setActionLineStyling(true);
   }
 
-  const baseOptions = buildBaseOptions({
-    cwd: process.cwd(),
-    apiKey,
-    model: args.model,
-    permissionMode: resolvePermissionMode(args.permissionMode, userConfig),
-    ...(persona === undefined
-      ? {}
-      : {
-          persona: {
-            systemAppend: persona.systemAppend,
-            hooks: persona.hooks,
-            ...(growthTools === undefined ? {} : { allowedTools: [...growthTools.allowedTools] }),
-          },
-        }),
-  });
-  // 인격 조사 세션은 사용자 설정·인격 훅과 섞이지 않게 기본 옵션만 쓴다. API 키는 env로만 넘긴다.
+  // 시스템 프롬프트·훅·하네스 도구·모델·권한 모드는 하네스 구성으로 실행기가 정한다. API 키는 env로만 넘긴다.
+  const runner = createClaudeSdkRunner({ queryFn: query, baseOptions: buildBaseOptions({ apiKey }) });
+  // 인격 조사 세션은 사용자 설정·인격 훅과 섞이지 않게 기본 옵션만 쓴다.
   const researchRunner = createClaudeSdkRunner({ queryFn: query, baseOptions: { env, persistSession: false } });
   const historyFile = join(configDir(), "history");
   const ui: ChatUi =
@@ -246,15 +303,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ? createPlainUi({ input: process.stdin, output: process.stdout, historyFile })
       : createInkUi({ stdin: process.stdin, stdout: process.stdout, historyFile });
   growthTools?.bindAsker(growthAskerFor(process.stdin.isTTY === true, ui.asker));
-  const session = new Session({
-    queryFn: query,
-    baseOptions,
+  const session = createChatSession({
+    runner,
+    records,
+    cwd,
     prompter: ui.prompter,
     askUser: ui.asker,
-    resume: args.resume,
-    loadHistory: (sessionId) => loadHistoryLines(sessionId),
-    // SDK MCP 서버 인스턴스는 transport 하나에만 연결되므로 연결마다 새로 만든다.
-    ...(growthTools === undefined ? {} : { connectOptions: growthConnectOptions(growthTools) }),
+    ...(persona === undefined ? {} : { persona }),
+    ...(growthTools === undefined ? {} : { growthTools }),
+    ...(args.model === undefined ? {} : { model: args.model }),
+    initialMode: resolvePermissionMode(args.permissionMode, userConfig) ?? "default",
+    onWarning: warn,
   });
   const startupCommand = chooseStartupCommand({
     pickResume: args.pickResume === true,
@@ -265,7 +324,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     commandContext: {
       session,
       readUsage: () => readUsage(),
-      listSessions: () => loadSessionList({ cwd: process.cwd() }),
+      listSessions: () => loadSessionList({ cwd, records }),
+      migrationInProgress: () => migration.inProgress(),
       ...(persona === undefined
         ? {}
         : { showCondition: () => persona.conditionReport(), currentPersonaName: persona.snapshot().profile.name }),
@@ -274,7 +334,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       createConditionSheet: (name, io) =>
         createConditionSheet(name, io, {
           modelClient,
-          onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)),
+          onCost: (usd) => void recordUsageInBackground(usd, warn),
           clock: () => new Date(),
           onSaved: async (sheet) => {
             if (persona !== undefined && sheet.persona === persona.snapshot().profile.name) {
@@ -283,10 +343,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           },
         }),
       createPersona: (name, io) =>
-        createPersona(name, io, { runner: researchRunner, modelClient, onCost: (usd) => void recordUsageInBackground(usd, (message) => console.error(message)), clock: () => new Date() }),
+        createPersona(name, io, {
+          runner: researchRunner,
+          modelClient,
+          onCost: (usd) => void recordUsageInBackground(usd, warn),
+          clock: () => new Date(),
+        }),
     },
     ...(startupCommand === undefined ? {} : { startupCommand }),
-    readWorkspace: () => readWorkspaceInfo({ cwd: process.cwd() }),
+    ...(args.resume === undefined ? {} : { resume: args.resume }),
+    readWorkspace: () => readWorkspaceInfo({ cwd }),
+    // 턴 비용은 하네스가 토큰×가격표로 추정한 값이다.
     recordUsage: (costUsd) => addUsage(costUsd),
     ...(persona === undefined ? {} : { persona }),
   });

@@ -14,7 +14,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Ink 기반 화면. 이벤트를 그리고, 입력과 권한 응답만 Session에 돌려준다. */
+/** Ink 기반 화면. 이벤트를 그리고, 입력과 권한 응답만 하네스 세션에 돌려준다. */
 export function createInkUi({ stdin, stdout, historyFile }: InkUiOptions): ChatUi {
   const store = new InkUiStore();
   const initialHistory = loadHistory(historyFile);
@@ -56,7 +56,7 @@ export function createInkUi({ stdin, stdout, historyFile }: InkUiOptions): ChatU
             .catch(() => undefined)
             .then(() => resolve());
         });
-        session.start();
+        void session.start(options.resume);
       }),
   };
 }

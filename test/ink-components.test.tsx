@@ -1,12 +1,12 @@
 import { Console } from "node:console";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
-import type { PermissionMode } from "@anthropic-ai/claude-agent-sdk";
 import { render } from "ink-testing-library";
 import stringWidth from "string-width";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Session } from "../src/session.js";
-import type { PermissionDecision, PermissionRequest, UiEvent, UserQuestion } from "../src/types.js";
+import type { HarnessEvent, PermissionMode } from "../src/harness/events.js";
+import type { PermissionDecision, PermissionRequest, UserQuestion } from "../src/harness/prompts.js";
+import type { HarnessSession } from "../src/harness/session.js";
 import type { UsageSnapshot } from "../src/usageStore.js";
 import { App, InkUiStore, connectSession } from "../src/ui/ink/App.js";
 import { InputBox, inputCursorOffset } from "../src/ui/ink/InputBox.js";
@@ -76,13 +76,14 @@ async function press(stdin: { write(data: string): void }, data: string): Promis
 
 class FakeSession {
   readonly sent: string[] = [];
-  readonly listeners: ((event: UiEvent) => void)[] = [];
+  readonly listeners: ((event: HarnessEvent) => void)[] = [];
   isBusy = false;
   totalCostUsd = 0;
   currentModel: string | undefined = "claude-test";
-  currentPermissionMode: PermissionMode | undefined = "default";
-  sessionId: string | undefined = "s1";
-  readonly start = vi.fn(() => undefined);
+  currentPermissionMode: PermissionMode = "default";
+  sessionId = "s1";
+  readonly start = vi.fn(async (_resume?: string) => undefined);
+  readonly compact = vi.fn(async (_instruction?: string) => undefined);
   readonly setPermissionMode = vi.fn(async (_mode: PermissionMode) => undefined);
   readonly interrupt = vi.fn(async () => undefined);
   readonly close = vi.fn(async () => {
@@ -92,7 +93,7 @@ class FakeSession {
   readonly listModels = vi.fn(async () => []);
   readonly replace = vi.fn(async (_resume?: string) => undefined);
 
-  onEvent(listener: (event: UiEvent) => void): void {
+  onEvent(listener: (event: HarnessEvent) => void): void {
     this.listeners.push(listener);
   }
 
@@ -100,18 +101,19 @@ class FakeSession {
     this.sent.push(text);
   }
 
-  emit(event: UiEvent): void {
+  emit(event: HarnessEvent): void {
     for (const listener of this.listeners) {
       listener(event);
     }
   }
 
-  asSession(): Session {
-    return this as unknown as Session;
+  asSession(): HarnessSession {
+    return this as unknown as HarnessSession;
   }
 }
 
 const SNAPSHOT: UsageSnapshot = { startingCreditUsd: 100, spentUsd: 0.5 };
+const ZERO_USAGE = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
 function renderApp(
   overrides: {
@@ -183,12 +185,32 @@ describe("Transcript", () => {
   });
 
   it("history 항목은 머리말 아래에 이전 대화 줄을 그린다", () => {
-    const state = reduceTranscript(initialTranscript, { type: "history", lines: ["> 이전 입력", "", "이전 응답"] });
+    const at = "2026-12-15T00:00:00.000Z";
+    const state = reduceTranscript(initialTranscript, {
+      type: "history",
+      entries: [
+        { type: "user", id: "u1", at, text: "이전 입력", source: "human" },
+        { type: "assistant", id: "a1", at, text: "이전 응답" },
+      ],
+    });
 
     const { lastFrame } = render(<Transcript state={state} />);
     const text = plainFrame(lastFrame);
 
     expect(text).toContain(`${HISTORY_HEADER}\n> 이전 입력\n\n이전 응답`);
+  });
+
+  it("서브에이전트 묶음 줄 아래에 그 도구 줄을 빈 줄 없이 들여 그린다", () => {
+    const state = [
+      { type: "agent_start", agentId: "a1", description: "코드 찾기", agentType: "Explore" },
+      { type: "tool_start", toolUseId: "t1", name: "Read", summary: "a.ts", input: {}, agentId: "a1" },
+      { type: "agent_start", agentId: "a2", description: "더 찾기", agentType: "Explore", parentAgentId: "a1" },
+      { type: "tool_start", toolUseId: "t2", name: "Grep", summary: "foo", input: {}, agentId: "a2" },
+    ].reduce<TranscriptState>((acc, event) => reduceTranscript(acc, event as HarnessEvent), initialTranscript);
+
+    const { lastFrame } = render(<Transcript state={state} />);
+
+    expect(plainFrame(lastFrame)).toContain("⏺ Explore(코드 찾기)\n  ⎿ Read(a.ts)\n  ⏺ Explore(더 찾기)\n    ⎿ Grep(foo)");
   });
 
   describe("응답 대기 표시", () => {
@@ -235,7 +257,7 @@ describe("Transcript", () => {
   });
 
   describe("진행 표시 줄", () => {
-    const editStart: UiEvent = {
+    const editStart: HarnessEvent = {
       type: "tool_start",
       toolUseId: "t1",
       name: "Edit",
@@ -880,7 +902,7 @@ describe("App", () => {
     const { session, frame } = renderApp({ recordUsage });
 
     session.totalCostUsd = 0.25;
-    session.emit({ type: "turn_result", costUsd: 0.25, totalCostUsd: 0.25, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.25, totalCostUsd: 0.25, isError: false });
 
     await vi.waitFor(() => expect(frame()).toContain("세션 $0.2500 · 크레딧 잔여 추정 $90.00"));
     expect(recordUsage).toHaveBeenCalledWith(0.25);
@@ -892,7 +914,7 @@ describe("App", () => {
     });
     const { session, frame } = renderApp({ recordUsage });
 
-    session.emit({ type: "turn_result", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
 
     await vi.waitFor(() => expect(frame()).toContain("오류: 사용량을 기록하지 못했습니다: 디스크 가득"));
   });
@@ -958,7 +980,7 @@ describe("App", () => {
 
     await vi.waitFor(() => expect(frame()).toContain("~/repo  main"));
     branch = "feat/x";
-    session.emit({ type: "turn_result", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
 
     await vi.waitFor(() => expect(frame()).toContain("~/repo  feat/x"));
     expect(readWorkspace).toHaveBeenCalledTimes(2);
@@ -983,9 +1005,9 @@ describe("App", () => {
 
     await vi.waitFor(() => expect(frame()).toContain("처리 중… ("));
     expect(store.getSnapshot().transcript.turn).toBeDefined();
-    session.emit({ type: "token_usage", inputTokens: 1500, outputTokens: 40 });
+    session.emit({ type: "token_usage", input: 1000, cacheRead: 400, cacheWrite: 100, output: 40 });
     await vi.waitFor(() => expect(frame()).toContain("↑ 1.5k · ↓ 40 토큰"));
-    session.emit({ type: "turn_result", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
 
     await vi.waitFor(() => expect(frame()).not.toContain("Esc 중단"));
   });
@@ -1267,7 +1289,7 @@ describe("App", () => {
     );
     const { session, frame } = renderApp({ recordUsage });
 
-    session.emit({ type: "turn_result", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
+    session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
     session.emit({ type: "error", message: "다음 오류" });
     await vi.waitFor(() => expect(recordUsage).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1331,10 +1353,26 @@ describe("createInkUi", () => {
       recordUsage: async () => SNAPSHOT,
     });
     expect(session.start).toHaveBeenCalledTimes(1);
+    expect(session.start).toHaveBeenCalledWith(undefined);
     await session.close();
 
     await expect(running).resolves.toBeUndefined();
     expect(output()).toContain("세션 ID: s1");
+  });
+
+  it("run은 실행 옵션의 resume으로 세션을 시작한다", async () => {
+    const { stdin, stdout } = createStreams();
+    const session = new FakeSession();
+    const ui = createInkUi({ stdin, stdout });
+
+    const running = ui.run(session.asSession(), {
+      commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT },
+      recordUsage: async () => SNAPSHOT,
+      resume: "abc",
+    });
+    expect(session.start).toHaveBeenCalledWith("abc");
+    await session.close();
+    await running;
   });
 
   it("터미널에서는 실제 커서를 입력창 커서 칸에 보여 한글 IME 조합 글자가 입력창에 뜬다", async () => {

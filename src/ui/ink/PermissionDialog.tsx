@@ -1,6 +1,6 @@
 import { Box, Text, useInput } from "ink";
 import { useReducer, useRef } from "react";
-import type { PermissionDecision, PermissionRequest } from "../../types.js";
+import type { PermissionDecision, PermissionRequest } from "../../harness/prompts.js";
 import { parseDecision, parsePlanDecision } from "../plain.js";
 
 interface Choice {

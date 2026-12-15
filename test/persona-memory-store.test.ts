@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { emptyMemoryFile } from "../src/persona/memory/experience.js";
 import type { Experience, MemoryFile, TrackedSession } from "../src/persona/memory/experience.js";
-import { loadMemories, memoriesPath, saveMemories } from "../src/persona/memory/memoryStore.js";
+import { findPersonaBySession, loadMemories, memoriesPath, saveMemories } from "../src/persona/memory/memoryStore.js";
 
 function experience(id: string): Experience {
   return {
@@ -111,5 +111,39 @@ describe("memoryStore", () => {
     await expect(saveMemories("yuri", withExperiences("a"), dir)).rejects.toThrow("기억 파일 잠금");
     await expect(access(memoriesPath("yuri", dir))).rejects.toThrow();
   }, 10_000);
-});
 
+  describe("findPersonaBySession", () => {
+    const tracked = (sessionId: string): TrackedSession => ({
+      sessionId,
+      cwd: "/work",
+      cursor: null,
+      failures: 0,
+      lastSeenAt: "2026-12-01T00:00:00.000Z",
+      lastReadAt: null,
+      recordedUntil: "2026-12-01T00:00:00.000Z",
+    });
+
+    async function writeMemories(name: string, sessionIds: string[]): Promise<void> {
+      await writeFile(memoriesPath(name, dir), JSON.stringify({ ...emptyMemoryFile(), sessions: sessionIds.map(tracked) }));
+    }
+
+    it("그 세션 id를 등록한 인격 기억 파일의 인격 이름을 돌려준다", async () => {
+      await writeMemories("rapi", ["s-other"]);
+      await writeMemories("yuri", ["s-1", "s-2"]);
+      expect(await findPersonaBySession("s-2", dir)).toBe("yuri");
+    });
+
+    it("등록한 인격이 없거나 폴더가 없으면 undefined", async () => {
+      await writeMemories("yuri", ["s-1"]);
+      expect(await findPersonaBySession("s-9", dir)).toBeUndefined();
+      expect(await findPersonaBySession("s-1", join(dir, "missing"))).toBeUndefined();
+    });
+
+    it("깨진 기억 파일은 건너뛰고 옮기지 않는다", async () => {
+      await writeFile(memoriesPath("broken", dir), "{");
+      await writeMemories("yuri", ["s-1"]);
+      expect(await findPersonaBySession("s-1", dir)).toBe("yuri");
+      await access(memoriesPath("broken", dir));
+    });
+  });
+});
