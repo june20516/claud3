@@ -1,4 +1,4 @@
-# claud3 GUI 전체 UI와 레이아웃
+# GUI 전체 UI와 레이아웃
 
 `requirements.md`의 기능을 어떤 창과 영역에 둘지 정한다. 화면별 세부(요소, 동작, 상태)는 `screens/*.md`에서 정한다.
 
