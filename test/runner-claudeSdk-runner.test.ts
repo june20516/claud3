@@ -351,7 +351,7 @@ describe("createClaudeSdkRunner", () => {
       sdk.nextResult = sdkMessage({ type: "result", subtype: "error_during_execution", is_error: true, total_cost_usd: 0 });
       session.send({ text: "a", source: "human" });
       await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
-      expect(events.map((event) => event.type)).toEqual(["runner_state", "error", "turn_end"]);
+      expect(events.map((event) => event.type).filter((type) => type !== "model_reported")).toEqual(["runner_state", "error", "turn_end"]);
       expect(ofType(events, "error")[0]?.message).toContain("SDK 메시지를 읽지 못했습니다");
       expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true, usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } });
       expect(ofType(events, "turn_end")[0]).not.toHaveProperty("disconnected");
@@ -360,6 +360,22 @@ describe("createClaudeSdkRunner", () => {
       await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
       expect(sdk.last.prompts).toEqual(["a", "b"]);
       expect(ofType(events, "turn_end")[1]).toMatchObject({ isError: false });
+    });
+  });
+
+  describe("보고된 모델", () => {
+    it("init의 모델을 model_reported로 알리고, 같은 모델이면 다시 내지 않는다", async () => {
+      const { session, events } = setup();
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+      expect(ofType(events, "model_reported")).toEqual([{ type: "model_reported", model: "m" }]);
+
+      await session.setModel("sonnet");
+      session.send({ text: "c", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(3));
+      expect(ofType(events, "model_reported").map((event) => event.model)).toEqual(["m", "sonnet"]);
     });
   });
 
@@ -373,7 +389,8 @@ describe("createClaudeSdkRunner", () => {
       await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
       expect(session.state()).toEqual({ runnerId: "claude-sdk", value: { sdkSessionId: "s1" } });
       expect(ofType(events, "runner_state")).toHaveLength(1);
-      expect(events.findIndex((event) => event.type === "runner_state")).toBe(0);
+      expect(events.findIndex((event) => event.type === "runner_state")).toBe(1);
+      expect(events[0]).toEqual({ type: "model_reported", model: "m" });
       expect(sdk.calls).toHaveLength(1);
     });
 
@@ -712,6 +729,16 @@ describe("createClaudeSdkRunner", () => {
   });
 
   describe("재연결", () => {
+    it("다시 연결할 때는 init이 보고한 모델이 아니라 요청한 모델을 넘긴다", async () => {
+      const { sdk, session, events } = setup();
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      sdk.failOnNextInput(new Error("process died"));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      expect(sdk.calls[1]?.options).not.toHaveProperty("model");
+    });
+
     it("반복이 던지면 error를 내고 SDK 세션 id로 한 번 다시 연다(새 harness 서버 인스턴스)", async () => {
       const { sdk, session, events } = setup();
       session.send({ text: "a", source: "human" });

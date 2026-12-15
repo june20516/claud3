@@ -705,6 +705,34 @@ describe("모델·압축", () => {
     expect(runner.last.params.model).toBe("claude-sonnet-5-5");
   });
 
+  it("실행기가 보고한 모델(model_reported)은 currentModel에 보이고 화면 이벤트로는 내지 않는다. 재연결에는 요청한 모델을 넘긴다", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    expect(session.currentModel).toBeUndefined();
+    runner.last.emit({ type: "model_reported", model: "claude-opus-5-5" });
+    await tick();
+    expect(session.currentModel).toBe("claude-opus-5-5");
+    expect(events.some((event) => (event.type as string) === "model_reported")).toBe(false);
+
+    await session.replace();
+    expect(runner.last.params).not.toHaveProperty("model");
+  });
+
+  it("setModel 뒤에는 요청한 모델을 보이다가 실행기가 보고하면 그 모델로 바꾼다", async () => {
+    const { runner, session } = setup({ model: "opus" });
+    await session.start();
+    runner.last.emit({ type: "model_reported", model: "claude-opus-5-5" });
+    await tick();
+    await session.setModel("sonnet");
+    expect(session.currentModel).toBe("sonnet");
+    expect(session.requestedModel).toBe("sonnet");
+    runner.last.emit({ type: "model_reported", model: "claude-sonnet-5-5" });
+    await tick();
+    expect(session.currentModel).toBe("claude-sonnet-5-5");
+    await session.replace();
+    expect(runner.last.params.model).toBe("sonnet");
+  });
+
   it("listModels는 실행기 목록을 돌려준다", async () => {
     const { session } = setup();
     await session.start();

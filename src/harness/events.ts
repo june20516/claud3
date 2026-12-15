@@ -52,13 +52,15 @@ export type RunnerEvent =
       disconnected?: true;
     }
   /** 실행기 상태(이어가기용)가 바뀌었음을 알린다 */
-  | { type: "runner_state" };
+  | { type: "runner_state" }
+  /** 실제로 쓰는 모델(SDK init 등)이 바뀌었음을 알린다. 하네스는 상태 줄·`/model`에 보인다 */
+  | { type: "model_reported"; model: string };
 
 /** 화면이 받는 이벤트 */
 export type HarnessEvent =
   | { type: "session_start"; sessionId: string; runner: string; model: string }
   | { type: "input"; entryId: string; text: string; source: "human" | "injected" }
-  | Exclude<RunnerEvent, { type: "turn_end" | "runner_state" }>
+  | Exclude<RunnerEvent, { type: "turn_end" | "runner_state" | "model_reported" }>
   | { type: "todo_update"; items: { text: string; status: TodoStatus }[] }
   | {
       type: "turn_result";

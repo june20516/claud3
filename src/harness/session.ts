@@ -86,7 +86,10 @@ export class HarnessSession {
 
   private currentSessionId: string;
   private mode: PermissionMode;
+  /** 사용자가 요청한 모델. 실행기를 열 때 넘긴다 */
   private model: string | undefined;
+  /** 실행기가 실제로 쓴다고 보고한 모델. 화면에 보이기만 한다 */
+  private reportedModel: string | undefined;
   private accumulatedCostUsd: number;
   private connection: Connection | undefined;
   private recordTarget: RecordTarget;
@@ -126,7 +129,13 @@ export class HarnessSession {
     return this.mode;
   }
 
+  /** 실행기가 보고한 모델, 없으면 요청한 모델 */
   get currentModel(): string | undefined {
+    return this.reportedModel ?? this.model;
+  }
+
+  /** 사용자가 요청한 모델(`--model`·`/model`). 없으면 실행기 기본값 */
+  get requestedModel(): string | undefined {
     return this.model;
   }
 
@@ -181,6 +190,8 @@ export class HarnessSession {
     const runnerSession = this.requireIdleConnection();
     await runnerSession.setModel(model);
     this.model = model;
+    // 다음 보고(실행기의 init 등)까지는 요청한 모델을 보인다.
+    this.reportedModel = undefined;
   }
 
   async listModels(): Promise<ModelOption[]> {
@@ -471,6 +482,9 @@ export class HarnessSession {
         return;
       case "turn_end":
         this.finishTurn(event);
+        return;
+      case "model_reported":
+        this.reportedModel = event.model;
         return;
       case "runner_state": {
         const state = this.connection?.runnerSession.state();

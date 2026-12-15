@@ -27,6 +27,7 @@ function createContext(overrides: Partial<CommandContext["session"]> = {}) {
     isBusy: false,
     totalCostUsd: 1.23456,
     currentModel: "claude-a" as string | undefined,
+    requestedModel: undefined as string | undefined,
     sessionId: "sess-1",
     setModel: vi.fn(async (_model: string) => {}),
     listModels: vi.fn(async () => MODELS),
@@ -110,6 +111,12 @@ describe("runCommand", () => {
         "바꾸려면: /model <ID>",
       ].join("\n"),
     ]);
+  });
+
+  it("보고된 모델이 목록의 별칭과 달라도 요청한 모델에 *를 붙인다", async () => {
+    const { context, printed } = createContext({ currentModel: "claude-b-20261201", requestedModel: "claude-b" });
+    await runCommand(command("model"), context);
+    expect(printed[0]?.split("\n").slice(0, 3)).toEqual(["현재 모델: claude-b-20261201", "  claude-a  A — 첫째", "* claude-b  B — 둘째"]);
   });
 
   it("현재 모델이 없으면 기본값으로 표시한다", async () => {

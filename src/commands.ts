@@ -27,6 +27,7 @@ export interface CommandContext {
     | "isBusy"
     | "totalCostUsd"
     | "currentModel"
+    | "requestedModel"
     | "sessionId"
     | "setModel"
     | "listModels"
@@ -166,7 +167,9 @@ async function formatModelList(session: CommandContext["session"]): Promise<stri
   const lines = [`현재 모델: ${session.currentModel ?? "기본값"}`];
   try {
     for (const model of await session.listModels()) {
-      const marker = model.id === session.currentModel ? "*" : " ";
+      // 보고된 모델은 전체 id라 목록의 별칭과 다를 수 있어, 요청한 모델과도 비교한다.
+      const isCurrent = model.id === session.currentModel || model.id === session.requestedModel;
+      const marker = isCurrent ? "*" : " ";
       const description = model.description === undefined ? "" : ` — ${model.description}`;
       lines.push(`${marker} ${model.id}  ${model.label}${description}`);
     }

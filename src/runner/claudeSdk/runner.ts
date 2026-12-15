@@ -110,7 +110,10 @@ class ClaudeSdkSession implements RunnerSession {
   private sdkSessionId: string | undefined;
   /** 마지막 result의 modelUsage 누적값. 다시 연결할 때와 이어가기 상태에 쓴다 */
   private modelUsageBaseline: UsageByModel | undefined;
+  /** 요청한 모델. 연결(재연결 포함)마다 SDK 옵션에 넣는다 */
   private model: string | undefined;
+  /** SDK init이 보고한 실제 모델 */
+  private reportedModel: string | undefined;
   /** 지금 연결의 SDK 권한 모드 */
   private sdkMode: SdkPermissionMode = "default";
   /** 마지막으로 보낸 입력. UserPromptSubmit 훅이 사람 입력인지 가린다 */
@@ -253,7 +256,7 @@ class ClaudeSdkSession implements RunnerSession {
     this.emit({
       type: "turn_end",
       usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
-      model: this.model ?? "",
+      model: this.reportedModel ?? this.model ?? "",
       isError: true,
       ...(disconnected ? { disconnected: true as const } : {}),
     });
@@ -331,7 +334,10 @@ class ClaudeSdkSession implements RunnerSession {
 
   private handleMessage(message: SDKMessage): void {
     if (message.type === "system" && message.subtype === "init") {
-      this.model = message.model;
+      if (message.model !== this.reportedModel) {
+        this.reportedModel = message.model;
+        this.emit({ type: "model_reported", model: message.model });
+      }
       if (message.session_id !== this.sdkSessionId) {
         this.sdkSessionId = message.session_id;
         this.emit({ type: "runner_state" });
