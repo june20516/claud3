@@ -6,6 +6,7 @@ import {
 } from "./permissionModes.js";
 import { NO_PERSONA_MESSAGE } from "./persona/condition/report.js";
 import type { PersonaCreateIo } from "./persona/create.js";
+import type { PersonaGrowth } from "./persona/growth/commands.js";
 import type { PersonaRelationship } from "./persona/relationship/review.js";
 import type { Session } from "./session.js";
 import type { SessionListItem } from "./sessionList.js";
@@ -13,7 +14,7 @@ import { remainingCreditUsd } from "./usageStore.js";
 import type { UserQuestionPrompter } from "./types.js";
 import type { UsageSnapshot } from "./usageStore.js";
 
-const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship"] as const;
+const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship", "growth"] as const;
 type CommandName = (typeof COMMAND_NAMES)[number];
 
 export type ParsedInput =
@@ -52,6 +53,8 @@ export interface CommandContext {
   createConditionSheet?: (name: string, io: PersonaCreateIo) => Promise<void>;
   /** 인격과의 관계 보기·검토·다시 계산. 인격을 켰을 때만 main이 제공한다. */
   relationship?: Pick<PersonaRelationship, "report" | "review" | "recompute">;
+  /** 인격 성장 기록 보기. 인격을 켰을 때만 main이 제공한다. */
+  growth?: Pick<PersonaGrowth, "report" | "undo">;
   /** 이 명령의 중단 신호. 화면이 명령마다 만들고 Esc로 abort한다. */
   commandSignal?: AbortSignal;
 }
@@ -79,6 +82,7 @@ export const HELP_TEXT = [
   "  /relationship    인격과의 관계 수치·단계 (인격을 켰을 때)",
   "  /relationship review     대기 중인 관계 단계 제안 보기",
   "  /relationship recompute  관계를 지금 규칙으로 처음부터 다시 계산",
+  "  /growth         인격이 자라 온 기록 (인격을 켰을 때)",
   "  그 밖의 /…       플러그인 스킬 등으로 Claude에게 그대로 전달 (예: /suberpower:brainstorming)",
   "키",
   "  Enter            보내기 · 줄 끝에 \\ 를 붙이고 Enter: 여러 줄 입력",
@@ -257,6 +261,34 @@ async function runRelationship(context: CommandContext, argument: string): Promi
   }
 }
 
+async function runGrowth(context: CommandContext, argument: string): Promise<void> {
+  const { session, print, askQuestions, growth, commandSignal } = context;
+  if (growth === undefined) {
+    print(NO_PERSONA_MESSAGE);
+    return;
+  }
+  const action = argument.trim();
+  if (action === "") {
+    print(growth.report());
+    return;
+  }
+  // 숨은 비상구(spec 4.6): 도움말·사용법에 내지 않는다.
+  const [verb, changeId] = action.split(/\s+/);
+  if (verb !== "undo" || changeId === undefined) {
+    print("사용법: /growth");
+    return;
+  }
+  if (session.isBusy) {
+    print(BUSY_MESSAGE);
+    return;
+  }
+  if (askQuestions === undefined) {
+    print("이 화면에서는 성장 질문을 쓸 수 없습니다");
+    return;
+  }
+  await growth.undo(changeId, { ask: askQuestions, print, signal: commandSignal ?? new AbortController().signal });
+}
+
 /** 인자 없는 /resume. 지금 세션을 뺀 목록에서 골라 이동한다. 화면이 고르기를 지원하지 않으면 사용법을 보인다. */
 async function pickAndResume(context: CommandContext): Promise<void> {
   const { session, print, listSessions, pickSession } = context;
@@ -367,6 +399,9 @@ export async function runCommand(
       return;
     case "relationship":
       await runRelationship(context, argument);
+      return;
+    case "growth":
+      await runGrowth(context, argument);
       return;
   }
 }
