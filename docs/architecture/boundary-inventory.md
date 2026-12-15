@@ -8,8 +8,8 @@
 | 2 | 이벤트에 없는 것 | — | 생각(thinking), 서브에이전트 소속(`parent_tool_use_id`, probe에서 메인 도구 줄과 섞임 확인), 작업 이벤트(`task_*`), 입력 이미지, 인격 표시(별도 구독) | 하네스 이벤트에 넣음 |
 | 3 | `src/events.ts` | SDK 메시지 → `UiEvent` | 통째로 SDK 형식 | SDK 실행기 안으로(실행기 어댑터) |
 | 4 | `src/session.ts` | 루프 수명, 입력, 중단, 모델, 권한 모드, 재연결, resume | 공개 API에 `ModelInfo`·`PermissionMode`, resume은 SDK 세션 id, `/compact`는 SDK 명령 문자열로 보냄 | 하네스 세션(경계 위) + SDK 실행기(아래)로 나눔 |
-| 5 | 권한 | `PermissionRequest`·`Decision`은 대체로 중립 | "항상 허용"을 SDK가 설정 파일에 씀, 계획 승인은 `ExitPlanMode` 도구 이름에 기댐 | 규칙 판단은 하네스(결정됨), 계획 승인은 아래 질문 |
-| 6 | 사용자 질문 | `UserQuestion*`은 중립 | `AskUserQuestion` 도구 이름에 기댐 | 아래 질문 |
+| 5 | 권한 | `PermissionRequest`·`Decision`은 대체로 중립 | "항상 허용"을 SDK가 설정 파일에 씀, 계획 승인은 `ExitPlanMode` 도구 이름에 기댐 | 규칙 판단은 하네스, 계획 승인은 하네스 도구(결정됨) |
+| 6 | 사용자 질문 | `UserQuestion*`은 중립 | `AskUserQuestion` 도구 이름에 기댐 | 하네스 도구(결정됨) |
 | 7 | `src/persona/runtime.ts` | 인격 훅 | SDK `HookCallback` 타입, 이벤트 `UserPromptSubmit`·`PostToolUse(Failure)`·`Stop`·`PreCompact`·`SessionEnd`, 결과를 `additionalContext`로 넣음 | 하네스 훅 지점에 붙음. 지점에 "맥락 더하기"가 필요 |
 | 8 | 기억 기록기 | 세션 기록을 읽어 경험을 남김 | `getSessionMessages`로 SDK 기록을 읽음 | 하네스 세션 기록을 읽음(결정됨) |
 | 9 | `src/persona/oneShot.ts` | 인격 판단·기록·생성용 짧은 호출 | SDK `query()`에 도구를 막고 `structured_output` | 루프가 필요 없는 호출. 아래 질문 |
