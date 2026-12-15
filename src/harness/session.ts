@@ -358,7 +358,11 @@ export class HarnessSession {
       ...(resume === undefined ? {} : { resume }),
       callbacks: {
         canUseTool: (request) => this.permissionGate.decide(request),
-        hook: (_point, input) => this.hooks.run(input, hooksAbort.signal),
+        hook: async (point, input) => {
+          // 교체된 옛 연결의 Stop이면 지금 세션의 글을 건드리지 않는다.
+          if (point === "Stop" && this.connection?.hooksAbort === hooksAbort) await this.recordMainTextBeforeStop();
+          return this.hooks.run(input, hooksAbort.signal);
+        },
         hookTimeoutMs: (point) => this.hooks.timeoutMs(point),
       },
     });
@@ -569,6 +573,15 @@ export class HarnessSession {
       return;
     }
     this.deliverNextPending();
+  }
+
+  /**
+   * Stop 훅은 turn_end보다 먼저 온다. 훅 처리기(기억 기록 등)가 이번 응답을 읽도록
+   * 본 대화의 모은 글을 먼저 기록하고 쓰기가 끝나길 기다린다.
+   */
+  private async recordMainTextBeforeStop(): Promise<void> {
+    this.flushText(undefined);
+    await this.writer?.flush();
   }
 
   private deliverNextPending(): void {

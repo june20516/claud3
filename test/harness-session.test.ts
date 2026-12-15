@@ -85,6 +85,8 @@ class FakeRecordStore implements RecordStore {
   readonly written: WrittenRecord[] = [];
   readonly saved = new Map<string, SessionRecord>();
   failAppend = false;
+  /** writer.flush가 불릴 때 */
+  onFlush: () => void = () => {};
 
   create(header: RecordHeader): RecordWriter {
     return this.writer(header, false);
@@ -128,7 +130,9 @@ class FakeRecordStore implements RecordStore {
         if (this.failAppend) throw new Error("디스크가 가득 찼어요");
         record.entries.push(entry);
       },
-      flush: async () => {},
+      flush: async () => {
+        this.onFlush();
+      },
     };
   }
 }
@@ -647,6 +651,40 @@ describe("권한 모드와 훅", () => {
     const { callbacks } = runner.last.params;
     expect(callbacks.hookTimeoutMs?.("PreCompact")).toBe(20_000);
     expect(callbacks.hookTimeoutMs?.("Stop")).toBeUndefined();
+  });
+
+  it("Stop 훅을 부르기 전에 본 대화의 모은 글을 기록하고 쓰기를 마친다(Stop이 turn_end보다 먼저 온다)", async () => {
+    let seen: string[] = [];
+    let flushedBeforeHook = false;
+    let flushed = false;
+    const { runner, records, session } = setup({
+      hookHandlers: [
+        {
+          Stop: {
+            run: async () => {
+              seen = entriesOf(records.last.entries, "assistant").map((entry) => entry.text);
+              flushedBeforeHook = flushed;
+              return {};
+            },
+          },
+        },
+      ],
+    });
+    await session.start();
+    session.send("질문");
+    const writer = records.last;
+    runner.last.emit({ type: "text_delta", text: "마지막 답" }, { type: "text_delta", text: "이에요" });
+    await tick();
+    records.onFlush = () => {
+      flushed = true;
+    };
+    await runner.last.params.callbacks.hook("Stop", hookInput({ point: "Stop" }));
+    expect(seen).toEqual(["마지막 답이에요"]);
+    expect(flushedBeforeHook).toBe(true);
+
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(entriesOf(writer.entries, "assistant").map((entry) => entry.text)).toEqual(["마지막 답이에요"]);
   });
 
   it("훅 처리기가 던지면 경고하고 나머지 결과를 돌려준다", async () => {
