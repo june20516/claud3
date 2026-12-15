@@ -94,6 +94,8 @@ class ClaudeSdkSession implements RunnerSession {
   private query: SdkQuery;
   private mapper: EventMapper = createEventMapper();
   private busy = false;
+  /** 입력을 SDK에 실제로 넣은 뒤 turn_end 전까지. busy는 넣기 전(모드 변경 대기)도 포함한다 */
+  private turnInFlight = false;
   private closed = false;
   private sdkSessionId: string | undefined;
   private model: string | undefined;
@@ -134,7 +136,7 @@ class ClaudeSdkSession implements RunnerSession {
     this.enqueue(async () => {
       const ok = await this.applyPermissionMode();
       // auto에서 못 벗어나면 SDK가 canUseTool 없이 도구를 쓸 수 있다. 진행 중 턴을 멈춘다.
-      if (!ok && this.busy) await this.interrupt();
+      if (!ok && this.turnInFlight) await this.interrupt();
     });
   }
 
@@ -177,9 +179,13 @@ class ClaudeSdkSession implements RunnerSession {
     this.eventQueue.push(event);
   }
 
-  /** 작업 하나가 던져도 사슬이 끊기지 않게 error로 알리고 다음 작업으로 넘어간다. */
+  /** 작업 하나가 던져도 사슬이 끊기지 않게 error로 알리고 다음 작업으로 넘어간다. close 뒤 작업은 건너뛴다. */
   private enqueue(task: () => Promise<void>): void {
-    this.pending = this.pending.then(task).catch((error: unknown) => {
+    this.pending = this.pending
+      .then(async () => {
+        if (!this.closed) await task();
+      })
+      .catch((error: unknown) => {
       this.emit({ type: "error", message: errorText(error) });
     });
   }
@@ -193,6 +199,7 @@ class ClaudeSdkSession implements RunnerSession {
       const ok = await this.applyPermissionMode();
       if (this.closed || queue !== this.input) return;
       if (ok) {
+        this.turnInFlight = true;
         queue.push(message);
         return;
       }
@@ -318,7 +325,10 @@ class ClaudeSdkSession implements RunnerSession {
       return;
     }
     for (const event of events) {
-      if (event.type === "turn_end") this.busy = false;
+      if (event.type === "turn_end") {
+        this.busy = false;
+        this.turnInFlight = false;
+      }
       this.emit(event);
     }
   }
@@ -327,6 +337,7 @@ class ClaudeSdkSession implements RunnerSession {
   private handleConnectionLost(error: unknown, hasReconnected: boolean): void {
     const wasBusy = this.busy;
     this.busy = false;
+    this.turnInFlight = false;
     this.emit({ type: "error", message: errorText(error) });
     if (wasBusy) this.emitFailedTurnEnd();
     if (!hasReconnected && this.sdkSessionId !== undefined) {

@@ -469,6 +469,49 @@ describe("createClaudeSdkRunner", () => {
         sdk.release();
       });
 
+      it("모드 변경 대기 중 close하면 해제 뒤 SDK 호출과 입력이 나가지 않는다", async () => {
+        const { sdk, session, setMode } = setup();
+        let release: () => void = () => {};
+        sdk.last.setPermissionMode.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              release = resolve;
+            }),
+        );
+        setMode("auto");
+        session.send({ text: "a", source: "human" });
+        await vi.waitFor(() => expect(sdk.last.setPermissionMode).toHaveBeenCalledTimes(1));
+        setMode("plan");
+        session.permissionModeChanged();
+        await session.close();
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(sdk.last.setPermissionMode.mock.calls).toEqual([["auto"]]);
+        expect(sdk.last.prompts).toEqual([]);
+      });
+
+      it("입력을 아직 보내기 전이면 auto 이탈 실패에도 interrupt하지 않고, 이어지는 전달이 실패 turn_end로 닫는다", async () => {
+        const { sdk, session, events, setMode } = setup({ mode: "auto" });
+        let reject: (error: Error) => void = () => {};
+        sdk.last.setPermissionMode
+          .mockImplementationOnce(
+            () =>
+              new Promise<void>((_resolve, rejectPromise) => {
+                reject = rejectPromise;
+              }),
+          )
+          .mockRejectedValueOnce(new Error("still stuck"));
+        setMode("plan");
+        session.permissionModeChanged();
+        await vi.waitFor(() => expect(sdk.last.setPermissionMode).toHaveBeenCalledTimes(1));
+        session.send({ text: "a", source: "human" });
+        reject(new Error("stuck"));
+        await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+        expect(sdk.last.interrupt).not.toHaveBeenCalled();
+        expect(sdk.last.prompts).toEqual([]);
+        expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
+      });
+
       it("SDK 모드가 그대로면(default → plan) 부르지 않는다", async () => {
         const { sdk, session, setMode } = setup();
         setMode("plan");
