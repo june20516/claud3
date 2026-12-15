@@ -14,7 +14,7 @@
     "build": "tsc",
     "dev": "tsx src/main.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "promote": "bash scripts/promote.sh",
     "rollback": "bash scripts/rollback.sh"
   },

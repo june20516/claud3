@@ -1,4 +1,4 @@
-import type { HookInput } from "../src/harness/hooks.js";
+import type { ToolHookInput } from "../src/persona/turnEvents.js";
 import { describe, expect, it } from "vitest";
 import {
   bigramSimilarity,
@@ -11,11 +11,11 @@ import {
 
 const BASE = { sessionId: "s", cwd: "/tmp" };
 
-function success(toolName: string, toolInput: Record<string, unknown>): HookInput {
+function success(toolName: string, toolInput: Record<string, unknown>): ToolHookInput {
   return { ...BASE, point: "PostToolUse", toolName, toolInput, toolUseId: "u", toolResult: "" };
 }
 
-function failure(): HookInput {
+function failure(): ToolHookInput {
   return { ...BASE, point: "PostToolUseFailure", toolName: "Bash", toolInput: {}, toolUseId: "u", error: "x" };
 }
 

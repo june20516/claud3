@@ -78,7 +78,7 @@ function bashCommand(toolInput: unknown): string | undefined {
   return typeof command === "string" ? command : undefined;
 }
 
-type ToolHookInput = Extract<HookInput, { point: "PostToolUse" | "PostToolUseFailure" }>;
+export type ToolHookInput = Extract<HookInput, { point: "PostToolUse" | "PostToolUseFailure" }>;
 
 export function toolEvents(input: ToolHookInput): MoodEvent[] {
   if (input.point === "PostToolUseFailure") {
