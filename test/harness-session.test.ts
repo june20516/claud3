@@ -849,6 +849,30 @@ describe("교체와 닫기", () => {
     expect(ofType(events, "session_closed")).toHaveLength(1);
   });
 
+  it("session_start 리스너가 close하면 실행기 연결을 열지 않는다", async () => {
+    const { runner, events, session } = setup();
+    session.onEvent((event) => {
+      if (event.type === "session_start") void session.close();
+    });
+    await session.start();
+    await tick();
+    expect(runner.sessions).toHaveLength(0);
+    expect(ofType(events, "session_closed")).toHaveLength(1);
+  });
+
+  it("history 리스너가 close하면 이어가기 연결을 열지 않는다", async () => {
+    const { runner, records, events, session } = setup();
+    records.saved.set("s1", savedRecord(RUNNER_ID, { sdkSessionId: "sdk-1" }));
+    session.onEvent((event) => {
+      if (event.type === "history") void session.close();
+    });
+    await session.start("s1");
+    await tick();
+    expect(runner.sessions).toHaveLength(0);
+    expect(ofType(events, "session_start")).toHaveLength(0);
+    expect(ofType(events, "session_closed")).toHaveLength(1);
+  });
+
   it("replace 전에 모아 둔 글을 옛 기록에 쓴다", async () => {
     const { runner, records, session } = setup();
     await session.start();

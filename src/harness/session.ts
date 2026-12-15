@@ -304,6 +304,8 @@ export class HarnessSession {
       runner: this.deps.runner.id,
       model: this.model ?? "",
     });
+    // 리스너가 session_start를 받고 동기로 close했을 수 있다.
+    if (this.closed) return;
     const hooksAbort = new AbortController();
     const runnerSession = this.deps.runner.open({
       sessionId: this.currentSessionId,
