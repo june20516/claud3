@@ -22,7 +22,10 @@
 - 2: 생각, 서브에이전트 소속(`agentId`·`parentAgentId`), 할 일(`todo_update`)이 하네스 이벤트에 들어갔다.
 - 5·6: 계획 승인과 사용자 질문은 하네스 도구(`submit_plan`·`ask_user`)이고, SDK 내장 도구는 끈다.
 - 7: 인격 런타임은 하네스 훅 처리기(`hookHandlers`)만 낸다. SDK hooks 어댑터는 지웠다.
-- 8·11: 기억 기록기, `/resume` 목록, 이전 대화는 하네스 기록(`src/harness/record/`)을 읽는다. 예전 SDK 세션은 시작 때 백그라운드로 한 번 옮긴다(`migrateSdkSessions`).
+- 8·11: 기억 기록기, `/resume` 목록, 이전 대화는 하네스 기록(`src/harness/record/`)을 읽는다. 예전 SDK 세션은 시작 때마다 백그라운드로 옮긴다(`migrateSdkSessions`, 이미 옮긴 것은 건너뜀). 새로 옮기는 기록은 임시 파일에 다 쓴 뒤 rename하고, 기억 따라잡기는 옮기기가 끝난 뒤에 한다. 표시 파일(`.migrated.json`)의 캐시(SDK 파일 크기·수정 시각, 하네스 기록별 SDK 세션 id)로 시작 때 바뀐 파일만 읽는다.
+- 비용: 실행기가 `turn_end.usageByModel`(SDK `result.modelUsage`의 직전 누적값과의 차이, 서브에이전트·압축 포함)을 내고 하네스가 모델별 가격과 웹 검색 요청 비용으로 턴 비용을 낸다. 차이의 기준은 SDK 실행기 상태(`modelUsage`)에 두어 이어가기 뒤에도 쓴다.
+- 도구 결과: `tool_end.summary`는 화면용 한 줄, `tool_end.resultText`는 기록용 결과 글(앞 4,000자, `TOOL_RESULT_MAX_CHARS`)이다.
+- 모델: 실행기가 실제 모델을 `model_reported`로 알리고, 하네스는 상태 줄·`/model`용 보고된 모델과 재연결용 요청 모델을 따로 둔다.
 - 9: one-shot은 하네스 모델 호출 인터페이스(`src/harness/model/`)로 바로 간다.
 - 성장 도구는 SDK MCP 서버 대신 하네스 도구로 실행기에 들어간다.
 - SDK import는 `src/runner/claudeSdk/**`에만 있다. SDK 옵션과 `query` 주입은 `src/runner/claudeSdk/factory.ts`가 맡는다(`src/config.ts`는 지웠다).

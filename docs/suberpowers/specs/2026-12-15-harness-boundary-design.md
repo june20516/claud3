@@ -142,20 +142,20 @@ interface RunnerSession {
 |---|---|---|---|
 | `session_start` | `sessionId`, `runner`, `model` | 하네스 | `apiKeySource` 뺌 |
 | `history` | `entries: RecordEntry[]` | 하네스 | 미리 꾸민 줄 대신 기록 항목. 화면이 그린다 |
-| `input` | `entryId`, `text`, `source: "human" \| "injected"` | 하네스 | 새로. 서브에이전트 보고·작업 알림은 `injected` |
+| `input` | `entryId`, `text`, `source: "human" \| "injected"` | 하네스 | 새로. 서브에이전트 보고·작업 알림은 `injected`. SDK 실행기에서는 주입 입력을 기록하지 않음(SDK가 내부에서 처리) |
 | `text_delta` | `text`, `agentId?` | 실행기 | 서브에이전트 소속 |
 | `thinking_delta` | `text`, `agentId?` | 실행기 | 새로 |
 | `tool_start` | `toolUseId`, `name`, `summary`, `input`, `agentId?` | 실행기 | 소속 |
-| `tool_end` | `toolUseId`, `isError`, `summary`, `agentId?` | 실행기 | 소속 |
+| `tool_end` | `toolUseId`, `isError`, `summary`, `resultText?`, `agentId?` | 실행기 | 소속. `summary`는 화면용 한 줄, `resultText`는 기록용 결과 글(앞 4,000자) |
 | `agent_start` | `agentId`(부른 도구의 `toolUseId`), `description`, `agentType` | 실행기 | 새로 |
 | `agent_end` | `agentId`, `isError` | 실행기 | 새로 |
 | `todo_update` | `items: { text, status }[]` | 하네스(할 일 도구) | 새로 |
 | `token_usage` | `input`, `cacheRead`, `cacheWrite`, `output`(턴 누계, 받는 중이면 추정) | 실행기 | 캐시 토큰을 나눔(비용 추정용) |
-| `turn_result` | `usage`, `model`, `costUsd`(추정), `totalCostUsd`, `isError`, `errorMessage?` | 하네스 | 비용을 하네스가 계산 |
+| `turn_result` | `usage`, `model`, `costUsd`(추정), `totalCostUsd`, `isError`, `errorMessage?` | 하네스 | 비용을 하네스가 계산. 실행기 `turn_end`의 `usageByModel`(모델별 사용량, 서브에이전트·압축 포함)이 있으면 모델별 가격 + 웹 검색 요청당 $0.01, 없으면 `usage`×`model` 가격 |
 | `permission_mode` | `mode: PermissionMode`(하네스 타입) | 하네스 | SDK 타입 아님 |
 | `compact_start` / `compact_done` / `compact_failed` | 지금과 같음 | 실행기 | — |
 | `error` | `message` | 둘 다 | — |
-| `session_closed` | `sessionId`, `totalCostUsd` | 하네스 | — |
+| `session_closed` | `sessionId`, `totalCostUsd`, `resumable` | 하네스 | `resumable`: 기록 파일이 만들어진 세션만 이어가기 안내 |
 
 - `PermissionMode`는 하네스 타입 `"default" | "acceptEdits" | "plan" | "auto"`다. 문구·순환은 지금 `permissionModes.ts`를 따른다.
 - 인격 표시(기분·행동 줄)는 지금처럼 런타임 구독으로 따로 받는다. 이벤트로 합치는 일은 GUI spec에서 정한다.
@@ -215,7 +215,7 @@ interface HookOutcome { block?: { reason: string }; additionalContext?: string }
 |---|---|
 | `header` | `version: 1`, `sessionId`, `cwd`, `createdAt`, `persona?`, `runner: { id, state? }`, `migratedFrom?: "claude-sdk"` |
 | `runner_state` | `state` (실행기 상태가 바뀔 때. 마지막 값이 유효) |
-| `user` | `id`, `at`, `text`, `source: "human" \| "injected"` |
+| `user` | `id`, `at`, `text`, `source: "human" \| "injected"` (SDK 실행기에서는 주입 입력을 기록하지 않음. SDK가 내부에서 처리) |
 | `assistant` | `id`, `at`, `text`, `agentId?` |
 | `tool_call` | `id`, `at`, `toolUseId`, `name`, `input`, `agentId?` |
 | `tool_result` | `id`, `at`, `toolUseId`, `isError`, `text`(앞 4,000자), `agentId?` |
@@ -244,6 +244,8 @@ interface HookOutcome { block?: { reason: string }; additionalContext?: string }
 - 이미 하네스 기록이 있는 SDK 세션(어느 기록 머리의 `runner.state.sdkSessionId`가 그 id)은 건너뛴다. 새 구조에서 SDK 실행기가 만든 SDK 기록도 `sdk-ts`이기 때문이다.
 - 옮긴 기록: 세션 id = SDK 세션 id, 항목 id = SDK 메시지 uuid, 머리 `runner: { id: "claude-sdk", state: { sdkSessionId } }`, `migratedFrom: "claude-sdk"`. 메시지 변환은 지금 `sessionHistory.ts`·`segment.ts`의 해석을 그대로 쓴다. 인격은 같은 세션 id를 등록한 인격의 기억 파일에서 찾고, 없으면 비운다.
 - 표시 파일에는 옮긴 SDK 파일마다 마지막 uuid를 적는다. 옮긴 뒤 SDK 파일이 더 길어졌으면(예전 안정판으로 이어 쓴 경우) 뒤를 이어 붙인다.
+- 새로 옮기는 기록은 `<id>.jsonl.tmp`에 다 쓴 뒤 rename하고, 이어 붙이기는 쓰기 한 번으로 붙인다. 기억 따라잡기 등 다른 읽기가 반쯤 쓴 기록을 보지 않는다. `--persona`의 기억 따라잡기는 옮기기가 끝난 뒤에 시작한다.
+- 표시 파일은 캐시도 둔다: 옮긴 SDK 파일의 크기·수정 시각·cwd·하네스 주인 여부, 하네스 기록 파일별 SDK 세션 id(크기·수정 시각과 함께). 시작 때 바뀐 파일만 읽고, 캐시가 없거나 깨졌으면 전체를 읽는다.
 - 옮기기는 백그라운드로 돌고, 끝나기 전에 연 `/resume`은 "이전 대화를 옮기는 중이에요"와 함께 이미 옮긴 것만 보인다. 파일 하나가 실패하면 그 파일만 건너뛰고 다음 시작 때 다시 시도한다.
 - SDK 파일은 건드리지 않는다.
 
@@ -275,7 +277,10 @@ interface ModelClient {
 - 실행기를 열고 이벤트를 받아 기록을 쓰고, 비용을 계산하고, `HarnessEvent`로 내보낸다.
 - 턴 중 입력 보관(지금 `BUSY_MESSAGE` 동작), 재연결 뒤 대기 입력 취소.
 - 권한 콜백(6절)과 훅 분배(5절)를 실행기에 넘긴다.
-- 실행기 상태가 바뀌면 `runner_state` 항목을 쓴다.
+- 실행기 상태가 바뀌면 `runner_state` 항목을 쓴다. SDK 실행기의 상태는 `{ sdkSessionId, modelUsage? }`이고, `modelUsage`는 마지막 result의 모델별 누적값(이어가기 뒤 첫 턴 비용 차이의 기준)이다.
+- 실행기가 보고한 모델(`model_reported`)은 상태 줄·`/model`에 보이고, 재연결·교체 때 실행기에 넘기는 모델은 사용자가 요청한 모델이다.
+- Stop 훅을 부르기 전에 본 대화의 모은 글을 기록한다(Stop이 `turn_end`보다 먼저 온다).
+- `replace`는 옮겼는지(boolean)를 돌려주고, start·replace에 교체 세대를 두어 늦게 끝난 교체는 연결을 열지 않는다.
 - `/compact`는 `RunnerSession.compact`로 부른다(명령 문자열을 만드는 것은 SDK 실행기 몫).
 
 ## 12. 에러 처리
