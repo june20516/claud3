@@ -159,6 +159,14 @@ describe("runHookCommand", () => {
     await waitFor(() => !alive(join(dir, "pid")), 3000);
   });
 
+  it("리더가 끝난 뒤 파이프 유예 중에 시간 제한이 지나도 시간 초과로 보지 않습니다 (R96)", async () => {
+    const path = script("background.sh", `sleep 30 & echo $! > "${dir}/pid"; echo 끝`);
+    // 셸 시작에 수백 ms가 걸리므로 리더가 끝난 뒤, 파이프 유예(1초)가 끝나기 전에 시간 제한이 오도록 900ms로 둔다
+    const result = await runHookCommand(command(path), "{}", { ...runOpts(), timeoutMs: 900 });
+    expect(result).toEqual({ exitCode: 0, stdout: "끝\n", stderr: "", timedOut: false });
+    await waitFor(() => !alive(join(dir, "pid")), 3000);
+  });
+
   it("실행 파일이 없으면 종료 코드 없이 오류를 stderr로 돌려줍니다", async () => {
     const result = await runHookCommand(command(join(dir, "없음"), { args: [] }), "{}", runOpts());
     expect(result.exitCode).toBeNull();

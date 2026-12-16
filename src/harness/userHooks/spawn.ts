@@ -123,6 +123,9 @@ export function runHookCommand(spec: HookCommandSpec, stdin: string, opts: RunHo
         closePipes();
         return;
       }
+      // 리더는 시간 안에 끝났으므로 파이프를 기다리는 동안 시간 제한이 지나도 시간 초과로 보지 않는다.
+      // 그룹 정리(terminate의 SIGKILL 타이머)는 그대로 둔다
+      clearTimeout(timeoutTimer);
       // 정상 종료인데 손자가 파이프를 쥐고 있으면 잠깐만 기다리고, 모은 출력으로 끝낸 뒤 그룹을 정리한다
       pipeTimer = setTimeout(() => {
         finish(code);

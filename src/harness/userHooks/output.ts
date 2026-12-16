@@ -137,7 +137,7 @@ function plainStdoutIsContext(point: HookPoint): boolean {
   return point === "UserPromptSubmit" || point === "SessionStart";
 }
 
-/** 최상위 `decision: "block"`을 읽는 지점 */
+/** 최상위 `decision: "block"`을 읽는 지점. PreToolUse의 예전 최상위 decision은 `readLegacyPreToolUseDecision`이 따로 읽는다 */
 const TOP_LEVEL_BLOCK_POINTS: ReadonlySet<HookPoint> = new Set<HookPoint>([
   "UserPromptSubmit",
   "PostToolUse",
@@ -232,6 +232,23 @@ function readSpecificOutput(
   }
 }
 
+/** hookSpecificOutput에 permissionDecision이 있는지. 있으면 값과 상관없이 예전 최상위 decision보다 우선한다 */
+function hasSpecificPermissionDecision(specific: unknown): boolean {
+  return isRecord(specific) && specific.permissionDecision !== undefined;
+}
+
+/**
+ * PreToolUse의 예전(deprecated) 최상위 decision. Claude Code처럼 "block"은 deny, "approve"는 allow로 읽는다.
+ * 가져온 보호용 훅이 이 모양을 쓰므로 무시하면 도구가 그대로 실행된다
+ */
+function readLegacyPreToolUseDecision(output: Record<string, unknown>, outcome: HookOutcome, spec: HookCommandSpec): void {
+  if (output.decision === "block") {
+    outcome.permissionDecision = "deny";
+    outcome.block = { reason: truncate(stringField(output, "reason") || defaultBlockReason(spec)) };
+  }
+  if (output.decision === "approve") outcome.permissionDecision = "allow";
+}
+
 function interpretJson(
   point: HookPoint,
   output: Record<string, unknown>,
@@ -257,6 +274,10 @@ function interpretJson(
 
   if (isRecord(output.hookSpecificOutput)) {
     readSpecificOutput(point, output.hookSpecificOutput, outcome, unsupported, spec);
+  }
+
+  if (point === "PreToolUse" && !hasSpecificPermissionDecision(output.hookSpecificOutput)) {
+    readLegacyPreToolUseDecision(output, outcome, spec);
   }
 
   return unsupported.length > 0 ? { outcome, unsupportedFields: unsupported } : { outcome };

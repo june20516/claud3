@@ -222,6 +222,29 @@ describe("interpretHookResult: JSON 출력", () => {
     expect(json("PreToolUse", output("deny")).outcome).toEqual({ permissionDecision: "deny", block: { reason: "규칙" } });
   });
 
+  it("PreToolUse의 예전 최상위 decision block은 이유와 함께 deny, approve는 allow로 봅니다 (R92)", () => {
+    expect(json("PreToolUse", { decision: "block", reason: "rm 금지" }).outcome).toEqual({
+      permissionDecision: "deny",
+      block: { reason: "rm 금지" },
+    });
+    expect(json("PreToolUse", { decision: "block" }).outcome).toEqual({
+      permissionDecision: "deny",
+      block: { reason: "훅 명령이 막았습니다: ./hook.sh" },
+    });
+    expect(json("PreToolUse", { decision: "approve", reason: "괜찮음" }).outcome).toEqual({ permissionDecision: "allow" });
+  });
+
+  it("PreToolUse에 hookSpecificOutput.permissionDecision이 있으면 최상위 decision보다 우선합니다 (R92)", () => {
+    const specific = (permissionDecision: string) => ({ hookEventName: "PreToolUse", permissionDecision });
+    expect(json("PreToolUse", { decision: "block", reason: "x", hookSpecificOutput: specific("allow") }).outcome).toEqual({
+      permissionDecision: "allow",
+    });
+    expect(json("PreToolUse", { decision: "approve", hookSpecificOutput: specific("ask") }).outcome).toEqual({
+      permissionDecision: "ask",
+    });
+    expect(json("PreToolUse", { decision: "block", hookSpecificOutput: specific("defer") }).outcome).toEqual({});
+  });
+
   it("PreToolUse defer는 결정 없음으로 봅니다", () => {
     const outcome = json("PreToolUse", { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "defer" } }).outcome;
     expect(outcome).toEqual({});
