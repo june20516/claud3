@@ -98,6 +98,13 @@ describe("splitBashCommandLoose", () => {
     ["ls && (cd a && rm x)", ["ls", "cd a", "rm x"]],
     ['rm x && echo "abc', ["rm x", 'echo "abc']],
     ["&&", ["&&"]],
+    ["echo $(rm x)", ["echo $(rm x)", "rm x"]],
+    ["echo `rm x`", ["echo `rm x`", "rm x"]],
+    ["cat <(rm x) >(mv a b)", ["cat <(rm x) >(mv a b)", "rm x", "mv a b"]],
+    ['echo "$(a && b)"', ['echo "$(a && b)"', "a", "b"]],
+    ["echo $(a $(rm x))", ["echo $(a $(rm x))", "a $(rm x)", "rm x"]],
+    ["echo $(rm x", ["echo $(rm x", "rm x"]],
+    ["echo '$(rm x)'", ["echo '$(rm x)'"]],
   ])("%j", (command, expected) => {
     expect(splitBashCommandLoose(command)).toEqual(expected);
   });
@@ -207,6 +214,12 @@ describe("ruleMatches", () => {
     ["Bash(rm *)", bash("{ rm x; }"), "deny", true],
     ["Bash(rm *)", bash("ls && (cd a && rm x)"), "ask", true],
     ["Bash(rm *)", bash("(rm x)"), "allow", false],
+    ["Bash(rm *)", bash("echo $(rm x)"), "deny", true],
+    ["Bash(rm *)", bash("echo `rm x`"), "deny", true],
+    ["Bash(rm *)", bash("cat <(rm x)"), "deny", true],
+    ["Bash(rm *)", bash("echo $(ls && rm x)"), "ask", true],
+    ["Bash(rm *)", bash("echo '$(rm x)'"), "deny", false],
+    ["Bash(echo *)", bash("echo `rm x`"), "allow", false],
     ["Bash(rm *)", bash("{ rm x; }"), "allow", false],
     ["Bash", bash("npm test &&"), "allow", true],
     ["Bash(rm *)", { toolName: "Read", input: { file_path: "/p/rm" } }, "deny", false],

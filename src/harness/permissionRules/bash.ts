@@ -10,12 +10,30 @@ interface ScanResult {
   closed: boolean;
   /** 작은따옴표 밖에 명령 치환·프로세스 치환이 있는지 */
   hasSubstitution: boolean;
+  /** 맨 바깥 치환들의 본문(안쪽 치환은 본문 안에 그대로). 닫히지 않은 치환은 끝까지 */
+  substitutionBodies: string[];
 }
 
 /** 따옴표·치환 밖(맨 위)의 글자 위치를 차례로 알려 준다. 콜백이 돌려준 수만큼 글자를 더 건너뛴다. */
 function scanTopLevel(command: string, onTopLevel: (index: number) => number | void): ScanResult {
   const stack: Context[] = [];
   let hasSubstitution = false;
+  const substitutionBodies: string[] = [];
+  // 열려 있는 맨 바깥 치환: 여는 기호를 넣기 전 스택 길이와 본문 시작 위치
+  let outer: { stackLength: number; start: number } | undefined;
+
+  const openSubstitution = (context: Context, bodyStart: number): void => {
+    hasSubstitution = true;
+    if (outer === undefined) outer = { stackLength: stack.length, start: bodyStart };
+    stack.push(context);
+  };
+  const close = (index: number): void => {
+    stack.pop();
+    if (outer !== undefined && stack.length === outer.stackLength) {
+      substitutionBodies.push(command.slice(outer.start, index));
+      outer = undefined;
+    }
+  };
 
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
@@ -23,7 +41,7 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
     const context = stack.at(-1);
 
     if (context === "'") {
-      if (ch === "'") stack.pop();
+      if (ch === "'") close(i);
       continue;
     }
     if (ch === "\\") {
@@ -31,19 +49,17 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
       continue;
     }
     if (context === "`") {
-      if (ch === "`") stack.pop();
+      if (ch === "`") close(i);
       continue;
     }
     if (ch === "`") {
-      stack.push("`");
-      hasSubstitution = true;
+      openSubstitution("`", i + 1);
       continue;
     }
     if (context === '"') {
-      if (ch === '"') stack.pop();
+      if (ch === '"') close(i);
       else if (ch === "$" && next === "(") {
-        stack.push("(");
-        hasSubstitution = true;
+        openSubstitution("(", i + 2);
         i++;
       }
       continue;
@@ -54,20 +70,20 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
       continue;
     }
     if ((ch === "$" || ch === "<" || ch === ">") && next === "(") {
-      stack.push("(");
-      hasSubstitution = true;
+      openSubstitution("(", i + 2);
       i++;
       continue;
     }
     if (context === "(") {
       if (ch === "(") stack.push("(");
-      else if (ch === ")") stack.pop();
+      else if (ch === ")") close(i);
       continue;
     }
     const skip = onTopLevel(i);
     if (typeof skip === "number") i += skip;
   }
-  return { closed: stack.length === 0, hasSubstitution };
+  if (outer !== undefined) substitutionBodies.push(command.slice(outer.start));
+  return { closed: stack.length === 0, hasSubstitution, substitutionBodies };
 }
 
 /** index 위치에서 시작하는 구분자의 길이. 구분자가 아니면 0. */
@@ -95,6 +111,7 @@ interface RawSplit {
   closed: boolean;
   /** 맨 위에 서브셸 괄호 `(`·`)`가 있었는지 */
   hasSubshell: boolean;
+  substitutionBodies: string[];
 }
 
 /** 맨 위의 구분자와 서브셸 괄호에서 나눈다. 조각은 다듬기만 하고 빈 것도 남긴다. */
@@ -102,7 +119,7 @@ function splitRaw(command: string): RawSplit {
   const parts: string[] = [];
   let start = 0;
   let hasSubshell = false;
-  const { closed } = scanTopLevel(command, (i) => {
+  const { closed, substitutionBodies } = scanTopLevel(command, (i) => {
     const ch = command[i];
     const length = ch === "(" || ch === ")" ? 1 : separatorLength(command, i);
     if (length === 0) return;
@@ -112,7 +129,7 @@ function splitRaw(command: string): RawSplit {
     return length - 1;
   });
   parts.push(command.slice(start));
-  return { parts: parts.map((part) => part.trim()), closed, hasSubshell };
+  return { parts: parts.map((part) => part.trim()), closed, hasSubshell, substitutionBodies };
 }
 
 const BRACE_WORD = /^[{}](?:\s|$)/;
@@ -131,16 +148,22 @@ export function splitBashCommand(command: string): string[] | undefined {
 /**
  * deny·ask용 관대한 나누기. 서브셸 괄호에서도 나누고, 묶음의 `{`·`}`를 벗기고, 빈 조각은 버린다.
  * 닫히지 않은 따옴표가 있어도 그 앞까지 나눈 조각을 쓴다. 조각이 없으면 명령 전체 하나.
+ * 명령 치환·프로세스 치환 안의 명령도 재귀로 나눠 뒤에 덧붙인다.
  */
 export function splitBashCommandLoose(command: string): string[] {
-  const pieces = splitRaw(command)
-    .parts.map((part) => {
+  const { parts, substitutionBodies } = splitRaw(command);
+  const pieces = parts
+    .map((part) => {
       let piece = part;
       while (BRACE_WORD.test(piece)) piece = piece.slice(1).trim();
       return piece;
     })
     .filter((piece) => piece !== "");
-  return pieces.length > 0 ? pieces : [command.trim()];
+  const ownPieces = pieces.length > 0 ? pieces : [command.trim()];
+  const innerPieces = substitutionBodies
+    .filter((body) => body.trim() !== "")
+    .flatMap((body) => splitBashCommandLoose(body));
+  return [...ownPieces, ...innerPieces];
 }
 
 /** 작은따옴표 밖의 명령 치환(`$( )`·백틱)·프로세스 치환(`<( )`·`>( )`)이 있는지. */
