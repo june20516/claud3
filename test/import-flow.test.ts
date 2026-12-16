@@ -22,6 +22,7 @@ import {
   hookEntry,
   mcpEntry,
   memorySettings,
+  permissionEntry,
   put,
   rulebookEntry,
   skillEntry,
@@ -168,6 +169,9 @@ describe("runImportFlow", () => {
 
     const keep = io(["모두 가져오기", "내 것 유지"]);
     await runImportFlow(keep.io, deps([source]));
+    // diff 요약: 앱과 소스의 명령을 나란히 보인다(R81)
+    expect(output()).toContain("  앱: db-mine");
+    expect(output()).toContain("  소스: db-new");
     expect(keep.asked[1]?.options.map((option) => option.label)).toEqual(["내 것 유지", "소스 것으로"]);
     expect((await store.readMcp()).mcpServers.db).toEqual({ command: "db-mine" });
     expect(printed).toContain("가져옴 0 · 건너뜀 1 · 실패 0");
@@ -289,6 +293,113 @@ describe("runImportFlow", () => {
 
     expect(await exists(join(store.paths.skillsDir, "alpha"))).toBe(true);
     expect(await exists(join(store.paths.skillsDir, "beta"))).toBe(false);
+    expect(summary).toEqual({ outcome: "cancelled", imported: 1, skipped: 0, removed: 0, failed: [] });
+    expect(printed).toContain("가져옴 1 · 건너뜀 0 · 실패 0");
+  });
+
+  it("둘 다 바뀐 훅은 앱과 소스의 명령을 나란히 보인다", async () => {
+    const group = { matcher: "Bash", hooks: [{ type: "command" as const, command: "echo old" }] };
+    const source = fakeSource("a", sourceDir, [hookEntry("PreToolUse", group)]);
+    const first = source.entries[0] as FakeEntry;
+    await importDirectly(source, first);
+    await store.updateHooks((file) => {
+      const groups = file.hooks.PreToolUse ?? [];
+      file.hooks.PreToolUse = groups.map((candidate) => ({ ...candidate, hooks: [{ type: "command", command: "echo mine" }] }));
+      return file;
+    });
+    const changed = hookEntry("PreToolUse", { matcher: "Bash", hooks: [{ type: "command", command: "echo new" }] });
+    source.entries = [{ ...changed, item: { ...changed.item, id: first.item.id, name: first.item.name } }];
+
+    const { io: flowIo } = io(["항목별로 고르기", "내 것 유지"]);
+    await runImportFlow(flowIo, deps([source]));
+
+    expect(output()).toContain("  앱: PreToolUse (Bash) → echo mine");
+    expect(output()).toContain("  소스: PreToolUse (Bash) → echo new");
+  });
+
+  it("둘 다 바뀐 권한은 앱에만 있는 규칙과 소스에만 있는 규칙을 보인다", async () => {
+    const source = fakeSource("a", sourceDir, [permissionEntry({ allow: ["A", "B"], ask: [], deny: [] })]);
+    await importDirectly(source, source.entries[0] as FakeEntry);
+    await store.updatePermissions((file) => ({ ...file, allow: file.allow.filter((rule) => rule !== "B") }));
+    source.entries = [permissionEntry({ allow: ["A", "C"], ask: [], deny: ["D"] })];
+
+    const { io: flowIo } = io(["항목별로 고르기", "내 것 유지"]);
+    await runImportFlow(flowIo, deps([source]));
+
+    expect(output()).toContain("  소스에만: allow C, deny D");
+    expect(output()).toContain("  앱에서 빠짐: allow B");
+  });
+
+  it("둘 다 바뀐 스킬은 바뀐 파일 목록을 보인다", async () => {
+    const alpha = await skill("alpha", "처음");
+    const source = fakeSource("a", sourceDir, [alpha]);
+    await importDirectly(source, alpha);
+    await put(join(store.paths.skillsDir, "alpha", "mine.md"), "내 파일\n");
+    await put(join(sourceDir, "skills", "alpha", "extra.md"), "추가\n");
+    source.entries = [await skill("alpha", "바뀜")];
+
+    const { io: flowIo } = io(["항목별로 고르기", "내 것 유지"]);
+    await runImportFlow(flowIo, deps([source]));
+
+    expect(output()).toContain("  내용이 다른 파일: SKILL.md");
+    expect(output()).toContain("  앱에만: mine.md");
+    expect(output()).toContain("  소스에만: extra.md");
+  });
+
+  it("항목별에서 소스에서 바뀐 훅은 상태 문구와 명령을 보인다", async () => {
+    const group = { hooks: [{ type: "command" as const, command: "echo old" }] };
+    const source = fakeSource("a", sourceDir, [hookEntry("Stop", group)]);
+    const first = source.entries[0] as FakeEntry;
+    await importDirectly(source, first);
+    const changed = hookEntry("Stop", { hooks: [{ type: "command", command: "echo new" }] });
+    source.entries = [{ ...changed, item: { ...changed.item, id: first.item.id, name: first.item.name } }];
+
+    const { io: flowIo, asked } = io(["항목별로 고르기", "건너뛰기"]);
+    await runImportFlow(flowIo, deps([source]));
+
+    expect(asked[1]?.question).toContain("소스에서 바뀜");
+    expect(output()).toContain("Stop → echo new");
+  });
+
+  it("선택지에 없는 답이면 안내 뒤 다시 묻는다", async () => {
+    const source = fakeSource("a", sourceDir, [await skill("alpha")]);
+    const { io: flowIo, asked } = io(["아무거나", "모두 가져오기"]);
+
+    const summary = await runImportFlow(flowIo, deps([source]));
+
+    expect(printed).toContain("선택지 중에서 골라 주세요");
+    expect(asked).toHaveLength(2);
+    expect(summary.imported).toBe(1);
+  });
+
+  it("명령이 중단되면 다음 항목 전에 멈춘다", async () => {
+    const source = fakeSource("a", sourceDir, [await skill("alpha"), await skill("beta")]);
+    const controller = new AbortController();
+    const answers = ["항목별로 고르기", "가져오기", "가져오기"];
+    let count = 0;
+    const ask: UserQuestionPrompter = async (request) => {
+      count += 1;
+      const question = request.questions[0];
+      // 두 번째 질문(첫 항목)에 답한 직후 Esc
+      if (count === 2) controller.abort();
+      return question === undefined ? undefined : { [question.question]: answers[count - 1] ?? "" };
+    };
+
+    const summary = await runImportFlow({ ask, print: (text) => printed.push(text), signal: controller.signal }, deps([source]));
+
+    expect(summary.outcome).toBe("cancelled");
+    expect(count).toBe(2);
+    expect(await exists(join(store.paths.skillsDir, "alpha"))).toBe(false);
+    expect(await exists(join(store.paths.skillsDir, "beta"))).toBe(false);
+  });
+
+  it("룰북 합치기 질문을 닫으면 건너뜀으로 세지 않고 지금까지 결과만 낸다", async () => {
+    await store.writeRulebook("기존 줄\n");
+    const source = fakeSource("a", sourceDir, [await skill("alpha"), rulebookEntry("새 줄\n")]);
+    const { io: flowIo } = io(["모두 가져오기", undefined]);
+
+    const summary = await runImportFlow(flowIo, deps([source]));
+
     expect(summary).toEqual({ outcome: "cancelled", imported: 1, skipped: 0, removed: 0, failed: [] });
     expect(printed).toContain("가져옴 1 · 건너뜀 0 · 실패 0");
   });

@@ -20,9 +20,9 @@ import type { ModelClient } from "./harness/model/client.js";
 import type { UserQuestionPrompter } from "./harness/prompts.js";
 import { readSdkSessionTitle, type MigrateResult } from "./harness/record/migrate.js";
 import type { RecordStore } from "./harness/record/store.js";
-import type { McpServerSpec } from "./harness/runner.js";
 import type { HarnessStore } from "./harness/store/store.js";
-import type { HookCommandSpec, SourceRecord } from "./harness/store/types.js";
+import type { SourceRecord } from "./harness/store/types.js";
+import { bothChangedDiff, hookGroupLines, serverText } from "./importDiff.js";
 import { formatSessionTime } from "./sessionList.js";
 
 export interface ImportFlowIo {
@@ -154,14 +154,6 @@ function collectPending(scans: SourceScan[]): Pending[] {
 
 // ---------- 실행되는 항목(훅·MCP) ----------
 
-function hookText(hook: HookCommandSpec): string {
-  return [hook.command, ...(hook.args ?? [])].join(" ");
-}
-
-function serverText(server: McpServerSpec): string {
-  return "url" in server ? server.url : [server.command, ...(server.args ?? [])].join(" ");
-}
-
 /** 훅·MCP(플러그인에 든 것 포함)면 실행될 명령 줄들. 실행되는 항목이 아니거나 읽지 못하면 빈 배열 */
 async function executableLines(pending: Pending): Promise<string[]> {
   if (!("entry" in pending)) return [];
@@ -176,15 +168,13 @@ async function executableLines(pending: Pending): Promise<string[]> {
   const label = labelOf(pending);
   const lines: string[] = [];
   if (payload.kind === "hook") {
-    const matcher = payload.group.matcher ? ` (${payload.group.matcher})` : "";
-    for (const hook of payload.group.hooks) lines.push(`  ${label}: ${payload.event}${matcher} → ${hookText(hook)}`);
+    for (const line of hookGroupLines(payload.event, payload.group)) lines.push(`  ${label}: ${line}`);
   } else if (payload.kind === "mcp") {
     lines.push(`  ${label}: ${serverText(payload.server)}`);
   } else if (payload.kind === "plugin") {
     for (const [event, groups] of Object.entries(payload.hooks?.hooks ?? {})) {
       for (const group of groups ?? []) {
-        const matcher = group.matcher ? ` (${group.matcher})` : "";
-        for (const hook of group.hooks) lines.push(`  ${label} 훅: ${event}${matcher} → ${hookText(hook)}`);
+        for (const line of hookGroupLines(event, group)) lines.push(`  ${label} 훅: ${line}`);
       }
     }
     for (const [name, server] of Object.entries(payload.mcpServers ?? {})) {
@@ -225,6 +215,8 @@ function createApplier(io: ImportFlowIo, deps: ImportFlowDeps, state: FlowState)
       appSettings: deps.appSettings,
       items: pending.scan.items.map((entry) => entry.item),
     });
+    // 룰북 합치기 질문을 닫았으면 취소라 결과에 넣지 않는다(R82)
+    if (state.cancelled) return;
     if (!result.ok) {
       state.failed.push({ label, reason: result.reason });
       return;
@@ -291,10 +283,28 @@ function createMerger(io: ImportFlowIo, deps: ImportFlowDeps, state: FlowState, 
 
 // ---------- 항목 질문 ----------
 
-/** 둘 다 바뀐 항목: 내 것 유지 / 소스 것으로. 취소면 undefined */
-async function askBothChanged(io: ImportFlowIo, pending: Pending): Promise<ApplyChoice | undefined> {
-  const lines = await executableLines(pending);
-  if (lines.length > 0) io.print(lines.join("\n"));
+/** 둘 다 바뀐 항목의 diff 요약(R81): 앱 쪽과 소스 쪽을 나란히. 플러그인은 실행될 명령도 */
+async function bothChangedLines(deps: ImportFlowDeps, pending: Pending & { entry: ScannedItemStatus }): Promise<string[]> {
+  const { record, item } = pending.entry;
+  if (!record) return [];
+  let payload;
+  try {
+    payload = await pending.scan.source.readItem(item.id);
+  } catch (error) {
+    return [`  소스 쪽 값을 읽지 못했습니다: ${errorText(error)}`];
+  }
+  const diff = await bothChangedDiff({ store: deps.store, appSettings: deps.appSettings, record, payload });
+  return payload.kind === "plugin" ? [...diff, ...(await executableLines(pending))] : diff;
+}
+
+/** 둘 다 바뀐 항목: diff 요약 뒤 내 것 유지 / 소스 것으로. 취소면 undefined */
+async function askBothChanged(
+  io: ImportFlowIo,
+  deps: ImportFlowDeps,
+  pending: Pending & { entry: ScannedItemStatus },
+): Promise<ApplyChoice | undefined> {
+  const lines = await bothChangedLines(deps, pending);
+  io.print([`${labelOf(pending)} — 앱과 소스 비교`, ...lines].join("\n"));
   const answer = await askChoice(io, HEADER, `${labelOf(pending)} — 앱에서 고친 뒤 소스도 바뀌었습니다`, [
     { label: KEEP_MINE, description: "앱에서 고친 내용을 둡니다" },
     { label: TAKE_SOURCE, description: "소스의 새 내용으로 바꿉니다" },
@@ -326,14 +336,20 @@ async function askItem(io: ImportFlowIo, pending: Pending & { entry: ScannedItem
 }
 
 /** 질문이 필요한 항목(둘 다 바뀜·사라짐)이면 묻는다. 그 밖은 null. 취소면 undefined */
-async function askConflict(io: ImportFlowIo, pending: Pending): Promise<ApplyChoice | undefined | null> {
+async function askConflict(io: ImportFlowIo, deps: ImportFlowDeps, pending: Pending): Promise<ApplyChoice | undefined | null> {
   if ("gone" in pending) return askGone(io, pending);
-  if (pending.entry.status === "bothChanged") return askBothChanged(io, pending);
+  if (pending.entry.status === "bothChanged") return askBothChanged(io, deps, pending);
   return null;
 }
 
 /** 모두 가져오기. 다 돌았으면 true, 취소되면 false */
-async function importAll(io: ImportFlowIo, pending: Pending[], apply: Apply, state: FlowState): Promise<boolean> {
+async function importAll(
+  io: ImportFlowIo,
+  deps: ImportFlowDeps,
+  pending: Pending[],
+  apply: Apply,
+  state: FlowState,
+): Promise<boolean> {
   // 훅·MCP는 실행되는 항목이라 목록을 보이고 한 번 더 묻는다(spec 2 4절 흐름 4)
   const executables = new Set<Pending>();
   const lines: string[] = [];
@@ -354,7 +370,7 @@ async function importAll(io: ImportFlowIo, pending: Pending[], apply: Apply, sta
 
   for (const candidate of pending) {
     if (io.signal.aborted) return false;
-    const asked = await askConflict(io, candidate);
+    const asked = await askConflict(io, deps, candidate);
     if (asked === undefined) return false;
     const choice = asked ?? (skipExecutables && executables.has(candidate) ? "skip" : "import");
     await apply(candidate, choice);
@@ -364,10 +380,16 @@ async function importAll(io: ImportFlowIo, pending: Pending[], apply: Apply, sta
 }
 
 /** 항목별로 고르기. 다 돌았으면 true, 취소되면 false */
-async function importEach(io: ImportFlowIo, pending: Pending[], apply: Apply, state: FlowState): Promise<boolean> {
+async function importEach(
+  io: ImportFlowIo,
+  deps: ImportFlowDeps,
+  pending: Pending[],
+  apply: Apply,
+  state: FlowState,
+): Promise<boolean> {
   for (const candidate of pending) {
     if (io.signal.aborted) return false;
-    const asked = await askConflict(io, candidate);
+    const asked = await askConflict(io, deps, candidate);
     const choice = asked === null && "entry" in candidate ? await askItem(io, candidate) : asked;
     if (choice === undefined || choice === null) return false;
     await apply(candidate, choice);
@@ -410,7 +432,8 @@ export async function runImportFlow(io: ImportFlowIo, deps: ImportFlowDeps): Pro
   if (mode === SKIP) return summary("skipped");
 
   const apply = createApplier(io, deps, state);
-  const completed = mode === IMPORT_ALL ? await importAll(io, pending, apply, state) : await importEach(io, pending, apply, state);
+  const completed =
+    mode === IMPORT_ALL ? await importAll(io, deps, pending, apply, state) : await importEach(io, deps, pending, apply, state);
   const touched = state.imported + state.skipped + state.removed + state.failed.length > 0;
   if (completed || touched) printResult(io, state);
   return summary(completed ? "done" : "cancelled");
