@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { withFileLock } from "../fileLock.js";
@@ -21,6 +22,16 @@ import {
   type ProjectSettings,
   type SourcesFile,
 } from "./types.js";
+
+/**
+ * 프로젝트별 설정 파일(`projects/<키>.json`)의 키. 세션 기록의 `projectKey`는 영숫자가 아닌 글자를 모두 `-`로 바꿔
+ * `/a/b-c`와 `/a/b/c`가 같아지므로, 신뢰·규칙이 섞이지 않게 루트 절대 경로의 sha256 앞 8자를 붙인다(R98).
+ * 프로젝트 설정을 읽고 쓰는 곳은 모두 이 저장소의 `readProject`·`writeProject`·`updateProject`를 거쳐 이 키를 쓴다
+ */
+export function projectSettingsKey(projectRoot: string): string {
+  const hash = createHash("sha256").update(projectRoot).digest("hex").slice(0, 8);
+  return `${projectKey(projectRoot)}-${hash}`;
+}
 
 export interface HarnessStoreOptions {
   configDir: string;
@@ -47,9 +58,9 @@ export interface HarnessStore {
   writeSources(file: SourcesFile): Promise<void>;
   /** 잠금 안에서 디스크를 다시 읽고 바꿔 쓴다 */
   updateSources(update: (previous: SourcesFile) => SourcesFile): Promise<SourcesFile>;
-  readProject(cwd: string): Promise<ProjectSettings>;
-  writeProject(cwd: string, settings: ProjectSettings): Promise<void>;
-  updateProject(cwd: string, update: (previous: ProjectSettings) => ProjectSettings): Promise<ProjectSettings>;
+  readProject(projectRoot: string): Promise<ProjectSettings>;
+  writeProject(projectRoot: string, settings: ProjectSettings): Promise<void>;
+  updateProject(projectRoot: string, update: (previous: ProjectSettings) => ProjectSettings): Promise<ProjectSettings>;
   /** 룰북이 비었고 skills·mcp·hooks가 비었고 `sources.json`이 없으면 참 */
   isEmpty(): Promise<boolean>;
 }
@@ -122,8 +133,8 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
     );
   }
 
-  const projectFile = (cwd: string) => join(paths.projectsDir, `${projectKey(cwd)}.json`);
-  const readProject = (cwd: string) => read(projectFile(cwd), validateProjectSettings, EMPTY_PROJECT);
+  const projectFile = (projectRoot: string) => join(paths.projectsDir, `${projectSettingsKey(projectRoot)}.json`);
+  const readProject = (projectRoot: string) => read(projectFile(projectRoot), validateProjectSettings, EMPTY_PROJECT);
 
   async function readRulebook(): Promise<string> {
     try {
@@ -163,10 +174,10 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
     writeSources: (file) => write(paths.sources, file),
     updateSources: (change) => update(paths.sources, validateSourcesFile, EMPTY_SOURCES, change),
     readProject,
-    async writeProject(cwd, settings) {
-      await write(projectFile(cwd), settings);
+    async writeProject(projectRoot, settings) {
+      await write(projectFile(projectRoot), settings);
     },
-    updateProject: (cwd, change) => update(projectFile(cwd), validateProjectSettings, EMPTY_PROJECT, change),
+    updateProject: (projectRoot, change) => update(projectFile(projectRoot), validateProjectSettings, EMPTY_PROJECT, change),
     async isEmpty() {
       if ((await readRulebook()).trim() !== "") return false;
       if (await dirHasEntries(paths.skillsDir)) return false;

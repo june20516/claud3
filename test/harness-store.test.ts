@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { harnessPaths } from "../src/harness/store/paths.js";
 import { readJsonFile, writeFileAtomic } from "../src/harness/store/jsonFile.js";
-import { createHarnessStore } from "../src/harness/store/store.js";
+import { createHarnessStore, projectSettingsKey } from "../src/harness/store/store.js";
 
 let configDir: string;
 let warnings: string[];
@@ -155,6 +155,17 @@ describe("HarnessStore", () => {
     expect(files.filter((f) => f.endsWith(".json"))).toHaveLength(1);
   });
 
+  it("프로젝트 설정 키는 projectKey 뒤에 루트 경로 sha256 앞 8자를 붙여 /a/b-c와 /a/b/c가 겹치지 않는다 (R98)", async () => {
+    expect(projectSettingsKey("/a/b-c")).toMatch(/^-a-b-c-[0-9a-f]{8}$/);
+    expect(projectSettingsKey("/a/b/c")).toMatch(/^-a-b-c-[0-9a-f]{8}$/);
+    expect(projectSettingsKey("/a/b-c")).not.toBe(projectSettingsKey("/a/b/c"));
+
+    const s = newStore();
+    await s.updateProject("/a/b-c", (p) => ({ ...p, trusted: true }));
+    expect((await s.readProject("/a/b/c")).trusted).toBeNull();
+    expect((await s.readProject("/a/b-c")).trusted).toBe(true);
+  });
+
   it("updateSources는 잠금 안에서 다시 읽고 바꾼다", async () => {
     const s = newStore();
     const record = {
@@ -194,9 +205,9 @@ describe("HarnessStore", () => {
 
     const cwd = "/p/q";
     await mkdir(paths.projectsDir, { recursive: true });
-    const file = join(paths.projectsDir, "-p-q.json");
+    const file = join(paths.projectsDir, `${projectSettingsKey(cwd)}.json`);
     await writeFile(file, JSON.stringify([1]));
-    await expect(s.updateProject(cwd, (p) => p)).rejects.toThrow("-p-q.json이 깨져 있어 저장하지 않았습니다");
+    await expect(s.updateProject(cwd, (p) => p)).rejects.toThrow(`${projectSettingsKey(cwd)}.json이 깨져 있어 저장하지 않았습니다`);
     expect(await readFile(file, "utf8")).toBe("[1]");
   });
 
@@ -218,7 +229,7 @@ describe("HarnessStore", () => {
     await writeFile(paths.sources, JSON.stringify({ items: { "s:1": good, "s:2": { kind: "nope" } } }));
     expect(Object.keys((await s.readSources()).items)).toEqual(["s:1"]);
     await writeFile(
-      join(paths.projectsDir, "-x.json"),
+      join(paths.projectsDir, `${projectSettingsKey("/x")}.json`),
       JSON.stringify({ trusted: "yes", applyGlobal: true, permissions: { deny: [1] } }),
     );
     expect(await s.readProject("/x")).toEqual({ trusted: null, applyGlobal: true, permissions: { allow: [], ask: [], deny: [] } });
