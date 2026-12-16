@@ -140,7 +140,14 @@ function untilAborted(signal: AbortSignal): Promise<void> {
  * 걸려 있던 단계는 뒤에서 마저 끝나지만 다음 질문은 묻지 않는다(질문은 abort된 signal을 보고 바로 돌아온다)
  */
 export async function runStartupFlow(io: ImportFlowIo, deps: StartupFlowDeps): Promise<void> {
-  await Promise.race([runSteps(io, deps), untilAborted(io.signal)]);
+  // abort 뒤에 늦게 끝난 단계가 이미 열린 세션 화면에 줄(가져오기 결과·비어 있음 안내·파일 목록)을 내지 않게 한다
+  const guarded: ImportFlowIo = {
+    ...io,
+    print: (text) => {
+      if (!io.signal.aborted) io.print(text);
+    },
+  };
+  await Promise.race([runSteps(guarded, deps), untilAborted(io.signal)]);
 }
 
 async function runSteps(io: ImportFlowIo, deps: StartupFlowDeps): Promise<void> {

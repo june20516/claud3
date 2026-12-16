@@ -407,6 +407,10 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
 
   // 사용자의 Ctrl+C(activeQuestion.abort)나 SDK의 취소 signal로 질문이 닫힐 수 있다.
   const ask = (question: string, sdkSignal: AbortSignal | undefined): Promise<AskResult> => {
+    // 이미 abort된 질문이면 모아 둔 줄을 쓰지 않고 남겨 둔다.
+    if (sdkSignal?.aborted) {
+      return Promise.resolve({ kind: "cancelled", by: "sdk" });
+    }
     // 시작 질문 중에 모아 둔 줄이 있으면 그것을 답으로 먼저 쓴다(파이프 입력에서 고르기 답 등).
     const buffered = linesDuringStartup.shift();
     if (buffered !== undefined) {

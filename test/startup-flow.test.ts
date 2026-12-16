@@ -169,6 +169,28 @@ describe("runStartupFlow 첫 실행", () => {
     expect(questionTexts(asked)).toEqual([TRUST_QUESTION, globalRulesQuestion(3)]);
   });
 
+  it("abort 뒤에 늦게 끝난 가져오기는 결과 줄·비어 있음 안내를 내지 않는다", async () => {
+    await addSkillToSource();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const listItems = source.listItems.bind(source);
+    source.listItems = async () => {
+      await gate;
+      return listItems();
+    };
+    const controller = new AbortController();
+    const flowIo = { ask: scriptedAsk([]).ask, print: (text: string) => printed.push(text), signal: controller.signal };
+
+    await Promise.all([runStartupFlow(flowIo, deps()), Promise.resolve().then(() => controller.abort())]);
+    release();
+    await vi.waitFor(async () => expect(await exists(join(configDir, "harness", "sources.json"))).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(printed).toEqual([]);
+  });
+
   it("TTY가 아니면 아무것도 묻지 않고 저장하지 않는다", async () => {
     await addSkillToSource();
     const { io: flowIo, asked } = io([]);
@@ -296,6 +318,29 @@ describe("runStartupFlow 처음 여는 프로젝트", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     controller.abort();
     await running;
+    expect(await store.readProject(project)).toMatchObject({ trusted: null });
+  });
+
+  it("abort 뒤에 늦게 끝난 파일 목록은 출력하지 않는다", async () => {
+    let release: (files: string[]) => void = () => undefined;
+    const controller = new AbortController();
+    const flowIo = { ask: scriptedAsk([]).ask, print: (text: string) => printed.push(text), signal: controller.signal };
+    const running = runStartupFlow(
+      flowIo,
+      deps({
+        listProjectSettingFiles: () =>
+          new Promise<string[]>((resolve) => {
+            release = resolve;
+          }),
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort();
+    await running;
+    release([join(project, ".mcp.json")]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(printed).toEqual([]);
     expect(await store.readProject(project)).toMatchObject({ trusted: null });
   });
 

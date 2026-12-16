@@ -650,7 +650,7 @@ function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
     ...(overrides.beforeStart === undefined ? {} : { beforeStart: overrides.beforeStart }),
   });
   const plain = (): string => stripVTControlCharacters(state.written);
-  return { input, state, plain, session, recordUsage, running, ui };
+  return { input, output, state, plain, session, recordUsage, running, ui };
 }
 
 describe("createPlainUi 세션 고르기", () => {
@@ -775,6 +775,34 @@ describe("createPlainUi 시작 질문(beforeStart)", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     finish();
     await vi.waitFor(() => expect(session.replace).toHaveBeenCalledWith(SECOND));
+    await vi.waitFor(() => expect(session.sent).toEqual(["안녕"]));
+  });
+
+  it("모아 둔 줄은 이미 abort된 질문의 답으로 쓰지 않고 남겨 둔다", async () => {
+    let finish: () => void = () => undefined;
+    const answers: unknown[] = [];
+    const controller = new AbortController();
+    const { input, output, session } = createRunUi({
+      beforeStart: async ({ ask }) => {
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        answers.push(
+          await ask({
+            questions: [{ question: "고를까요?", header: "시작", options: [{ label: "예", description: "" }], multiSelect: false }],
+            signal: controller.signal,
+          }),
+        );
+      },
+    });
+    // 첫 모아 둔 줄(빈 줄)은 답이 아니라 다시 묻는데, 그 빈 답이 출력되는 순간 질문이 abort된다
+    output.on("data", (chunk: Buffer) => {
+      if (/› \n$/.test(stripVTControlCharacters(chunk.toString()))) controller.abort();
+    });
+    input.write("\n안녕\n");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    finish();
+    await vi.waitFor(() => expect(answers).toEqual([undefined]));
     await vi.waitFor(() => expect(session.sent).toEqual(["안녕"]));
   });
 
