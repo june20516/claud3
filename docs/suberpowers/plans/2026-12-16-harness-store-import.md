@@ -42,11 +42,11 @@
 - Modify: `docs/suberpowers/notes/probe-results.md`(새 절 "하네스 저장소 probe (2026-12-16)")
 - 스크립트는 scratchpad에만. 저장소에 넣지 않는다.
 
-- [ ] **Step 1:** scratchpad에 SDK(저장소의 `node_modules`를 쓰도록 `--prefix` 또는 상대 import)와 `claude-haiku-5-5`로 spec 10절 1~5와 아래 6을 확인하는 버릴 스크립트를 쓴다. 키는 `src/auth.ts`의 `readApiKey()`로 읽어 `env`로만 넘긴다.
+- [x] **Step 1:** scratchpad에 SDK(저장소의 `node_modules`를 쓰도록 `--prefix` 또는 상대 import)와 `claude-haiku-5-5`로 spec 10절 1~5와 아래 6을 확인하는 버릴 스크립트를 쓴다. 키는 `src/auth.ts`의 `readApiKey()`로 읽어 `env`로만 넘긴다.
   6. `PreCompact` 훅 출력으로 압축 지시를 넘길 수 있는가(SDK `PreCompact` 출력 필드).
-- [ ] **Step 2:** 실행하고 결과를 표(항목, 한 일, 관찰, 결론)로 probe-results에 적는다. 비용 합계를 적는다.
-- [ ] **Step 3:** 판정. 1번에서 `settingSources: []`에도 엔진 기본 플러그인(`cc-plugin-agents-md`)이 룰북을 읽고 끄는 옵션이 없으면 **멈추고 사용자에게 묻는다**(spec 7절). 3번에서 `permissionDecision: "allow"`/`"ask"`가 지켜지지 않으면 Task 8의 6단계 연결을 `canUseTool`로 옮기는 대안을 ledger에 결정으로 적는다. 6번이 안 되면 `PreCompact`의 일반 stdout은 버리고 경고 한 번(Task 6).
-- [ ] **Step 4:** Commit `docs: 하네스 저장소 probe 결과`.
+- [x] **Step 2:** 실행하고 결과를 표(항목, 한 일, 관찰, 결론)로 probe-results에 적는다. 비용 합계를 적는다.
+- [x] **Step 3:** 판정. 1번에서 `settingSources: []`에도 엔진 기본 플러그인(`cc-plugin-agents-md`)이 룰북을 읽고 끄는 옵션이 없으면 **멈추고 사용자에게 묻는다**(spec 7절). 3번에서 `permissionDecision: "allow"`/`"ask"`가 지켜지지 않으면 Task 8의 6단계 연결을 `canUseTool`로 옮기는 대안을 ledger에 결정으로 적는다. 6번이 안 되면 `PreCompact`의 일반 stdout은 버리고 경고 한 번(Task 6).
+- [x] **Step 4:** Commit `docs: 하네스 저장소 probe 결과`.
 
 ### Task 1: 하네스 저장소
 
@@ -64,11 +64,11 @@
   - 경고는 파일마다 한 번(같은 store 인스턴스에서).
   - `projectKey`는 `src/harness/record/types.ts`의 것을 쓴다.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — 없음→빈 값; 깨진 JSON→빈 값·경고 1회·파일 그대로; 검증 실패(`hooks`가 배열 아님)→빈 값·경고; `writeFileAtomic`이 rename 실패를 흉내 내면(쓰기 대상이 디렉터리) tmp가 남지 않음; `updateProject` 두 개를 `Promise.all`로 돌려도 JSON이 깨지지 않고 둘 중 하나의 결과가 남음(Review Focus 5); `isEmpty` 참·거짓; 공백 든 configDir.
-- [ ] **Step 2:** `npx vitest run test/harness-store.test.ts` → FAIL.
-- [ ] **Step 3:** 구현. 검증 함수는 파일별로 `types.ts`에 둔다(`unknown` 좁히기, 모르는 키는 버림, 잘못된 항목은 그 항목만 버리고 경고).
-- [ ] **Step 4:** 테스트 PASS, `npm run typecheck`.
-- [ ] **Step 5:** Commit `feat: 하네스 저장소 읽기·쓰기`.
+- [x] **Step 1: 실패하는 테스트 작성** — 없음→빈 값; 깨진 JSON→빈 값·경고 1회·파일 그대로; 검증 실패(`hooks`가 배열 아님)→빈 값·경고; `writeFileAtomic`이 rename 실패를 흉내 내면(쓰기 대상이 디렉터리) tmp가 남지 않음; `updateProject` 두 개를 `Promise.all`로 돌려도 JSON이 깨지지 않고 둘 중 하나의 결과가 남음(Review Focus 5); `isEmpty` 참·거짓; 공백 든 configDir.
+- [x] **Step 2:** `npx vitest run test/harness-store.test.ts` → FAIL.
+- [x] **Step 3:** 구현. 검증 함수는 파일별로 `types.ts`에 둔다(`unknown` 좁히기, 모르는 키는 버림, 잘못된 항목은 그 항목만 버리고 경고).
+- [x] **Step 4:** 테스트 PASS, `npm run typecheck`.
+- [x] **Step 5:** Commit `feat: 하네스 저장소 읽기·쓰기`.
 
 ### Task 2: 권한 규칙 문법과 맞춰 보기
 
@@ -87,11 +87,11 @@
   - `collectRules(lists: RuleLists[]): CollectedRules` — `CollectedRules = { allow: ParsedRule[]; ask: ParsedRule[]; deny: ParsedRule[]; invalid: string[] }`(각 `ParsedRule`에 원문 `text`도 둔다).
   - `RuleContext = { projectRoot: string; homeDir: string; cwd: string }` — 위 함수들의 `ctx`.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — 표 기반(`it.each`): `Bash(npm test *)`와 `Bash(npm test:*)`가 `npm test`·`npm test -- foo`와 맞고 `npm testx`와 안 맞음; `Bash(ls *)`가 `lsof`와 안 맞음; `Bash(git * main)`; `echo "a && b"`는 한 명령(Review Focus 3); `git add . && git commit -m x`를 allow `Bash(git add *)` 하나로는 허용 안 함, 둘 다 있으면 허용; deny `Bash(rm *)`가 `ls && rm x`에 맞음; `timeout 5 rm x`가 deny `Bash(rm *)`에 맞음; `FOO=1 rm x`가 deny에 맞고 allow `Bash(rm *)`에는 안 맞음; `npm test &&`는 allow 불가; `Edit(src/**)` allow가 `<root>/src/a.ts` 맞고 `<root>/x/src/a.ts` 안 맞음; deny `Read(secrets/**)`가 `<root>/a/secrets/k` 맞음; `Read(.env)`가 `<root>/a/.env` 맞음; `Read(//etc/hosts)`, `Read(~/x)`; Read deny가 Write 같은 경로를 막음; `Edit` 규칙이 `NotebookEdit`(`notebook_path`)에 맞음; `WebFetch(domain:*.x.com)`이 `a.b.x.com` 맞고 `x.com` 안 맞음; `mcp__figma`·`mcp__figma__*`가 `mcp__figma__get` 맞음; `Bash(` 같은 깨진 규칙은 `invalid`.
-- [ ] **Step 2:** FAIL 확인.
-- [ ] **Step 3:** 구현. glob은 직접 짠다(`**`, `*`, `?`만). 새 의존성은 더하지 않는다.
-- [ ] **Step 4:** PASS, typecheck.
-- [ ] **Step 5:** Commit `feat: 권한 규칙 문법과 맞춰 보기`.
+- [x] **Step 1: 실패하는 테스트 작성** — 표 기반(`it.each`): `Bash(npm test *)`와 `Bash(npm test:*)`가 `npm test`·`npm test -- foo`와 맞고 `npm testx`와 안 맞음; `Bash(ls *)`가 `lsof`와 안 맞음; `Bash(git * main)`; `echo "a && b"`는 한 명령(Review Focus 3); `git add . && git commit -m x`를 allow `Bash(git add *)` 하나로는 허용 안 함, 둘 다 있으면 허용; deny `Bash(rm *)`가 `ls && rm x`에 맞음; `timeout 5 rm x`가 deny `Bash(rm *)`에 맞음; `FOO=1 rm x`가 deny에 맞고 allow `Bash(rm *)`에는 안 맞음; `npm test &&`는 allow 불가; `Edit(src/**)` allow가 `<root>/src/a.ts` 맞고 `<root>/x/src/a.ts` 안 맞음; deny `Read(secrets/**)`가 `<root>/a/secrets/k` 맞음; `Read(.env)`가 `<root>/a/.env` 맞음; `Read(//etc/hosts)`, `Read(~/x)`; Read deny가 Write 같은 경로를 막음; `Edit` 규칙이 `NotebookEdit`(`notebook_path`)에 맞음; `WebFetch(domain:*.x.com)`이 `a.b.x.com` 맞고 `x.com` 안 맞음; `mcp__figma`·`mcp__figma__*`가 `mcp__figma__get` 맞음; `Bash(` 같은 깨진 규칙은 `invalid`.
+- [x] **Step 2:** FAIL 확인.
+- [x] **Step 3:** 구현. glob은 직접 짠다(`**`, `*`, `?`만). 새 의존성은 더하지 않는다.
+- [x] **Step 4:** PASS, typecheck.
+- [x] **Step 5:** Commit `feat: 권한 규칙 문법과 맞춰 보기`.
 
 ### Task 3: bypass 권한 모드
 
@@ -102,9 +102,9 @@
 **Interfaces:**
 - Produces: `PERMISSION_MODES`에 `"bypass"` 포함(선택 가능), `CYCLE_PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto"]`(`nextPermissionMode`가 이것만 돈다. 지금 모드가 bypass면 `default`로), 설명 `"bypass: 거절·묻기 규칙과 훅만 지키고 나머지는 묻지 않고 허용"`. 상태 줄 모드 표시는 bypass면 경고색(빨강)으로.
 
-- [ ] **Step 1:** 테스트: `parsePermissionMode("bypass")`, Shift+Tab 순환에 bypass 없음, bypass에서 순환하면 default, CLI `--permission-mode bypass`, 앱 설정 `permissionMode: "bypass"`, SDK 실행기가 bypass일 때 SDK `permissionMode: "default"`로 연다.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: bypass 권한 모드`.
+- [x] **Step 1:** 테스트: `parsePermissionMode("bypass")`, Shift+Tab 순환에 bypass 없음, bypass에서 순환하면 default, CLI `--permission-mode bypass`, 앱 설정 `permissionMode: "bypass"`, SDK 실행기가 bypass일 때 SDK `permissionMode: "default"`로 연다.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: bypass 권한 모드`.
 
 ### Task 4: 권한 판단 순서와 항상 허용
 
@@ -121,9 +121,9 @@
   - `buildAlwaysAllow(call, ctx: { projectRoot; scope: "global" | "project"; existingAllow: ParsedRule[] }): { rules: string[]; label: string } | undefined` — spec 5절 항상 허용 표. 하위 명령 접두어 도구 목록 `["git","npm","pnpm","yarn","bun","npx","docker","kubectl","cargo","go","gh"]`. 복합 명령 하위 6개 이상이면 `undefined`. label 앞에 `"모든 프로젝트에서 "`/`"이 프로젝트에서 "`.
   - `createPermissionGate({ mode, prompter, rules: () => CollectedRules, ctx: () => RuleContext, scope: () => "global" | "project", saveAllow: (rules: string[], scope) => Promise<void>, permissionRequestHook: (call) => Promise<"allow" | "deny" | undefined>, notify: () => void })` — `decide(request)`: 1단계 계획 모드 거절, 규칙 deny면 거절, ask 규칙이 맞으면 6·7단계를 건너뛰고 8단계, 아니면 6단계(`acceptEdits`면 프로젝트 안 편집 도구 허용, `bypass`면 허용) → 7단계 훅 → `notify()` 후 8단계 카드. 카드에 `alwaysAllow`를 넘기고 `"always"`면 `saveAllow`. 저장 실패는 이번 호출은 허용하고 경고.
 
-- [ ] **Step 1:** 테스트(표 기반): 판단 순서 1~8 각 단계에서 멈춤; ask 규칙은 bypass·acceptEdits에서도 카드; deny가 bypass를 이김; `PermissionRequest` 훅 allow면 카드 없이 허용이고 `saveAllow` 안 불림; 항상 허용 규칙·문구 표(`npm test -- x`→`Bash(npm test *)`·"`npm test`로 시작하는 명령", `ls -la`→`Bash(ls *)`, `git add . && git commit -m x`→두 규칙, 하위 6개→undefined, 프로젝트 안 `src/a/b.ts` Edit→`Edit(src/a/**)`, 밖 파일→`Edit(//abs)`, WebFetch→`WebFetch(domain:host)`, `mcp__x__y`→`mcp__x__y`), scope 문구.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. 기존 "세션 동안만 기억" 코드는 지운다. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: 권한 판단 순서와 항상 허용 규칙`.
+- [x] **Step 1:** 테스트(표 기반): 판단 순서 1~8 각 단계에서 멈춤; ask 규칙은 bypass·acceptEdits에서도 카드; deny가 bypass를 이김; `PermissionRequest` 훅 allow면 카드 없이 허용이고 `saveAllow` 안 불림; 항상 허용 규칙·문구 표(`npm test -- x`→`Bash(npm test *)`·"`npm test`로 시작하는 명령", `ls -la`→`Bash(ls *)`, `git add . && git commit -m x`→두 규칙, 하위 6개→undefined, 프로젝트 안 `src/a/b.ts` Edit→`Edit(src/a/**)`, 밖 파일→`Edit(//abs)`, WebFetch→`WebFetch(domain:host)`, `mcp__x__y`→`mcp__x__y`), scope 문구.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. 기존 "세션 동안만 기억" 코드는 지운다. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: 권한 판단 순서와 항상 허용 규칙`.
 
 ### Task 5: 훅 지점·결과 넓히기
 
@@ -142,9 +142,9 @@
   - 하네스 세션: `ask_user`·권한 카드를 띄우기 직전 `Notification(permission_prompt)`, 턴이 끝나 입력을 기다릴 때 `Notification(idle_prompt)`, 턴 결과가 오류면 `StopFailure`(`error`는 `"unknown"`, `errorDetails`는 오류 문구). 세 지점은 결과를 쓰지 않고(막기 없음) 기다리지도 않는다(`void`, 예외는 분배기가 격리). `systemMessage`는 `notice` 이벤트(새 `HarnessEvent` `{ type: "notice"; text: string }`)로 화면에 낸다.
   - 훅 입력의 `transcriptPath`는 `runnerSession.transcriptPath()`, `harnessTranscriptPath`는 기록 파일 경로(`RecordStore`에 `pathOf(sessionId, cwd): string`을 더함).
 
-- [ ] **Step 1:** 테스트: 분배기 합치기 표; SDK 출력 변환(allow/ask/deny, updatedInput, continue false, systemMessage); 세션이 카드 전에 Notification을 부름; 오류 턴에서 StopFailure; Stop 입력에 stopHookActive·lastAssistantMessage; `notice` 이벤트가 plain·Ink 화면에 한 줄로 그려짐.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: 훅 지점 12개와 결과 필드 넓히기`.
+- [x] **Step 1:** 테스트: 분배기 합치기 표; SDK 출력 변환(allow/ask/deny, updatedInput, continue false, systemMessage); 세션이 카드 전에 Notification을 부름; 오류 턴에서 StopFailure; Stop 입력에 stopHookActive·lastAssistantMessage; `notice` 이벤트가 plain·Ink 화면에 한 줄로 그려짐.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: 훅 지점 12개와 결과 필드 넓히기`.
 
 ### Task 6: 사용자 훅 실행기
 
@@ -161,9 +161,9 @@
   - `createUserHookHandlers(source: () => UserHookSet, deps: { onWarning }): HookHandlers` — `UserHookSet = { groups: Partial<Record<HookPoint, ResolvedHookGroup[]>>; env: (group) => Record<string, string | undefined> }`, `ResolvedHookGroup = { matcher?: string; hooks: HookCommandSpec[]; origin: "app" | "plugin" | "project"; pluginRoot?: string; pluginData?: string }`. 12개 지점 모두에 처리기를 등록하고, 실행 때 `source()`를 읽는다(연결마다 바뀜). matcher 대상은 spec 6절. 맞는 훅을 병렬 실행하고 결과를 Task 5 규칙으로 합친다. `timeoutMs` getter는 그 지점 훅의 최대값(초×1000, 기본 600초·`UserPromptSubmit` 30초, `SessionEnd`는 1.5초 또는 항목 최대 60초)에 1초를 더한 값. `async: true`는 기다리지 않고 결과를 버린다.
   - 환경: `process.env` + `CLAUDE_PROJECT_DIR` + 플러그인이면 `CLAUDE_PLUGIN_ROOT`·`CLAUDE_PLUGIN_DATA`.
 
-- [ ] **Step 1:** 출력 해석 표 테스트(모든 이벤트×종료 코드 0·2·1, `onFailure: "block"`, JSON `continue:false`, `decision:"block"`, `PreToolUse` `permissionDecision`·`updatedInput`·`defer`, `PermissionRequest` `decision.behavior`, `UserPromptSubmit`·`SessionStart` 일반 stdout→맥락, 그 밖 일반 stdout 버림, 10,000자, 모르는 필드 경고) + 실행 테스트(stdin JSON 전달 확인 스크립트, 종료 코드 2와 stderr, 타임아웃 1초 설정으로 sleep 스크립트, stdin 안 읽고 끝나는 스크립트, 20만 자 출력, matcher `Bash|Edit`, 병렬 두 훅의 맥락 이어 붙임, 환경 변수 세 개, `args` 실행, `async`).
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: 사용자 훅 실행기(Claude Code 규약)`.
+- [x] **Step 1:** 출력 해석 표 테스트(모든 이벤트×종료 코드 0·2·1, `onFailure: "block"`, JSON `continue:false`, `decision:"block"`, `PreToolUse` `permissionDecision`·`updatedInput`·`defer`, `PermissionRequest` `decision.behavior`, `UserPromptSubmit`·`SessionStart` 일반 stdout→맥락, 그 밖 일반 stdout 버림, 10,000자, 모르는 필드 경고) + 실행 테스트(stdin JSON 전달 확인 스크립트, 종료 코드 2와 stderr, 타임아웃 1초 설정으로 sleep 스크립트, stdin 안 읽고 끝나는 스크립트, 20만 자 출력, matcher `Bash|Edit`, 병렬 두 훅의 맥락 이어 붙임, 환경 변수 세 개, `args` 실행, `async`).
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: 사용자 훅 실행기(Claude Code 규약)`.
 
 ### Task 7: 구성 해석과 `use_skill`
 
@@ -184,9 +184,9 @@
   - `resolveHarnessConfig({ store, cwd, homeDir, userConfig, onWarning }): Promise<ResolvedHarnessConfig>` — `{ projectRoot; rulebook: { text; files }; skills: SkillInfo[]; mcpServers: Record<string, McpServerSpec>; hooks: UserHookSet; rules: { lists: RuleLists[]; collected: CollectedRules }; trusted: boolean; applyGlobal: boolean; scope: "global" | "project" }`. spec 3절 표의 출처·순서·신뢰·`disabled`·이름 충돌. 플러그인 항목은 `sources.json`의 `kind: "plugin"` 기록과 `vendor/` 폴더에서 읽는다(훅: `hooks/hooks.json` 또는 `.claude-plugin/plugin.json`의 `hooks`, MCP: `.mcp.json` 또는 `plugin.json`의 `mcpServers`, 서버 이름 `plugin_<플러그인>_<서버>`). `applyGlobal`·`trusted`가 `null`이면 각각 참·거짓으로 본다(질문은 Task 13).
   - `createSubdirRulebookHandler({ projectRoot, cwd, names, homeDir }): HookHandlers & { reset(): void }` — `PostToolUse`에서 spec 3절대로 아직 넣지 않은 하위 디렉터리 룰북을 `additionalContext`로. 문구 머리 `"이 디렉터리의 지침(<상대 경로>):"`.
 
-- [ ] **Step 1:** 테스트: 룰북 순서(전역→루트→중간→cwd, AGENTS.md 다음 CLAUDE.md, `.claude/CLAUDE.md`), `rulebookNames: ["AGENTS.md"]`, `@` 펼치기(상대·`~/`·깊이 6은 안 펼침·코드 블록 제외·없는 파일), 스킬 앞머리·이름 충돌 경고, 신뢰 거짓이면 프로젝트 MCP·훅·스킬·규칙 제외하지만 룰북은 포함, `applyGlobal` 거짓이면 전역 규칙 제외, `disabled` 제외, 플러그인 서버 이름, 하위 디렉터리 룰북을 한 번만 더하고 `reset` 뒤 다시.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: 하네스 구성 해석과 use_skill`.
+- [x] **Step 1:** 테스트: 룰북 순서(전역→루트→중간→cwd, AGENTS.md 다음 CLAUDE.md, `.claude/CLAUDE.md`), `rulebookNames: ["AGENTS.md"]`, `@` 펼치기(상대·`~/`·깊이 6은 안 펼침·코드 블록 제외·없는 파일), 스킬 앞머리·이름 충돌 경고, 신뢰 거짓이면 프로젝트 MCP·훅·스킬·규칙 제외하지만 룰북은 포함, `applyGlobal` 거짓이면 전역 규칙 제외, `disabled` 제외, 플러그인 서버 이름, 하위 디렉터리 룰북을 한 번만 더하고 `reset` 뒤 다시.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: 하네스 구성 해석과 use_skill`.
 
 ### Task 8: 실행기·세션 연결
 
@@ -205,9 +205,9 @@
   - SDK 실행기: `settingSources: []` 고정, 조사 세션도 같다. `mcpServers`를 SDK `mcpServers`에 하네스 도구 서버와 합쳐 넘긴다. SDK `init` 메시지의 `mcp_servers` 중 상태가 `failed`인 서버마다 `error`가 아닌 경고 한 줄(`"MCP 서버 <이름>에 연결하지 못했습니다"`)을 낸다(연결마다 한 번).
   - `resolvePermissionMode(cliMode, config)` — CLI → 앱 설정 → `default`.
 
-- [ ] **Step 1:** 테스트: MCP `failed` 상태 경고; 가짜 `queryFn`의 옵션에 `settingSources: []`, `disallowedTools`에 `Skill`, `mcpServers`에 구성 MCP와 `harness`; 시스템 append 순서; 연결마다 `resolveConfig`를 다시 부름(`/clear` 뒤 바뀐 룰북 반영); `resolveConfig` 실패 때 경고·연결; 규칙 allow면 SDK `PreToolUse` 출력이 allow; 사용자 훅과 인격 처리기가 같은 분배기에서 순서대로; 경계 테스트 통과(`src/harness/**`가 `node:child_process`만 더 씀).
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck·`npm run build`.
-- [ ] **Step 5:** Commit `feat: 하네스 구성으로 실행기 연결, settingSources 끊기`.
+- [x] **Step 1:** 테스트: MCP `failed` 상태 경고; 가짜 `queryFn`의 옵션에 `settingSources: []`, `disallowedTools`에 `Skill`, `mcpServers`에 구성 MCP와 `harness`; 시스템 append 순서; 연결마다 `resolveConfig`를 다시 부름(`/clear` 뒤 바뀐 룰북 반영); `resolveConfig` 실패 때 경고·연결; 규칙 allow면 SDK `PreToolUse` 출력이 allow; 사용자 훅과 인격 처리기가 같은 분배기에서 순서대로; 경계 테스트 통과(`src/harness/**`가 `node:child_process`만 더 씀).
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck·`npm run build`.
+- [x] **Step 5:** Commit `feat: 하네스 구성으로 실행기 연결, settingSources 끊기`.
 
 ### Task 9: 가져오기 계약과 Claude Code 어댑터
 
@@ -222,9 +222,9 @@
   - `createClaudeCodeSource({ homeDir }): ImportSource` — id `"claude-code"`, label `"Claude Code"`. 항목: 룰북(`CLAUDE.md`, `@` 참조 파일은 `files`로), 스킬(`skills/*/`), MCP(`~/.claude.json` 최상위 `mcpServers`), 훅(`settings.json` `hooks`의 이벤트·그룹마다, 이름은 spec 2절 규칙), 권한(`settings.json` `permissions` 하나, `/경로`는 `~/.claude/경로`로, `defaultMode` `bypassPermissions`→`bypass`), 켜진 플러그인(`enabledPlugins` 참 + `plugins/installed_plugins.json`의 `installPath`·`version`, 없으면 `plugins/cache/<마켓>/<이름>/<버전>/` 중 가장 최근), 세션(`projects/<cwd 키>/*.jsonl` 중 entrypoint `cli`, `listItems`에 `cwd` 인자가 필요하므로 세션은 `listSessions(cwd): Promise<SourceItem[]>` 별도 메서드). `command` 밖 훅 종류·`shell: "powershell"`은 `importable: false`, `"지원하지 않는 훅 종류"`.
   - `allSources({ homeDir, env }): ImportSource[]` — 등록 목록(Task 10이 채움).
 
-- [ ] **Step 1:** 테스트: 감지 있음·없음; 항목 목록(종류·이름·importable); 지문이 내용 바뀌면 바뀜; 권한 `/경로` 바꾸기와 defaultMode; 플러그인 두 경로(installed_plugins.json 있음·없음)와 꺼진 플러그인 제외; 훅 `prompt` 종류는 importable false; CLI 세션만 나오고 `sdk-ts`는 안 나옴; 소스 파일을 쓰지 않음(읽기 전 mtime과 같음).
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: 가져오기 계약과 Claude Code 어댑터`.
+- [x] **Step 1:** 테스트: 감지 있음·없음; 항목 목록(종류·이름·importable); 지문이 내용 바뀌면 바뀜; 권한 `/경로` 바꾸기와 defaultMode; 플러그인 두 경로(installed_plugins.json 있음·없음)와 꺼진 플러그인 제외; 훅 `prompt` 종류는 importable false; CLI 세션만 나오고 `sdk-ts`는 안 나옴; 소스 파일을 쓰지 않음(읽기 전 mtime과 같음).
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: 가져오기 계약과 Claude Code 어댑터`.
 
 ### Task 10: 다른 CLI 어댑터
 
@@ -236,9 +236,9 @@
 - Consumes: Task 9 계약·지문.
 - Produces: 각 `create<Name>Source({ homeDir, env }): ImportSource`. id: `codex`, `gemini`, `pi`, `opencode`, `cursor`, `copilot`, `agents-skills`. 감지·룰북·스킬 경로는 spec 4절 CLI별 표 그대로(환경 변수 `CODEX_HOME`·`GEMINI_CLI_HOME`·`PI_CODING_AGENT_DIR`·`COPILOT_HOME`). 룰북·스킬은 `importable: true`. 그 CLI에 MCP·훅·권한 설정 파일이 있으면 하나의 항목(`kind`별)으로 `importable: false`, `"아직 가져올 수 없음"`(파일: Codex `config.toml`, Gemini `settings.json`의 `mcpServers`, OpenCode `opencode.json(c)`, Copilot `config.json`; 없으면 항목을 만들지 않는다). Cursor 룰북은 `rules`가 파일이면 그 파일, 폴더면 안의 `.md`·`.mdc`를 이름순으로 이어 하나의 룰북. Cursor 감지 `note`: `"Cursor 앱 설정의 User rules는 파일이 아니라 가져올 수 없습니다"`.
 
-- [ ] **Step 1:** 테스트: 소스마다 감지 있음·없음, 환경 변수 경로, 룰북 파일 이름 우선순위(Codex override, Pi 이름 순서, Gemini `context.fileName` 문자열·배열), 스킬 목록, 가져올 수 없음 항목, 공통 위치 스킬이 다른 소스에 섞이지 않음.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: 다른 CLI 감지와 룰북·스킬 어댑터`.
+- [x] **Step 1:** 테스트: 소스마다 감지 있음·없음, 환경 변수 경로, 룰북 파일 이름 우선순위(Codex override, Pi 이름 순서, Gemini `context.fileName` 문자열·배열), 스킬 목록, 가져올 수 없음 항목, 공통 위치 스킬이 다른 소스에 섞이지 않음.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: 다른 CLI 감지와 룰북·스킬 어댑터`.
 
 ### Task 11: 가져오기 엔진
 
@@ -256,9 +256,9 @@
   - `mergeRulebook({ current, incoming, previous, model }): Promise<MergeDraft | { fallback: true }>` — `MergeDraft = { duplicates: string[]; additions: string[]; conflicts: { existing: string; incoming: string }[]; toolSpecific: string[] }`. `current`가 비었으면 모델을 부르지 않고 `{ additions: [incoming 전체] }`. 모델 요청은 structured(`schema`에 `maxItems` 넣지 않음, probe-results 경계 Step 4), 실패하면 `{ fallback: true }`. `applyMergeChoices(current: string, draft: MergeDraft, choices: { add: boolean; conflicts: ("keep" | "take")[] }): string`.
   - CLI 세션 들여오기: `importCliSessions({ items, records, configDir, onWarning }): Promise<MigrateResult>` — `src/harness/record/migrate.ts`에 `entrypoint`를 받는 진입점(`migrateSelectedSessions({ files, entrypoint: "cli", ... })`)을 더하고 쓴다. 이미 들여온 세션은 새 줄만.
 
-- [ ] **Step 1:** 테스트: 상태 표 전부(룰북 포함)와 `ignored` 지문 규칙; 사라짐; 어댑터 예외 격리; 종류별 apply 결과 파일; 플러그인 새 버전 복사와 옛 복사본 삭제, 복사 실패 정리, 공백 든 configDir에서 훅 명령의 바뀐 경로가 따옴표로 감싸짐(Review Focus 1: 바꿀 때 `${CLAUDE_PLUGIN_ROOT}`가 따옴표 밖에 있으면 경로를 작은따옴표로 감쌈); 권한 합치기 중복 제거; 룰북 merge 빈 경우·가짜 모델 초안·모델 실패 fallback; `applyMergeChoices`; CLI 세션 들여오기와 다시 들여오기.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: 가져오기 상태·적용·룰북 합치기`.
+- [x] **Step 1:** 테스트: 상태 표 전부(룰북 포함)와 `ignored` 지문 규칙; 사라짐; 어댑터 예외 격리; 종류별 apply 결과 파일; 플러그인 새 버전 복사와 옛 복사본 삭제, 복사 실패 정리, 공백 든 configDir에서 훅 명령의 바뀐 경로가 따옴표로 감싸짐(Review Focus 1: 바꿀 때 `${CLAUDE_PLUGIN_ROOT}`가 따옴표 밖에 있으면 경로를 작은따옴표로 감쌈); 권한 합치기 중복 제거; 룰북 merge 빈 경우·가짜 모델 초안·모델 실패 fallback; `applyMergeChoices`; CLI 세션 들여오기와 다시 들여오기.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: 가져오기 상태·적용·룰북 합치기`.
 
 ### Task 12: `/import` 명령
 
@@ -272,9 +272,9 @@
 - Produces: `runImportFlow(io: { ask: UserQuestionPrompter; print: (text: string) => void; signal: AbortSignal }, deps: ImportFlowDeps): Promise<ImportSummary>` — spec 4절 `/import` 흐름 1~5. 문구: 요약 `"<라벨>: 새로 생김 N · 바뀜 N · 사라짐 N · 가져올 수 없음 N"`, 첫 질문 선택지 `"모두 가져오기" / "항목별로 고르기" / "건너뛰기"`, 항목 선택지 `"가져오기" / "건너뛰기" / "다시 묻지 않기"`, 둘 다 바뀜 `"내 것 유지" / "소스 것으로"`, 사라짐 `"앱 쪽 항목 지우기" / "그대로 두기"`, 훅·MCP 확인 `"이 명령들을 실행하게 됩니다. 가져올까요?"`, 결과 `"가져옴 N · 건너뜀 N · 실패 N"`(실패 이유 줄마다), 끝 안내 `"다음 연결부터 적용됩니다. 지금 대화에 적용하려면 /clear"`. 룰북 합치기 질문은 spec 4절. 질문 창이 취소되면(undefined) 거기서 멈추고 지금까지 결과만 출력. `runImportSessionsFlow(io, deps)` — 최신순 목록 복수 선택.
 - 검사 안내: `checkImportChanges(deps): Promise<string | undefined>` — `pendingCount > 0`이면 `"가져올 설정 N개가 바뀌었습니다 — /import"`.
 
-- [ ] **Step 1:** 테스트(가짜 질문 창 대본): 모두 가져오기, 항목별, 다시 묻지 않기, 둘 다 바뀜, 사라짐, 훅 확인 거절, 룰북 합치기 질문, 취소, 결과 줄, `/import sessions`, 바뀜 안내 문구.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: /import 명령`.
+- [x] **Step 1:** 테스트(가짜 질문 창 대본): 모두 가져오기, 항목별, 다시 묻지 않기, 둘 다 바뀜, 사라짐, 훅 확인 거절, 룰북 합치기 질문, 취소, 결과 줄, `/import sessions`, 바뀜 안내 문구.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: /import 명령`.
 
 ### Task 13: 시작 흐름 — 첫 실행 가져오기와 처음 여는 프로젝트
 
@@ -290,9 +290,9 @@
   - `runStartupFlow(io, deps: { store; cwd; interactive: boolean; importDeps; listProjectSettingFiles: (projectRoot) => Promise<string[]>; globalRuleCount: () => Promise<number> }): Promise<void>` — spec 4절 "언제 확인하는가"와 5절 "처음 여는 프로젝트". 순서: 첫 실행이고 interactive면 `runImportFlow`(끝나면 취소·건너뛰기여도 `sources.json`을 `{ items: {} }`로 만들어 다음엔 첫 실행이 아님, 건너뛰었으면 `"하네스가 비어 있습니다 — /import로 가져올 수 있습니다"`); 신뢰 질문(`trusted === null`이고 interactive, 읽을 파일이 없으면 묻지 않고 `false` 저장); 전역 적용 질문(`newProjects === "ask"`이고 `applyGlobal === null`); 첫 실행이 아니면 `checkImportChanges`를 백그라운드로 돌려 안내 줄. interactive가 아니면 아무것도 묻지 않고 저장하지 않는다.
   - 질문 문구는 spec 5절 그대로.
 
-- [ ] **Step 1:** 테스트: 첫 실행 TTY→import 흐름 후 신뢰 질문; 첫 실행에서 취소(Review Focus 4)→`sources.json` 생김·안내 한 번; 비 TTY→질문 없음·저장 없음; 읽을 파일 없음→`trusted:false` 저장·질문 없음; `newProjects: "apply"`→전역 질문 없음; `startSession`이 `beforeStart`를 `session.start` 전에 기다림; 시작 명령이 `beforeStart` 뒤.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: 첫 실행 가져오기와 처음 여는 프로젝트 질문`.
+- [x] **Step 1:** 테스트: 첫 실행 TTY→import 흐름 후 신뢰 질문; 첫 실행에서 취소(Review Focus 4)→`sources.json` 생김·안내 한 번; 비 TTY→질문 없음·저장 없음; 읽을 파일 없음→`trusted:false` 저장·질문 없음; `newProjects: "apply"`→전역 질문 없음; `startSession`이 `beforeStart`를 `session.start` 전에 기다림; 시작 명령이 `beforeStart` 뒤.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: 첫 실행 가져오기와 처음 여는 프로젝트 질문`.
 
 ### Task 14: `/permissions`·`/trust` 명령
 
@@ -304,9 +304,9 @@
 - Consumes: Task 1 store, Task 7 `resolveHarnessConfig`.
 - Produces: spec 5절 터미널 명령. 출력 형식: 출처 머리(`전역`·`이 프로젝트`·`저장소`, 전역 기본을 끈 프로젝트면 `전역(적용 안 함)`) 아래 `"<번호>. <allow|ask|deny> <규칙>"`, 해석 못한 규칙은 끝에 `" (해석 못함)"`. `/permissions rm <번호>`(저장소 규칙이면 `"저장소 규칙은 여기서 지울 수 없습니다. 그 프로젝트의 .claude/settings 파일에서 지워 주세요"`), `/permissions global on|off`, `/permissions new-projects ask|apply`, `/trust`(값·읽는 파일), `/trust on|off`. 바꾼 뒤 `"다음 연결부터 적용됩니다. 지금 대화에 적용하려면 /clear"`.
 
-- [ ] **Step 1:** 테스트: 목록 번호·출처, rm(전역·프로젝트·저장소), global on/off, new-projects, trust 보기·바꾸기, 잘못된 인자 사용법 문구.
-- [ ] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
-- [ ] **Step 5:** Commit `feat: /permissions·/trust 명령`.
+- [x] **Step 1:** 테스트: 목록 번호·출처, rm(전역·프로젝트·저장소), global on/off, new-projects, trust 보기·바꾸기, 잘못된 인자 사용법 문구.
+- [x] **Step 2:** FAIL. **Step 3:** 구현. **Step 4:** PASS·typecheck.
+- [x] **Step 5:** Commit `feat: /permissions·/trust 명령`.
 
 ### Task 15: 문서와 확인
 
@@ -314,7 +314,7 @@
 - Modify: `README.md`(하네스 설정 절: 위치·가져오기·권한·훅·명령), `CLAUDE.md`(구조 표에 새 파일, `src/claudeCodeSettings.ts` 줄 삭제, 명령 목록), `docs/architecture/boundary-inventory.md`, `docs/roadmap.md`, `docs/suberpowers/notes/probe-results.md`(사용자 확인 체크리스트), 이 plan의 체크박스
 - Test: 전체
 
-- [ ] **Step 1:** `rg -n "settingSources" src` → `src/runner/claudeSdk/factory.ts`의 `[]`만. `rg -l "\.claude" src | rg -v "^src/harness/import/|^src/harness/record/migrate|^src/harness/config/"` → 출력 없음(Claude Code 경로를 읽는 곳은 어댑터·옮기기·구성 해석의 프로젝트 `.claude/` 읽기뿐).
-- [ ] **Step 2:** `npx vitest run`, `npm run typecheck`, `npm run build` 통과.
-- [ ] **Step 3:** 문서 갱신. probe-results에 사용자 확인 체크리스트: 첫 실행 `/import`로 Claude Code 가져오기 / 언어 규칙 훅이 동작(영어 줄에서 Stop 막힘) / suberpower 세션 시작 안내가 들어감(플러그인 훅) / 스킬을 `use_skill`로 부름 / MCP 서버(context7 등) 연결 / "항상 허용" 문구와 `/permissions` 목록 / bypass / 처음 여는 프로젝트 질문 / `/import sessions` / Gemini 룰북 합치기 초안.
-- [ ] **Step 4:** Commit `docs: 하네스 저장소와 가져오기 문서·확인 목록`.
+- [x] **Step 1:** `rg -n "settingSources" src` → `src/runner/claudeSdk/factory.ts`의 `[]`만. `rg -l "\.claude" src | rg -v "^src/harness/import/|^src/harness/record/migrate|^src/harness/config/"` → 출력 없음(Claude Code 경로를 읽는 곳은 어댑터·옮기기·구성 해석의 프로젝트 `.claude/` 읽기뿐).
+- [x] **Step 2:** `npx vitest run`, `npm run typecheck`, `npm run build` 통과.
+- [x] **Step 3:** 문서 갱신. probe-results에 사용자 확인 체크리스트: 첫 실행 `/import`로 Claude Code 가져오기 / 언어 규칙 훅이 동작(영어 줄에서 Stop 막힘) / suberpower 세션 시작 안내가 들어감(플러그인 훅) / 스킬을 `use_skill`로 부름 / MCP 서버(context7 등) 연결 / "항상 허용" 문구와 `/permissions` 목록 / bypass / 처음 여는 프로젝트 질문 / `/import sessions` / Gemini 룰북 합치기 초안.
+- [x] **Step 4:** Commit `docs: 하네스 저장소와 가져오기 문서·확인 목록`.

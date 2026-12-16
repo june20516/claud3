@@ -122,3 +122,25 @@ GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratc
 | 6. `PreCompact` 출력으로 압축 지시 | 압축 직전 `/compact 지시`의 훅 입력과 출력 변형(`hookSpecificOutput.customInstructions`·`additionalContext`·`systemMessage`)을 비교하고, 요약 맨 앞에 표식을 넣으라는 지시로 확인 | 훅 입력 `custom_instructions`에 `/compact` 뒤 지시가 들어온다. `hookSpecificOutput`의 두 필드는 효과 없음(요약에 표식 없음). 최상위 `systemMessage`만 요약 지시로 쓰였다(요약이 표식으로 시작, 다음 턴 모델도 표식을 앎. 같은 문구가 `<local-command-stdout>` 안내에도 찍힘) | 성공(`systemMessage`로). 압축 지시는 SDK `PreCompact` 출력의 `systemMessage`로 넘긴다 |
 
 부수 관찰: `permissionDecision: "deny"`의 오류 문구는 훅 사유가 `PreToolUse:<도구> hook error: <사유>` 꼴이라 모델이 같은 도구를 한 번 더 시도하는 일이 있다. 훅 `decision: "block"`·`reason`은 이번에 따로 보지 않았다.
+
+### 사용자 확인 대기 (하네스 저장소와 가져오기)
+
+`npm run dev`로 직접 확인하고 결과를 여기에 적는다(설정 폴더는 `CLAUD3_CONFIG_DIR`로 분리해 시도해도 된다).
+
+- [ ] 첫 실행에서 `/import`로 Claude Code 설정 가져오기
+- [ ] 언어 규칙 훅이 동작함(영어 줄에서 Stop이 막힘)
+- [ ] suberpower 세션 시작 안내가 들어감(플러그인 훅)
+- [ ] 스킬을 `use_skill`로 부름
+- [ ] MCP 서버(context7 등) 연결
+- [ ] "항상 허용" 문구와 `/permissions` 목록
+- [ ] bypass 모드
+- [ ] 처음 여는 프로젝트 질문
+- [ ] `/import sessions`
+- [ ] Gemini 룰북 합치기 초안
+- [ ] PreToolUse allow 때 SDK가 `canUseTool`을 실제로 건너뜀
+- [ ] `settingSources: []`에서 엔진 기본 플러그인이 목록에만 실림
+- [ ] Cursor 경로를 실제 설치 폴더와 대조
+- [ ] 시작 질문 중 Esc·Ctrl+C 취소(Ink·plain)
+- [ ] "가져올 설정 N개가 바뀌었습니다" 안내가 오류 색이 아님
+- [ ] 겹치는 훅 그룹 끄기가 다른 그룹으로 옮겨 가지 않음
+
