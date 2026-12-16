@@ -63,7 +63,7 @@ projects/<projectKey>.json     { "trusted": true|false|null, "applyGlobal": true
 ```
 
 - `mcp.json`·`hooks.json`은 Claude Code 설정의 같은 부분과 모양이 같다.
-- `projectKey`는 세션 기록과 같은 키(`src/harness/record/store.ts`)다. 프로젝트 폴더에는 쓰지 않는다.
+- `projectKey`는 세션 기록의 키(`src/harness/record/types.ts`, 영숫자가 아닌 글자를 `-`로) 뒤에 `-<프로젝트 루트 절대 경로의 sha256 앞 8자>`를 붙인 것이다(`projectSettingsKey`). 세션 기록 키만 쓰면 `/a/b-c`와 `/a/b/c`가 같은 파일을 써서 신뢰·규칙이 섞이기 때문이다(R98). 세션 기록의 키는 그대로 둔다. 프로젝트 폴더에는 쓰지 않는다.
 - `sources.json` 항목: `{ kind, name, source, sourcePath, importedFingerprint, appFingerprint, disabled?, ignored? }`. `kind`는 `rulebook | skill | mcp | hook | permission | plugin`. 켜기·끄기는 `disabled`로 하고 파일을 지우지 않는다. `ignored`는 "다시 묻지 않기"다. 직접 만든 항목은 `source: "app"`이다.
 - 훅 항목의 이름은 `<이벤트>/<matcher>/<명령 앞 40자>`로 만든다(항목을 가리키기 위한 이름이고 화면에 보인다).
 - 같은 이벤트에서 그 이름이 겹치는 그룹은 모두 `<이름>#<그룹 내용 지문 앞 6자>`로 짓는다(위치와 무관). 가져와서 `hooks.json`에 쓴 그룹에는 선택 필드 `name`에 기록 이름을 담는다. 가져온 그룹(`name` 있음)과 직접 쓴 그룹(`name` 없음)은 이름 공간을 나눈다: 가져오기의 기록 찾기는 `name`이 있는 그룹만 보고, 직접 쓴 그룹은 그들끼리만 같은 규칙으로 짓고, 지은 이름이 같은 이벤트의 `name`과 겹쳐도 피하지 않는다. 구성 해석의 끄기는 이렇게 정한 이름(`name`, 없으면 지은 이름)으로 맞추되 출처를 나눈다: `name`이 있는 그룹은 그 이름을 기록으로 가진 가져오기 소스 기록(`source`가 `app`이 아님)의 `disabled`만, `name`이 없는 그룹은 `source: "app"` 기록의 `disabled`만 본다. 그래서 사용자가 끈 그룹과 기본 이름이 같은 훅을 가져와도 끄기가 옮겨 가지 않는다.
@@ -233,12 +233,12 @@ CLI별 경로(공식 문서로 확인, 2026-12-16):
 | 순서 | 단계 | 결과 |
 |---|---|---|
 | 1 | 하네스 고정 규칙 | 계획 모드면 편집 도구·Bash 거절(spec 1 6절). 하네스 도구는 허용 |
-| 2 | `PreToolUse` 훅(사용자 훅·인격) | 막으면 거절. `permissionDecision: "deny"`도 거절. `"allow"`는 3단계 deny를 넘지 못하고 4·5단계를 건너뛴다. `"ask"`는 8단계로 |
+| 2 | `PreToolUse` 훅(사용자 훅·인격) | 막으면 거절. `permissionDecision: "deny"`도 거절. `"allow"`는 3단계 deny와 4단계 ask 규칙을 넘지 못한다(Claude Code처럼 ask 규칙이 맞으면 훅이 허용해도 카드로 묻는다, R94). 나머지 단계는 건너뛴다. `"ask"`는 8단계로. 훅이 `updatedInput`으로 입력을 바꾸면 바뀐 입력으로 3단계 deny 규칙만 다시 보고, 맞으면 거절한다(R97) |
 | 3 | deny 규칙 | 거절 |
 | 4 | ask 규칙 | 8단계로(권한 모드와 상관없이) |
 | 5 | allow 규칙 | 허용 |
 | 6 | 권한 모드 | `bypass`: 허용. `acceptEdits`: 프로젝트 안 편집 도구 허용. `auto`: 실행기 분류기. `default`·나머지: 7단계로 |
-| 7 | `PermissionRequest` 훅 | 허용·거절을 내면 그대로. 규칙으로 저장하지 않는다 |
+| 7 | `PermissionRequest` 훅 | 허용·거절을 내면 그대로. 허용에 `updatedInput`이 있으면 그 입력으로 실행한다(바뀐 입력이 deny 규칙에 맞으면 거절, R95·R97). 규칙으로 저장하지 않는다 |
 | 8 | 권한 카드 | 사용자가 고름. "항상 허용"이면 allow 규칙으로 저장 |
 
 - `bypass` 모드: Claude Code `bypassPermissions`와 같다. deny 규칙·ask 규칙·훅은 지키고, 나머지는 묻지 않고 허용한다. `Shift+Tab` 순환에 넣지 않는다. `--permission-mode bypass`, 앱 설정 기본 모드, `/mode bypass`로만 켠다. 상태 줄에 표시한다.
@@ -255,7 +255,7 @@ CLI별 경로(공식 문서로 확인, 2026-12-16):
 | MCP 도구, 그 밖 | 도구 이름 | "이 도구 전부" |
 
 - 저장 위치: 이 프로젝트의 `applyGlobal`이 참이면 전역 규칙, 거짓이면 이 프로젝트 규칙. 문구 앞에 "모든 프로젝트에서" / "이 프로젝트에서".
-- spec 1의 "세션 동안만 기억"은 없어진다.
+- spec 1의 "세션 동안만 기억"은 없어진다. 저장에 실패한 규칙만 그 세션 동안 기억해 `/clear`·재연결 뒤에도 허용한다. 저장에 성공한 규칙은 저장소에서만 읽으므로 `/permissions rm`·`global off`·`/trust off` 뒤 `/clear`하면 빠진다(R93, R51 정정).
 
 ### 처음 여는 프로젝트
 
@@ -267,7 +267,7 @@ CLI별 경로(공식 문서로 확인, 2026-12-16):
 
 ### 터미널 명령
 
-- `/permissions`: 지금 적용되는 규칙을 출처(전역 / 이 프로젝트 / 저장소)·종류별 번호 목록으로. `/permissions rm <번호>`(저장소 규칙은 지울 수 없다는 문구), `/permissions global on|off`, `/permissions new-projects ask|apply`.
+- `/permissions`: 지금 적용되는 규칙을 출처(전역 / 이 프로젝트 / 저장소)·종류별 번호 목록으로. `/permissions rm <번호>`(저장소 규칙은 지울 수 없다는 문구), `/permissions global on|off`, `/permissions new-projects ask|apply`. 저장소 규칙을 읽느라 구성을 해석할 때 나는 경고는 세션 연결과 같은 거르기(같은 문구는 한 번)를 거친다(R99).
 - `/trust`: 지금 값과 읽는 파일 목록. `/trust on|off`. 바꾸면 다음 연결부터 적용(`/clear` 안내).
 - `/mode`: `bypass`를 받는다.
 
@@ -301,8 +301,8 @@ CLI별 경로(공식 문서로 확인, 2026-12-16):
   - 종료 코드 0: stdout이 JSON 객체면 필드를 읽는다. JSON이 아니면 `UserPromptSubmit`·`SessionStart`에서는 맥락으로 더하고, `PreCompact`에서는 압축 지시로 쓴다. 나머지 이벤트에서는 버린다.
   - 종료 코드 2: `PreToolUse`는 호출 막기, `UserPromptSubmit`은 입력 막기, `Stop`·`SubagentStop`은 멈추지 않고 계속, `PreCompact`는 압축 막기. 이유는 stderr. `PostToolUse`·`PostToolUseFailure`는 stderr를 모델에 보인다. `SessionStart`·`SessionEnd`는 stderr를 안내 줄로. `Notification`·`StopFailure`·`PermissionRequest`는 무시.
   - 그 밖: 경고 한 줄, 계속(`onFailure: "block"`이면 2와 같이).
-  - JSON 공통: `continue: false`(턴 멈춤, `stopReason`), `systemMessage`(안내 줄). 최상위 `decision: "block"` + `reason`(`UserPromptSubmit`·`PostToolUse`·`PostToolUseFailure`·`Stop`·`SubagentStop`·`PreCompact`).
-  - `hookSpecificOutput`: `PreToolUse`는 `permissionDecision`(`allow`·`deny`·`ask`·`defer`), `permissionDecisionReason`, `updatedInput`, `additionalContext`. `PostToolUse`·`PostToolUseFailure`·`UserPromptSubmit`·`Stop`·`SubagentStop`·`SessionStart`는 `additionalContext`. `PermissionRequest`는 `decision: { behavior: "allow" | "deny", updatedInput?, message? }`. `updatedPermissions`·`updatedToolOutput`·`sessionTitle` 등은 읽지 않고 처음 한 번 경고.
+  - JSON 공통: `continue: false`(턴 멈춤, `stopReason`), `systemMessage`(안내 줄). 최상위 `decision: "block"` + `reason`(`UserPromptSubmit`·`PostToolUse`·`PostToolUseFailure`·`Stop`·`SubagentStop`·`PreCompact`). `PreToolUse`는 예전(deprecated) 모양인 최상위 `decision`도 읽는다: `"block"`은 `permissionDecision: "deny"`(이유는 `reason`), `"approve"`는 `"allow"`. `hookSpecificOutput.permissionDecision`이 있으면 그것이 우선이다(R92).
+  - `hookSpecificOutput`: `PreToolUse`는 `permissionDecision`(`allow`·`deny`·`ask`·`defer`), `permissionDecisionReason`, `updatedInput`, `additionalContext`. `PostToolUse`·`PostToolUseFailure`·`UserPromptSubmit`·`Stop`·`SubagentStop`·`SessionStart`는 `additionalContext`. `PermissionRequest`는 `decision: { behavior: "allow" | "deny", updatedInput?, message? }`(allow의 `updatedInput`은 실행기 계약 `ToolPermissionDecision`의 allow `updatedInput`으로 넘겨 그 입력으로 실행한다). `updatedPermissions`·`updatedToolOutput`·`sessionTitle` 등은 읽지 않고 처음 한 번 경고.
   - `additionalContext`·`systemMessage`·일반 stdout은 각각 10,000자에서 자른다.
   - 출처: `code.claude.com/docs/en/hooks`(2026-12-16 확인).
 - 타임아웃: 항목의 `timeout`(초). 없으면 Claude Code 기본값: 600초, `UserPromptSubmit`은 30초, `SessionEnd`는 그 이벤트의 훅 전체가 1.5초를 나눠 쓴다(항목 `timeout`으로 최대 60초). 넘으면 프로세스를 끝내고 출력을 버리며 경고 한 줄. `PreToolUse`에서 시간이 넘어도 막지 않는다(`onFailure: "block"`이면 막는다).

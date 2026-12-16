@@ -11,6 +11,7 @@ import type { ModelOption } from "../src/harness/runner.js";
 import type { SessionListItem } from "../src/sessionList.js";
 import { createRecordStore } from "../src/harness/record/store.js";
 import { createHarnessStore } from "../src/harness/store/store.js";
+import { createOnceWarning } from "../src/harness/session.js";
 import type { ImportFlowDeps } from "../src/importFlow.js";
 
 type CommandInput = Extract<ParsedInput, { kind: "command" }>;
@@ -932,6 +933,27 @@ describe("/permissions·/trust", () => {
     await store.writeProject(projectRoot, { trusted: false, applyGlobal: false, permissions: { allow: [], ask: [], deny: [] } });
     await runCommand(command("permissions"), context);
     expect(printed[0]?.split("\n").slice(0, 2)).toEqual(["전역(적용 안 함)", "1. allow Bash(ls *)"]);
+  });
+
+  it("세션과 함께 쓰는 구성 경고 거르기로 같은 경고를 두 번째 /permissions에서는 내지 않는다 (R99)", async () => {
+    const warnings: string[] = [];
+    const created = setup();
+    const context: CommandContext = {
+      ...created.context,
+      harnessSettings: {
+        store: created.store,
+        cwd: projectRoot,
+        homeDir: join(root, "home"),
+        onWarning: createOnceWarning((message) => warnings.push(message)),
+      },
+    };
+    await created.store.writeProject(projectRoot, { trusted: true, applyGlobal: null, permissions: { allow: [], ask: [], deny: [] } });
+    await writeFile(join(projectRoot, ".claude", "settings.json"), "{ 깨진 JSON");
+    await runCommand(command("permissions"), context);
+    const first = [...warnings];
+    expect(first.some((warning) => warning.includes("settings.json"))).toBe(true);
+    await runCommand(command("permissions"), context);
+    expect(warnings).toEqual(first);
   });
 
   it("신뢰하지 않으면 저장소 규칙을 읽지 않고 안내한다", async () => {

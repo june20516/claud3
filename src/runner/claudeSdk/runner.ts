@@ -467,7 +467,7 @@ class ClaudeSdkSession implements RunnerSession {
       ...(agentId === undefined ? {} : { agentId }),
     });
     return decision.behavior === "allow"
-      ? { behavior: "allow", updatedInput: input }
+      ? { behavior: "allow", updatedInput: decision.updatedInput ?? input }
       : { behavior: "deny", message: decision.message };
   };
 }

@@ -17,7 +17,9 @@ export const HOOK_DENIED_MESSAGE = "권한 요청 훅이 거절했습니다";
 
 const ALLOW: ToolPermissionDecision = { behavior: "allow" };
 
-export type PermissionHookDecision = { behavior: "allow" } | { behavior: "deny"; message?: string };
+export type PermissionHookDecision =
+  | { behavior: "allow"; updatedInput?: Record<string, unknown> }
+  | { behavior: "deny"; message?: string };
 
 export interface PermissionGateDeps {
   mode: () => PermissionMode;
@@ -113,7 +115,14 @@ export function createPermissionGate(deps: PermissionGateDeps) {
 
       // 7단계: PermissionRequest 훅. 결정은 규칙으로 저장하지 않는다.
       const hookDecision = await deps.permissionRequestHook(call, request.toolUseId);
-      if (hookDecision?.behavior === "allow") return ALLOW;
+      if (hookDecision?.behavior === "allow") {
+        const { updatedInput } = hookDecision;
+        if (updatedInput === undefined) return ALLOW;
+        // 훅이 바꾼 입력이 deny 규칙을 피하지 못하게 바뀐 입력으로 deny 규칙만 다시 본다(R97)
+        const updatedDeny = matchedDenyRule({ toolName: request.toolName, input: updatedInput }, rules, ctx);
+        if (updatedDeny) return { behavior: "deny", message: ruleDeniedMessage(updatedDeny.text) };
+        return { behavior: "allow", updatedInput };
+      }
       if (hookDecision?.behavior === "deny") {
         return { behavior: "deny", message: hookDecision.message ?? HOOK_DENIED_MESSAGE };
       }

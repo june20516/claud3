@@ -19,6 +19,7 @@ import type {
   UserInput,
 } from "../src/harness/runner.js";
 import {
+  createOnceWarning,
   HarnessSession,
   IDLE_PROMPT_MESSAGE,
   PLAN_PROMPT_MESSAGE,
@@ -29,6 +30,7 @@ import {
 import type { HarnessTool } from "../src/harness/tools.js";
 import { emptyHarnessConfig, type ResolvedHarnessConfig } from "../src/harness/config/resolve.js";
 import { skillsSection } from "../src/harness/config/skills.js";
+import { ruleDeniedMessage } from "../src/harness/permissionRules/decide.js";
 import { collectRules } from "../src/harness/permissionRules/match.js";
 import type { RuleLists } from "../src/harness/store/types.js";
 import type { UserHookSet } from "../src/harness/userHooks/handlers.js";
@@ -1671,7 +1673,7 @@ describe("하네스 구성 연결", () => {
     expect(warnings.filter((warning) => warning.includes("디스크 오류"))).toHaveLength(1);
   });
 
-  it("세션에서 더한 항상 허용 규칙은 저장이 실패해도 /clear·재연결 뒤 구성에 다시 합친다", async () => {
+  it("저장에 실패한 항상 허용 규칙은 /clear·재연결 뒤에도 세션 동안 구성에 다시 합친다", async () => {
     const prompter = vi.fn<PermissionPrompter>(async () => "always");
     const { runner, session } = setup({
       prompter,
@@ -1688,6 +1690,116 @@ describe("하네스 구성 연결", () => {
     expect(await hook("PreToolUse", preToolUse("Bash", input, "t2"))).toMatchObject({ permissionDecision: "allow" });
     await reconnectConfig?.();
     expect(await hook("PreToolUse", preToolUse("Bash", input, "t3"))).toMatchObject({ permissionDecision: "allow" });
+  });
+
+  it("저장에 성공한 항상 허용은 저장소에서 지우면 /clear·재연결 뒤 더는 허용하지 않는다 (R93)", async () => {
+    let stored: string[] = [];
+    const prompter = vi.fn<PermissionPrompter>(async () => "always");
+    const { runner, session } = setup({
+      prompter,
+      resolveConfig: async () => withRules([{ allow: [...stored], ask: [], deny: [] }]),
+      saveAllowRules: async (rules) => {
+        stored = [...stored, ...rules];
+      },
+    });
+    await session.start();
+    const input = { command: "rm -rf build" };
+    await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input, summary: "rm" });
+    expect(stored).toEqual(["Bash(rm *)"]);
+    expect(await runner.last.params.callbacks.hook("PreToolUse", preToolUse("Bash", input, "t2"))).toMatchObject({
+      permissionDecision: "allow",
+    });
+
+    // /permissions rm으로 지운 뒤 /clear
+    stored = [];
+    await session.replace();
+    const { hook, reconnectConfig } = runner.last.params.callbacks;
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t3"))).not.toHaveProperty("permissionDecision");
+    await reconnectConfig?.();
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t4"))).not.toHaveProperty("permissionDecision");
+  });
+
+  it("훅의 allow는 ask 규칙을 넘지 못하고 카드로 묻는다 (R94)", async () => {
+    const lists = [{ allow: [], ask: ["Bash(git push *)"], deny: [] }];
+    const hookAllow: HookHandlers = { PreToolUse: { run: async () => ({ permissionDecision: "allow" }) } };
+    const { runner, prompter, session } = setup({ hookHandlers: [hookAllow], resolveConfig: async () => withRules(lists) });
+    await session.start();
+    const { hook, canUseTool } = runner.last.params.callbacks;
+    const input = { command: "git push origin main" };
+    expect(await hook("PreToolUse", preToolUse("Bash", input))).toMatchObject({ permissionDecision: "ask" });
+    await canUseTool({ toolName: "Bash", toolUseId: "t1", input, summary: "git push" });
+    expect(prompter).toHaveBeenCalledTimes(1);
+  });
+
+  it("PreToolUse 사용자 훅의 예전 decision block은 도구를 막는다 (R92)", async () => {
+    const hooks: UserHookSet = {
+      groups: {
+        PreToolUse: [{ origin: "app", hooks: [{ type: "command", command: `echo '{"decision":"block","reason":"rm 금지"}'` }] }],
+      },
+      env: () => process.env,
+    };
+    const cwd = tmpdir();
+    const { runner, session } = setup({ cwd, resolveConfig: async () => configWith({ hooks }) });
+    await session.start();
+    const outcome = await runner.last.params.callbacks.hook("PreToolUse", { ...preToolUse("Bash", { command: "rm -rf /" }), cwd });
+    expect(outcome).toMatchObject({ permissionDecision: "deny", block: { reason: "rm 금지" } });
+    await session.close();
+  });
+
+  it("훅이 updatedInput으로 바꾼 입력이 deny 규칙에 맞으면 막는다 (R97)", async () => {
+    const lists = [{ allow: [], ask: [], deny: ["Read(.env)"] }];
+    let updatedInput: Record<string, unknown> = { file_path: ".env" };
+    const rewrite: HookHandlers = {
+      PreToolUse: { run: async () => ({ permissionDecision: "allow", updatedInput }) },
+    };
+    const { runner, session } = setup({ hookHandlers: [rewrite], resolveConfig: async () => withRules(lists) });
+    await session.start();
+    const { hook } = runner.last.params.callbacks;
+    expect(await hook("PreToolUse", preToolUse("Read", { file_path: "a.txt" }))).toMatchObject({
+      permissionDecision: "deny",
+      block: { reason: ruleDeniedMessage("Read(.env)") },
+    });
+
+    updatedInput = { file_path: "b.txt" };
+    const allowed = await hook("PreToolUse", preToolUse("Read", { file_path: "a.txt" }, "t2"));
+    expect(allowed).toMatchObject({ permissionDecision: "allow", updatedInput: { file_path: "b.txt" } });
+    expect(allowed.block).toBeUndefined();
+  });
+
+  it("PermissionRequest 훅의 allow에 updatedInput이 있으면 그 입력으로 실행하고, 바뀐 입력이 deny 규칙에 맞으면 막는다 (R95)", async () => {
+    const lists = [{ allow: [], ask: [], deny: ["Read(.env)"] }];
+    let updatedInput: Record<string, unknown> = { file_path: "b.txt" };
+    const permissionRequest: HookHandlers = {
+      PermissionRequest: { run: async () => ({ permissionRequest: { behavior: "allow", updatedInput } }) },
+    };
+    const { runner, prompter, session } = setup({
+      hookHandlers: [permissionRequest],
+      resolveConfig: async () => withRules(lists),
+    });
+    await session.start();
+    const { canUseTool } = runner.last.params.callbacks;
+    const request = { toolName: "Read", toolUseId: "t1", input: { file_path: "a.txt" }, summary: "a.txt" };
+    expect(await canUseTool(request)).toEqual({ behavior: "allow", updatedInput: { file_path: "b.txt" } });
+
+    updatedInput = { file_path: ".env" };
+    expect(await canUseTool(request)).toEqual({ behavior: "deny", message: ruleDeniedMessage("Read(.env)") });
+    expect(prompter).not.toHaveBeenCalled();
+  });
+
+  it("구성 경고 거르기를 함께 쓰면(/permissions) 이미 낸 경고를 연결 때 다시 내지 않는다 (R99)", async () => {
+    const warnings: string[] = [];
+    const configWarning = createOnceWarning((message) => warnings.push(message));
+    configWarning("settings.json이 깨졌습니다");
+    const { session } = setup({
+      configWarning,
+      resolveConfig: async (onWarning) => {
+        onWarning("settings.json이 깨졌습니다");
+        return emptyHarnessConfig(CWD);
+      },
+    });
+    await session.start();
+    await session.replace();
+    expect(warnings).toEqual(["settings.json이 깨졌습니다"]);
   });
 
   it("start가 resolveConfig를 기다리는 동안 close되면 연결을 열지 않는다", async () => {

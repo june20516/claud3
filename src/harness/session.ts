@@ -18,7 +18,7 @@ import {
   type HookOutcome,
 } from "./hooks.js";
 import type { AllowScope } from "./permissionRules/alwaysAllow.js";
-import { preToolUseDecision } from "./permissionRules/decide.js";
+import { matchedDenyRule, preToolUseDecision, ruleDeniedMessage } from "./permissionRules/decide.js";
 import { collectRules, type RuleContext } from "./permissionRules/match.js";
 import { createPermissionGate, PLAN_BLOCKED_TOOLS, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "./permissions.js";
 import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
@@ -67,6 +67,21 @@ export interface HarnessSessionDeps {
   initialTotalUsd: number;
   newSessionId?: () => string;
   onWarning: (message: string) => void;
+  /**
+   * 구성 경고를 낼 곳(같은 문구는 한 번만 내는 거르기, `createOnceWarning`). `/permissions`처럼 구성을 따로 읽는 곳과
+   * 같은 거르기를 함께 쓸 때 준다. 없으면 onWarning에 세션만의 거르기를 씌운다
+   */
+  configWarning?: (message: string) => void;
+}
+
+/** 같은 문구는 한 번만 onWarning에 넘기는 경고 함수. 세션과 `/permissions`가 구성 경고 거르기를 함께 쓴다 */
+export function createOnceWarning(onWarning: (message: string) => void): (message: string) => void {
+  const warned = new Set<string>();
+  return (message) => {
+    if (warned.has(message)) return;
+    warned.add(message);
+    onWarning(message);
+  };
 }
 
 export const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
@@ -151,9 +166,12 @@ export class HarnessSession {
   private subdirRulebook: SubdirRulebookHandler;
   /** 지금 연결의 하네스 도구 이름. 권한 규칙 PreToolUse 처리기가 묻지 않고 허용한다 */
   private harnessToolNames: string[] = [];
-  /** 이미 낸 구성 경고(잘못된 권한 규칙 포함). 연결마다 다시 읽어도 같은 문구는 세션 동안 한 번만 낸다 */
-  private readonly warnedConfig = new Set<string>();
-  /** 이 세션에서 "항상 허용"으로 더한 규칙. 구성을 다시 읽을 때마다 합쳐 저장이 실패해도 세션 동안 기억한다 */
+  /** 구성 경고(잘못된 권한 규칙 포함). 연결마다 다시 읽어도 같은 문구는 한 번만 낸다 */
+  private readonly warnConfigOnce: (message: string) => void;
+  /**
+   * "항상 허용"을 골랐지만 저장에 실패한 규칙. 구성을 다시 읽을 때마다 합쳐 세션 동안 허용한다.
+   * 저장에 성공한 규칙은 저장소에서만 읽으므로 `/permissions rm` 등으로 지우면 다음 연결부터 빠진다(R93)
+   */
   private readonly sessionAllowRules: string[] = [];
 
   private currentSessionId: string;
@@ -193,6 +211,7 @@ export class HarnessSession {
     this.accumulatedCostUsd = deps.initialTotalUsd;
     this.recordTarget = { header: this.newHeader(this.currentSessionId), reopen: false };
     this.homeDir = deps.homeDir ?? homedir();
+    this.warnConfigOnce = deps.configWarning ?? createOnceWarning(deps.onWarning);
     this.config = emptyHarnessConfig(deps.cwd);
     this.subdirRulebook = this.newSubdirRulebook();
     this.userHooks = createUserHookHandlers(() => this.config.hooks, { onWarning: deps.onWarning });
@@ -228,9 +247,10 @@ export class HarnessSession {
         );
         const decision = outcome.permissionRequest;
         if (decision === undefined) return undefined;
-        return decision.behavior === "allow"
-          ? { behavior: "allow" }
-          : { behavior: "deny", ...(decision.message === undefined ? {} : { message: decision.message }) };
+        if (decision.behavior === "allow") {
+          return decision.updatedInput === undefined ? { behavior: "allow" } : { behavior: "allow", updatedInput: decision.updatedInput };
+        }
+        return { behavior: "deny", ...(decision.message === undefined ? {} : { message: decision.message }) };
       },
       hookAsked: (toolUseId) => this.preToolUses.get(toolUseId)?.asked === true,
       notify: (call) => this.notifyPermissionPrompt(permissionPromptMessage(call.toolName)),
@@ -449,13 +469,6 @@ export class HarnessSession {
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState }, config);
   }
 
-  /** 구성 경고는 세션 동안 같은 문구당 한 번 */
-  private warnConfigOnce(message: string): void {
-    if (this.warnedConfig.has(message)) return;
-    this.warnedConfig.add(message);
-    this.deps.onWarning(message);
-  }
-
   /** 하네스 구성을 읽는다. 실패하면 경고하고 빈 구성 */
   private async loadConfig(): Promise<ResolvedHarnessConfig> {
     try {
@@ -496,15 +509,18 @@ export class HarnessSession {
   }
 
   /**
-   * 저장할 규칙을 세션 목록과 지금 구성에 더해 다음 호출부터 묻지 않는다.
-   * 세션 목록은 구성을 다시 읽을 때마다 합치므로, 저장이 실패해도 /clear·재연결 뒤까지 세션 동안 기억한다
+   * 저장할 규칙을 지금 구성에 더해 이 연결에서는 다음 호출부터 묻지 않는다.
+   * 저장에 성공하면 다음 연결부터는 저장소에서 읽고, 실패한 규칙만 세션 목록에 남겨 /clear·재연결 뒤에도 세션 동안 허용한다
    */
   private async saveAllowRules(rules: string[], scope: AllowScope): Promise<void> {
-    const added = rules.filter((rule) => !this.sessionAllowRules.includes(rule));
-    this.sessionAllowRules.push(...added);
-    const lists = [...this.config.rules.lists, { allow: added, ask: [], deny: [] }];
+    const lists = [...this.config.rules.lists, { allow: [...rules], ask: [], deny: [] }];
     this.config = { ...this.config, rules: { ...this.config.rules, lists, collected: collectRules(lists) } };
-    await this.deps.saveAllowRules(rules, scope);
+    try {
+      await this.deps.saveAllowRules(rules, scope);
+    } catch (error) {
+      this.sessionAllowRules.push(...rules.filter((rule) => !this.sessionAllowRules.includes(rule)));
+      throw error;
+    }
   }
 
   /** 닫힌 세션에는 실행기 연결을 열지 않는다 */
@@ -544,7 +560,8 @@ export class HarnessSession {
           const isCurrent = this.connection?.hooksAbort === hooksAbort;
           // 교체된 옛 연결의 Stop이면 지금 세션의 글을 건드리지 않는다.
           if (point === "Stop" && isCurrent) await this.recordMainTextBeforeStop();
-          const outcome = await this.runHook(this.withSessionFields(input, isCurrent), hooksAbort.signal);
+          const ran = await this.runHook(this.withSessionFields(input, isCurrent), hooksAbort.signal);
+          const outcome = input.point === "PreToolUse" ? this.denyUpdatedInputByRules(input.toolName, ran) : ran;
           if (input.point === "PreToolUse" && isCurrent) this.rememberPreToolUse(input, outcome);
           return outcome;
         },
@@ -835,6 +852,17 @@ export class HarnessSession {
   }
 
   /** PreToolUse 합친 결과의 ask(R32)와 서브에이전트 소속(R33)을 그 호출이 끝날 때까지 기억한다 */
+  /**
+   * 훅이 updatedInput으로 입력을 바꿨으면 바뀐 입력으로 deny 규칙만 다시 본다(R97). 맞으면 deny로 끝낸다.
+   * 권한 규칙 처리기는 바꾸기 전 입력으로 판단했고, 합친 결과가 allow면 canUseTool도 불리지 않기 때문이다
+   */
+  private denyUpdatedInputByRules(toolName: string, outcome: HookOutcome): HookOutcome {
+    if (outcome.updatedInput === undefined || outcome.permissionDecision === "deny") return outcome;
+    const rule = matchedDenyRule({ toolName, input: outcome.updatedInput }, this.config.rules.collected, this.ruleContext());
+    if (rule === undefined) return outcome;
+    return { ...outcome, permissionDecision: "deny", block: { reason: ruleDeniedMessage(rule.text) } };
+  }
+
   private rememberPreToolUse(input: Extract<HookInput, { point: "PreToolUse" }>, outcome: HookOutcome): void {
     this.preToolUses.set(input.toolUseId, {
       asked: outcome.permissionDecision === "ask",

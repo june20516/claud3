@@ -482,6 +482,13 @@ describe("createClaudeSdkRunner", () => {
       expect(result).toEqual({ behavior: "allow", updatedInput: { command: "rm -rf x" } });
     });
 
+    it("allow 결정에 updatedInput이 있으면 그 입력으로 실행하게 넘긴다 (R95)", async () => {
+      const { sdk, canUseTool } = setup();
+      canUseTool.mockResolvedValueOnce({ behavior: "allow", updatedInput: { command: "ls -a" } });
+      const result = await sdkCanUseTool(sdk.last)("Bash", { command: "ls" }, toolOptions());
+      expect(result).toEqual({ behavior: "allow", updatedInput: { command: "ls -a" } });
+    });
+
     it("deny → SDK deny와 message", async () => {
       const { sdk, canUseTool } = setup();
       canUseTool.mockResolvedValueOnce({ behavior: "deny", message: "안 돼요" });

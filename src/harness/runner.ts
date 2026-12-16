@@ -22,7 +22,10 @@ export type ToolPermissionRequest = {
   signal?: AbortSignal;
 };
 
-export type ToolPermissionDecision = { behavior: "allow" } | { behavior: "deny"; message: string };
+/** allow의 `updatedInput`이 있으면 실행기는 그 입력으로 도구를 실행한다(PermissionRequest 훅이 바꾼 입력) */
+export type ToolPermissionDecision =
+  | { behavior: "allow"; updatedInput?: Record<string, unknown> }
+  | { behavior: "deny"; message: string };
 
 /** 실행기가 붙일 외부 MCP 서버. 하네스 도구는 여기가 아니라 `tools`로 넘긴다. 자세한 모양은 spec 2에서 정한다 */
 export type McpServerSpec =

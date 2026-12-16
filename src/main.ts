@@ -18,7 +18,7 @@ import type { MigrateResult } from "./harness/record/migrate.js";
 import { createRecordStore } from "./harness/record/store.js";
 import type { RecordStore } from "./harness/record/store.js";
 import type { Runner } from "./harness/runner.js";
-import { HarnessSession } from "./harness/session.js";
+import { createOnceWarning, HarnessSession } from "./harness/session.js";
 import { createHarnessStore } from "./harness/store/store.js";
 import type { ImportFlowDeps } from "./importFlow.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
@@ -184,6 +184,8 @@ export interface ChatSessionParams {
   model?: string;
   initialMode: PermissionMode;
   onWarning: (message: string) => void;
+  /** 구성 경고 거르기(`createOnceWarning`). `/permissions`와 함께 써서 같은 경고를 한 번만 낸다 */
+  configWarning?: (message: string) => void;
 }
 
 /** 본 대화 하네스 세션. 화면은 이것만 본다. */
@@ -206,6 +208,7 @@ export function createChatSession(params: ChatSessionParams): HarnessSession {
     initialMode: params.initialMode,
     initialTotalUsd: 0,
     onWarning: params.onWarning,
+    ...(params.configWarning === undefined ? {} : { configWarning: params.configWarning }),
   });
 }
 
@@ -300,6 +303,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const cwd = process.cwd();
   const startupMode = resolvePermissionMode(args.permissionMode, userConfig);
   const warn = (message: string): void => console.error(message);
+  // 구성 경고는 세션 연결과 /permissions가 같은 거르기를 써서 같은 문구를 한 번만 낸다.
+  const configWarning = createOnceWarning(warn);
   // 하네스 공통 저장소. 연결마다 구성을 다시 읽고(캐시하지 않음), "항상 허용" 규칙을 저장한다.
   const harnessStore = createHarnessStore({ configDir: configDir(), onWarning: warn });
   const resolveConfig = (onWarning: (message: string) => void): Promise<ResolvedHarnessConfig> =>
@@ -395,6 +400,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     ...(userConfig.rulebookNames === undefined ? {} : { rulebookNames: userConfig.rulebookNames }),
     initialMode: startupMode,
     onWarning: warn,
+    configWarning,
   });
   const startupCommand = chooseStartupCommand({
     pickResume: args.pickResume === true,
@@ -413,7 +419,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(relationship === undefined ? {} : { relationship }),
       ...(growth === undefined ? {} : { growth }),
       importFlow: importDeps,
-      harnessSettings: { store: harnessStore, cwd, homeDir: homedir(), onWarning: warn },
+      harnessSettings: { store: harnessStore, cwd, homeDir: homedir(), onWarning: configWarning },
       createConditionSheet: (name, io) =>
         createConditionSheet(name, io, {
           modelClient,
