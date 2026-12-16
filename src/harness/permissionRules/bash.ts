@@ -1,50 +1,73 @@
 // Bash 규칙용 명령 나누기·래퍼 벗기기·패턴 맞춰 보기 (spec 5절, I/O 없음)
 // Bash 규칙은 보안 경계가 아니다. 셸 문법을 모두 해석하지 않고 규칙 판단에 필요한 만큼만 본다.
+// heredoc·`#` 주석·`case … in a)` 같은 문법은 따로 해석하지 않는다(괄호가 있으면 allow로 허용하지 않을 뿐이다).
 
-/** 따옴표·`$( )`·백틱 밖에서 본 글자의 위치를 차례로 알려 준다. 닫히지 않은 것이 있으면 false. */
-function scanTopLevel(command: string, onTopLevel: (index: number) => number | void): boolean {
-  let quote: "'" | '"' | undefined;
-  let substitutionDepth = 0;
-  let inBacktick = false;
+/** 훑는 중 열려 있는 문맥: 따옴표, 치환(`$(`·`<(`·`>(`와 그 안의 괄호), 백틱 */
+type Context = "'" | '"' | "(" | "`";
+
+interface ScanResult {
+  /** 따옴표·치환이 모두 닫혔는지 */
+  closed: boolean;
+  /** 작은따옴표 밖에 명령 치환·프로세스 치환이 있는지 */
+  hasSubstitution: boolean;
+}
+
+/** 따옴표·치환 밖(맨 위)의 글자 위치를 차례로 알려 준다. 콜백이 돌려준 수만큼 글자를 더 건너뛴다. */
+function scanTopLevel(command: string, onTopLevel: (index: number) => number | void): ScanResult {
+  const stack: Context[] = [];
+  let hasSubstitution = false;
 
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
-    if (quote === "'") {
-      if (ch === "'") quote = undefined;
+    const next = command[i + 1];
+    const context = stack.at(-1);
+
+    if (context === "'") {
+      if (ch === "'") stack.pop();
       continue;
     }
     if (ch === "\\") {
       i++;
       continue;
     }
-    if (ch === "`") {
-      inBacktick = !inBacktick;
+    if (context === "`") {
+      if (ch === "`") stack.pop();
       continue;
     }
-    if (inBacktick) continue;
-    if (ch === "$" && command[i + 1] === "(") {
-      substitutionDepth++;
+    if (ch === "`") {
+      stack.push("`");
+      hasSubstitution = true;
+      continue;
+    }
+    if (context === '"') {
+      if (ch === '"') stack.pop();
+      else if (ch === "$" && next === "(") {
+        stack.push("(");
+        hasSubstitution = true;
+        i++;
+      }
+      continue;
+    }
+    // 여기부터는 맨 위이거나 치환 안이다.
+    if (ch === "'" || ch === '"') {
+      stack.push(ch);
+      continue;
+    }
+    if ((ch === "$" || ch === "<" || ch === ">") && next === "(") {
+      stack.push("(");
+      hasSubstitution = true;
       i++;
       continue;
     }
-    if (substitutionDepth > 0) {
-      if (ch === "(") substitutionDepth++;
-      else if (ch === ")") substitutionDepth--;
-      continue;
-    }
-    if (ch === '"') {
-      quote = quote === '"' ? undefined : '"';
-      continue;
-    }
-    if (quote === '"') continue;
-    if (ch === "'") {
-      quote = "'";
+    if (context === "(") {
+      if (ch === "(") stack.push("(");
+      else if (ch === ")") stack.pop();
       continue;
     }
     const skip = onTopLevel(i);
     if (typeof skip === "number") i += skip;
   }
-  return quote === undefined && substitutionDepth === 0 && !inBacktick;
+  return { closed: stack.length === 0, hasSubstitution };
 }
 
 /** index 위치에서 시작하는 구분자의 길이. 구분자가 아니면 0. */
@@ -67,43 +90,62 @@ function separatorLength(command: string, index: number): number {
   return 0;
 }
 
-/** `&&`·`||`·`;`·`|`·`|&`·`&`·줄바꿈으로 나눈다. 빈 하위 명령이나 닫히지 않은 따옴표가 있으면 undefined. */
-export function splitBashCommand(command: string): string[] | undefined {
+interface RawSplit {
+  parts: string[];
+  closed: boolean;
+  /** 맨 위에 서브셸 괄호 `(`·`)`가 있었는지 */
+  hasSubshell: boolean;
+}
+
+/** 맨 위의 구분자와 서브셸 괄호에서 나눈다. 조각은 다듬기만 하고 빈 것도 남긴다. */
+function splitRaw(command: string): RawSplit {
   const parts: string[] = [];
   let start = 0;
-  const closed = scanTopLevel(command, (i) => {
-    const length = separatorLength(command, i);
+  let hasSubshell = false;
+  const { closed } = scanTopLevel(command, (i) => {
+    const ch = command[i];
+    const length = ch === "(" || ch === ")" ? 1 : separatorLength(command, i);
     if (length === 0) return;
+    if (length === 1 && (ch === "(" || ch === ")")) hasSubshell = true;
     parts.push(command.slice(start, i));
     start = i + length;
     return length - 1;
   });
-  if (!closed) return undefined;
   parts.push(command.slice(start));
-
-  const trimmed = parts.map((part) => part.trim());
-  if (trimmed.some((part) => part === "")) return undefined;
-  return trimmed;
+  return { parts: parts.map((part) => part.trim()), closed, hasSubshell };
 }
 
-/** 따옴표 밖의 `$( )`·백틱(명령 치환)이 있는지. */
+const BRACE_WORD = /^[{}](?:\s|$)/;
+
+/**
+ * `&&`·`||`·`;`·`|`·`|&`·`&`·줄바꿈으로 나눈다. 따옴표·치환 안은 나누지 않는다.
+ * 빈 하위 명령, 닫히지 않은 따옴표·치환, 서브셸 `( )`·묶음 `{ }`이 있으면 나눌 수 없다고 보고 undefined.
+ */
+export function splitBashCommand(command: string): string[] | undefined {
+  const { parts, closed, hasSubshell } = splitRaw(command);
+  if (!closed || hasSubshell) return undefined;
+  if (parts.some((part) => part === "" || BRACE_WORD.test(part))) return undefined;
+  return parts;
+}
+
+/**
+ * deny·ask용 관대한 나누기. 서브셸 괄호에서도 나누고, 묶음의 `{`·`}`를 벗기고, 빈 조각은 버린다.
+ * 닫히지 않은 따옴표가 있어도 그 앞까지 나눈 조각을 쓴다. 조각이 없으면 명령 전체 하나.
+ */
+export function splitBashCommandLoose(command: string): string[] {
+  const pieces = splitRaw(command)
+    .parts.map((part) => {
+      let piece = part;
+      while (BRACE_WORD.test(piece)) piece = piece.slice(1).trim();
+      return piece;
+    })
+    .filter((piece) => piece !== "");
+  return pieces.length > 0 ? pieces : [command.trim()];
+}
+
+/** 작은따옴표 밖의 명령 치환(`$( )`·백틱)·프로세스 치환(`<( )`·`>( )`)이 있는지. */
 export function hasCommandSubstitution(command: string): boolean {
-  let quote: "'" | '"' | undefined;
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (quote === "'") {
-      if (ch === "'") quote = undefined;
-      continue;
-    }
-    if (ch === "\\") {
-      i++;
-      continue;
-    }
-    if (ch === "`" || (ch === "$" && command[i + 1] === "(")) return true;
-    if (ch === '"') quote = quote === '"' ? undefined : '"';
-    else if (ch === "'" && quote === undefined) quote = "'";
-  }
-  return false;
+  return scanTopLevel(command, () => undefined).hasSubstitution;
 }
 
 interface Token {

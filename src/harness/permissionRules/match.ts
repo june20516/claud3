@@ -1,7 +1,13 @@
 // 권한 규칙과 도구 호출 맞춰 보기 (spec 5절, I/O 없음)
 import path from "node:path";
 import type { RuleLists } from "../store/types.js";
-import { hasCommandSubstitution, matchBashPattern, splitBashCommand, stripWrappers } from "./bash.js";
+import {
+  hasCommandSubstitution,
+  matchBashPattern,
+  splitBashCommand,
+  splitBashCommandLoose,
+  stripWrappers,
+} from "./bash.js";
 import { parseRule, type ParsedRule } from "./parse.js";
 import { matchPathPattern } from "./paths.js";
 
@@ -52,14 +58,15 @@ function bashCommandOf(call: ToolCallView): string | undefined {
 function bashRulesMatch(rules: ParsedRule[], command: string, kind: RuleKind): boolean {
   if (rules.some((rule) => rule.specifier === undefined)) return true;
   const specifiers = rules.map((rule) => rule.specifier ?? "");
-  const parts = splitBashCommand(command);
 
   if (kind === "allow") {
-    // 나눌 수 없는 명령(`npm test &&` 등)은 allow 규칙으로 허용하지 않는다.
+    // 나눌 수 없는 명령(`npm test &&`, 서브셸·묶음 등)은 allow 규칙으로 허용하지 않는다.
+    const parts = splitBashCommand(command);
     if (parts === undefined) return false;
     return parts.every((part) => specifiers.some((specifier) => bashPartMatches(specifier, part, kind)));
   }
-  const candidates = parts ?? [command.trim()];
+  // deny·ask는 나눌 수 없는 명령도 관대하게 나눈 조각 하나라도 맞으면 적용한다.
+  const candidates = splitBashCommandLoose(command);
   return candidates.some((part) => specifiers.some((specifier) => bashPartMatches(specifier, part, kind)));
 }
 

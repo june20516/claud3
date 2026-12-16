@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   matchBashPattern,
   splitBashCommand,
+  splitBashCommandLoose,
   stripWrappers,
 } from "../src/harness/permissionRules/bash.js";
 import {
@@ -54,6 +55,9 @@ describe("parseRule", () => {
     "mcp__figma(x)",
     "Grep(foo)",
     "mcp__",
+    "Bash(a) b)",
+    "Bash(a(b)",
+    "WebFetch(domain:)",
   ])("%j 는 invalid", (text) => {
     expect(parseRule(text)).toEqual({ invalid: text });
   });
@@ -76,8 +80,26 @@ describe("splitBashCommand", () => {
     ["a && && b", undefined],
     ['echo "abc', undefined],
     ["", undefined],
+    ["echo $(echo ')') && rm x", ["echo $(echo ')')", "rm x"]],
+    ["diff <(ls a) >(cat) && b", ["diff <(ls a) >(cat)", "b"]],
+    ["cat <(a && b)", ["cat <(a && b)"]],
+    ["(rm x)", undefined],
+    ["{ rm x; }", undefined],
   ])("%j", (command, expected) => {
     expect(splitBashCommand(command)).toEqual(expected);
+  });
+});
+
+describe("splitBashCommandLoose", () => {
+  it.each<[string, string[]]>([
+    ["ls\nrm -rf x\nls &&", ["ls", "rm -rf x", "ls"]],
+    ["(rm x)", ["rm x"]],
+    ["{ rm x; }", ["rm x"]],
+    ["ls && (cd a && rm x)", ["ls", "cd a", "rm x"]],
+    ['rm x && echo "abc', ["rm x", 'echo "abc']],
+    ["&&", ["&&"]],
+  ])("%j", (command, expected) => {
+    expect(splitBashCommandLoose(command)).toEqual(expected);
   });
 });
 
@@ -175,6 +197,17 @@ describe("ruleMatches", () => {
     ["Bash(timeout *)", bash("timeout 5 rm x"), "allow", false],
     ["Bash(echo *)", bash("echo $(rm -rf x)"), "allow", false],
     ["Bash(echo *)", bash("echo '$(not run)'"), "allow", true],
+    ["Bash(rm *)", bash("ls\nrm -rf x\nls &&"), "deny", true],
+    ["Bash(rm *)", bash("ls\nrm -rf x\nls &&"), "ask", true],
+    ["Bash(rm *)", bash('rm x && echo "abc'), "deny", true],
+    ["Bash(rm *)", bash("echo $(echo ')') && rm x"), "deny", true],
+    ["Bash(echo *)", bash("echo <(rm x)"), "allow", false],
+    ["Bash(echo *)", bash("echo >(rm x)"), "allow", false],
+    ["Bash(rm *)", bash("(rm x)"), "deny", true],
+    ["Bash(rm *)", bash("{ rm x; }"), "deny", true],
+    ["Bash(rm *)", bash("ls && (cd a && rm x)"), "ask", true],
+    ["Bash(rm *)", bash("(rm x)"), "allow", false],
+    ["Bash(rm *)", bash("{ rm x; }"), "allow", false],
     ["Bash", bash("npm test &&"), "allow", true],
     ["Bash(rm *)", { toolName: "Read", input: { file_path: "/p/rm" } }, "deny", false],
     ["Edit(src/**)", { toolName: "Edit", input: { file_path: "/p/src/a.ts" } }, "allow", true],
