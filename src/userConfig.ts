@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { withFileLock } from "./harness/fileLock.js";
+import type { AppSettingsAccess } from "./harness/import/status.js";
 import { writeFileAtomic } from "./harness/store/jsonFile.js";
 import { isDateKey } from "./persona/condition/dates.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
@@ -161,6 +162,18 @@ export async function writeUserConfig(patch: Partial<UserConfig>, dir: string = 
     },
     filePath,
   );
+}
+
+/** 가져오기가 쓰는 앱 설정의 기본 권한 모드 읽기·쓰기(하네스는 이 파일을 import하지 않아 조립하는 쪽이 넣는다) */
+export function userConfigAppSettings(dir: string = configDir()): AppSettingsAccess {
+  return {
+    async readPermissionMode() {
+      return (await readUserConfig(dir)).config.permissionMode;
+    },
+    async writePermissionMode(mode) {
+      await writeUserConfig({ permissionMode: mode }, dir);
+    },
+  };
 }
 
 /** 시작 권한 모드: 실행 옵션 → 앱 설정 → default. Claude Code 설정은 읽지 않는다 */

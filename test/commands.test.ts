@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HELP_TEXT, MIGRATING_MESSAGE, parseInput, runCommand, startSession } from "../src/commands.js";
 import { NO_PERSONA_MESSAGE } from "../src/persona/condition/report.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
@@ -6,6 +9,9 @@ import type { CommandContext, ParsedInput } from "../src/commands.js";
 import type { PermissionMode } from "../src/harness/events.js";
 import type { ModelOption } from "../src/harness/runner.js";
 import type { SessionListItem } from "../src/sessionList.js";
+import { createRecordStore } from "../src/harness/record/store.js";
+import { createHarnessStore } from "../src/harness/store/store.js";
+import type { ImportFlowDeps } from "../src/importFlow.js";
 
 type CommandInput = Extract<ParsedInput, { kind: "command" }>;
 
@@ -716,5 +722,80 @@ describe("startSession", () => {
     finish();
     await starting;
     expect(session.start).toHaveBeenCalledWith("abc");
+  });
+});
+
+describe("/import", () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "commands-import-"));
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  function importDeps(): ImportFlowDeps {
+    const configDir = join(root, "app");
+    return {
+      store: createHarnessStore({ configDir, onWarning: () => undefined }),
+      sources: [],
+      appSettings: { readPermissionMode: async () => undefined, writePermissionMode: async () => undefined },
+      homeDir: join(root, "home"),
+      model: undefined,
+      records: createRecordStore({ configDir, onWarning: () => undefined }),
+      configDir,
+      cwd: "/work/app",
+      onWarning: () => undefined,
+    };
+  }
+
+  function importContext(overrides: Partial<CommandContext> = {}) {
+    const created = createContext();
+    const askQuestions = vi.fn(async () => undefined);
+    const context: CommandContext = { ...created.context, askQuestions, importFlow: importDeps(), ...overrides };
+    return { ...created, context, askQuestions };
+  }
+
+  it("parseInput은 import 명령으로 읽고 HELP_TEXT에 두 줄이 있다", () => {
+    expect(parseInput("/import sessions")).toEqual({ kind: "command", name: "import", argument: "sessions" });
+    expect(HELP_TEXT).toContain("  /import          Claude Code 등 다른 도구의 설정 가져오기");
+    expect(HELP_TEXT).toContain("  /import sessions 이 프로젝트의 Claude Code 대화 들여오기");
+  });
+
+  it("/import는 가져오기 흐름을 연다", async () => {
+    const { context, printed } = importContext();
+    await runCommand(command("import"), context);
+    expect(printed).toEqual(["가져올 새 설정이 없습니다"]);
+  });
+
+  it("/import sessions는 세션 들여오기 흐름을 연다", async () => {
+    const { context, printed } = importContext();
+    await runCommand(command("import", "sessions"), context);
+    expect(printed).toEqual(["들여올 CLI 세션이 없습니다"]);
+  });
+
+  it("모르는 인자면 사용법, 턴 중이면 바쁨 문구, 흐름이 없으면 쓸 수 없다고 알린다", async () => {
+    const usage = importContext();
+    await runCommand(command("import", "foo"), usage.context);
+    expect(usage.printed).toEqual(["사용법: /import [sessions]"]);
+
+    const busy = importContext();
+    busy.context.session = { ...busy.context.session, isBusy: true };
+    await runCommand(command("import"), busy.context);
+    expect(busy.printed).toEqual(["턴이 끝난 뒤 다시 입력해 주세요"]);
+
+    const missing = importContext({ importFlow: undefined });
+    await runCommand(command("import"), missing.context);
+    expect(missing.printed).toEqual(["이 화면에서는 가져오기를 쓸 수 없습니다"]);
+  });
+
+  it("흐름이 던지면 이유를 한 줄로 낸다", async () => {
+    const deps = importDeps();
+    const broken: ImportFlowDeps = { ...deps, store: { ...deps.store, readSources: async () => Promise.reject(new Error("깨짐")) } };
+    const { context, printed } = importContext({ importFlow: broken });
+    await runCommand(command("import"), context);
+    expect(printed).toEqual(["가져오기를 마치지 못했습니다: 깨짐"]);
   });
 });

@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readUserConfig, resolvePermissionMode } from "../src/userConfig.js";
+import { readUserConfig, resolvePermissionMode, userConfigAppSettings } from "../src/userConfig.js";
 
 describe("readUserConfig", () => {
   let dir: string;
@@ -147,5 +147,26 @@ describe("resolvePermissionMode", () => {
 
   it("CLI의 bypass가 우선한다", () => {
     expect(resolvePermissionMode("bypass", { permissionMode: "plan" })).toBe("bypass");
+  });
+});
+
+describe("userConfigAppSettings", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "claud3-config-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("앱 설정의 기본 권한 모드를 읽고 다른 키는 두고 쓴다", async () => {
+    await writeFile(join(dir, "config.json"), JSON.stringify({ holidays: ["2026-12-25"] }), "utf8");
+    const settings = userConfigAppSettings(dir);
+    expect(await settings.readPermissionMode()).toBeUndefined();
+    await settings.writePermissionMode("plan");
+    expect(await settings.readPermissionMode()).toBe("plan");
+    expect((await readUserConfig(dir)).config).toEqual({ holidays: ["2026-12-25"], permissionMode: "plan" });
   });
 });

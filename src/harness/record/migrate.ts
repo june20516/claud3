@@ -541,6 +541,15 @@ function sdkTitleOf(lines: SdkLine[]): string | undefined {
   return firstLine === undefined || firstLine === "" ? undefined : firstLine;
 }
 
+/** 세션 파일의 제목(옮길 때 쓰는 규칙 그대로). 없거나 읽지 못하면 undefined. 세션 목록 표시용 */
+export async function readSdkSessionTitle(path: string): Promise<string | undefined> {
+  try {
+    return sdkTitleOf(readable(await readSdkLines(path)));
+  } catch {
+    return undefined;
+  }
+}
+
 function lastUuidOf(lines: SdkLine[]): string | undefined {
   return lines.map((line) => stringField(line, "uuid")).findLast((uuid) => uuid !== undefined);
 }

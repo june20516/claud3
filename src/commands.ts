@@ -1,5 +1,6 @@
 import type { UserQuestionPrompter } from "./harness/prompts.js";
 import type { HarnessSession } from "./harness/session.js";
+import { runImportFlow, runImportSessionsFlow, type ImportFlowDeps } from "./importFlow.js";
 import {
   PERMISSION_MODES,
   PERMISSION_MODE_DESCRIPTIONS,
@@ -14,7 +15,7 @@ import type { SessionListItem } from "./sessionList.js";
 import { remainingCreditUsd } from "./usageStore.js";
 import type { UsageSnapshot } from "./usageStore.js";
 
-const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship", "growth"] as const;
+const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship", "growth", "import"] as const;
 type CommandName = (typeof COMMAND_NAMES)[number];
 
 export type ParsedInput =
@@ -60,6 +61,8 @@ export interface CommandContext {
   relationship?: Pick<PersonaRelationship, "report" | "review" | "recompute">;
   /** 인격 성장 기록 보기. 인격을 켰을 때만 main이 제공한다. */
   growth?: Pick<PersonaGrowth, "report" | "undo">;
+  /** /import 가져오기 흐름의 의존성. main이 하네스 저장소·소스 목록·앱 설정을 묶어 제공한다. */
+  importFlow?: ImportFlowDeps;
   /** 이 명령의 중단 신호. 화면이 명령마다 만들고 Esc로 abort한다. */
   commandSignal?: AbortSignal;
 }
@@ -107,6 +110,8 @@ export const HELP_TEXT = [
   "  /resume          이 프로젝트의 세션 목록(최신순)에서 골라 이동",
   "  /resume <ID>     그 세션으로 바로 이동 (종료할 때 세션 ID가 출력됩니다)",
   "  /help            이 도움말",
+  "  /import          Claude Code 등 다른 도구의 설정 가져오기",
+  "  /import sessions 이 프로젝트의 Claude Code 대화 들여오기",
   "  /mode            현재 권한 모드와 선택지",
   "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto, bypass)",
   "  /persona-create <이름>  인격 만들기 (캐릭터 이름·링크로 조사 가능, 조사 중 Esc로 취소(Ink 화면))",
@@ -339,6 +344,33 @@ async function runGrowth(context: CommandContext, argument: string): Promise<voi
   await growth.undo(changeId, { ask: askQuestions, print, signal: commandSignal ?? new AbortController().signal });
 }
 
+async function runImport(context: CommandContext, argument: string): Promise<void> {
+  const { session, print, askQuestions, importFlow, commandSignal } = context;
+  const action = argument.trim();
+  if (action !== "" && action !== "sessions") {
+    print("사용법: /import [sessions]");
+    return;
+  }
+  if (session.isBusy) {
+    print(BUSY_MESSAGE);
+    return;
+  }
+  if (importFlow === undefined || askQuestions === undefined) {
+    print("이 화면에서는 가져오기를 쓸 수 없습니다");
+    return;
+  }
+  const io = { ask: askQuestions, print, signal: commandSignal ?? new AbortController().signal };
+  try {
+    if (action === "sessions") {
+      await runImportSessionsFlow(io, importFlow);
+    } else {
+      await runImportFlow(io, importFlow);
+    }
+  } catch (error) {
+    print(`가져오기를 마치지 못했습니다: ${errorText(error)}`);
+  }
+}
+
 /** 인자 없는 /resume. 지금 세션을 뺀 목록에서 골라 이동한다. 화면이 고르기를 지원하지 않으면 사용법을 보인다. */
 async function pickAndResume(context: CommandContext): Promise<void> {
   const { session, print, listSessions, pickSession } = context;
@@ -452,6 +484,9 @@ export async function runCommand(
       return;
     case "growth":
       await runGrowth(context, argument);
+      return;
+    case "import":
+      await runImport(context, argument);
       return;
   }
 }

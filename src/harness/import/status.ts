@@ -366,12 +366,22 @@ export async function scanSources({ sources, store, appSettings }: ScanSourcesPa
 
 const PENDING: readonly ItemStatus[] = ["new", "sourceChanged", "bothChanged"];
 
+/** 물어볼 소스 항목: 가져올 수 있고 다시 묻지 않기가 아닌 new·sourceChanged·bothChanged */
+export function isPendingItem(entry: ScannedItemStatus): boolean {
+  return entry.item.importable && !entry.ignored && PENDING.includes(entry.status);
+}
+
+/** 물어볼 사라진 항목: "그대로 두기"를 고르지 않은 것 */
+export function isPendingGone(record: SourceRecord): boolean {
+  return record.ignored?.fingerprint !== KEPT_AFTER_GONE;
+}
+
 /** 물어볼 것: 가져올 수 있는 new·sourceChanged·bothChanged와 사라짐 중 다시 묻지 않기가 아닌 것 */
 export function pendingCount(scans: SourceScan[]): number {
   let count = 0;
   for (const scan of scans) {
-    count += scan.items.filter((entry) => entry.item.importable && !entry.ignored && PENDING.includes(entry.status)).length;
-    count += scan.gone.filter((record) => record.ignored?.fingerprint !== KEPT_AFTER_GONE).length;
+    count += scan.items.filter(isPendingItem).length;
+    count += scan.gone.filter(isPendingGone).length;
   }
   return count;
 }
