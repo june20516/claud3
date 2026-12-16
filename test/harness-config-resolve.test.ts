@@ -40,11 +40,12 @@ function pluginRecord(name: string, version: string, disabled?: boolean): Source
   return record;
 }
 
-function itemRecord(kind: SourceRecord["kind"], name: string): SourceRecord {
+/** 끈 기록. 사용자가 직접 쓴 항목은 `source: "app"`, 가져온 항목은 소스 id */
+function itemRecord(kind: SourceRecord["kind"], name: string, source = "claude-code"): SourceRecord {
   return {
     kind,
     name,
-    source: "claude-code",
+    source,
     sourcePath: "/src",
     importedFingerprint: "f",
     appFingerprint: "f",
@@ -98,7 +99,7 @@ beforeEach(async () => {
       "claude-code:plugin:off": pluginRecord("off", "1", true),
       "claude-code:mcp:app-off": itemRecord("mcp", "app-off"),
       "claude-code:skill:app-only": itemRecord("skill", "app-only"),
-      "claude-code:hook:x": itemRecord("hook", hookItemName("PreToolUse", { matcher: "Bash", hooks: [command("app-pre-off")] })),
+      "app:hook:x": itemRecord("hook", hookItemName("PreToolUse", { matcher: "Bash", hooks: [command("app-pre-off")] }), "app"),
     },
   });
 
@@ -223,7 +224,7 @@ describe("resolveHarnessConfig", () => {
         "claude-code:plugin:my.plugin": pluginRecord("my.plugin", "1.0.0"),
         "claude-code:plugin:other": pluginRecord("other", "2.0"),
         "a:skill": itemRecord("skill", "plugin-skill"),
-        "a:hook": itemRecord("hook", hookItemName("Stop", stopGroup)),
+        "app:hook": itemRecord("hook", hookItemName("Stop", stopGroup), "app"),
         "a:mcp": itemRecord("mcp", "srv"),
       },
     });
@@ -316,15 +317,25 @@ describe("훅 그룹 이름 (R68)", () => {
     expect(hookItemNames("Stop", [a, a])).toEqual([`Stop//x#${hash(a)}`, `Stop//x#${hash(a)}#2`]);
   });
 
-  it("hookGroupNames: name 없는 그룹은 그들끼리 짓고, 같은 이벤트의 name과 겹치면 지문 꼬리로 피한다 (R72)", () => {
+  it("hookGroupNames: name 없는 그룹은 그들끼리만 짓고, 같은 이벤트의 name과 겹쳐도 피하지 않는다 (R72, R75)", () => {
     const mine = { matcher: "Bash", hooks: [command("guard.sh")] };
     const imported = { matcher: "Bash", hooks: [command("guard.sh")], name: "PreToolUse/Bash/guard.sh" };
-    expect(hookGroupNames("PreToolUse", [mine, imported])).toEqual([
-      `PreToolUse/Bash/guard.sh#${hash(mine)}`,
-      "PreToolUse/Bash/guard.sh",
-    ]);
-    // 겹치는 name이 없으면 기본 이름 그대로
+    expect(hookGroupNames("PreToolUse", [mine, imported])).toEqual(["PreToolUse/Bash/guard.sh", "PreToolUse/Bash/guard.sh"]);
     expect(hookGroupNames("PreToolUse", [mine])).toEqual(["PreToolUse/Bash/guard.sh"]);
+  });
+
+  it("앱 훅 끄기는 name 그룹은 가져오기 소스 기록만, name 없는 그룹은 source app 기록만 본다 (R75)", async () => {
+    const mine = { matcher: "Bash", hooks: [{ ...command("guard.sh"), timeout: 99 }] };
+    const imported = { matcher: "Bash", hooks: [command("guard.sh")], name: "PreToolUse/Bash/guard.sh" };
+    await store.writeHooks({ hooks: { PreToolUse: [mine, imported] } });
+    const timeouts = async () =>
+      ((await resolve()).hooks.groups.PreToolUse ?? []).map((group) => group.hooks[0]?.timeout ?? "imported");
+
+    await store.writeSources({ items: { "app:hook": itemRecord("hook", "PreToolUse/Bash/guard.sh", "app") } });
+    expect(await timeouts()).toEqual(["imported"]);
+
+    await store.writeSources({ items: { "claude-code:hook": itemRecord("hook", "PreToolUse/Bash/guard.sh") } });
+    expect(await timeouts()).toEqual([99]);
   });
 
   it("그룹에 name이 있으면 그 이름으로 끄기를 맞춘다", async () => {
@@ -344,7 +355,7 @@ describe("훅 그룹 이름 (R68)", () => {
   it("name이 없는 앱 훅: 기본 이름이 겹치면 지문 꼬리 이름으로 그 그룹만 끈다", async () => {
     const second = { matcher: "Bash", hooks: [{ ...command("same.sh"), timeout: 3 }] };
     await store.writeHooks({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [command("same.sh")] }, second] } });
-    await store.writeSources({ items: { "a:hook": itemRecord("hook", `PreToolUse/Bash/same.sh#${hash(second)}`) } });
+    await store.writeSources({ items: { "a:hook": itemRecord("hook", `PreToolUse/Bash/same.sh#${hash(second)}`, "app") } });
     const config = await resolve();
     expect((config.hooks.groups.PreToolUse ?? []).map((group) => group.hooks[0])).toEqual([command("same.sh")]);
   });

@@ -495,6 +495,61 @@ describe("겹치는 훅 이름 재현 (R68)", () => {
     expect((await store.readHooks()).hooks.PreToolUse).toEqual([mine]);
   });
 
+  /** 출처가 `source`인 훅 기록만 끈다 */
+  async function disableFrom(source: string): Promise<void> {
+    await store.updateSources((file) => {
+      for (const record of Object.values(file.items)) if (record.kind === "hook" && record.source === source) record.disabled = true;
+      return file;
+    });
+  }
+
+  const resolvedTimeouts = async () =>
+    ((await resolveNow()).hooks.groups.PreToolUse ?? []).map((group) => group.hooks[0]?.timeout ?? "imported");
+
+  it("사용자가 끈 그룹과 기본 이름이 같은 훅을 가져와도 사용자 끄기는 사용자 그룹에만 남는다 (own3, R75)", async () => {
+    const mine = { matcher: "Bash", hooks: [{ type: "command" as const, command: "guard.sh", timeout: 99 }] };
+    await store.writeHooks({ hooks: { PreToolUse: [mine] } });
+    await store.updateSources((file) => {
+      file.items["app:hook:x"] = {
+        kind: "hook", name: "PreToolUse/Bash/guard.sh", source: "app", sourcePath: "",
+        importedFingerprint: "", appFingerprint: "", disabled: true,
+      };
+      return file;
+    });
+    expect(await resolvedTimeouts()).toEqual([]);
+
+    await writeSettings([g1]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const item = hookItems(await scan(source))[0]?.item;
+    if (!item) throw new Error("항목 없음");
+    await apply(source, item);
+    // 사용자 훅은 꺼진 채, 가져온 훅은 켜짐
+    expect(await resolvedTimeouts()).toEqual(["imported"]);
+    expect(hookItems(await scan(source)).map((entry) => entry.status)).toEqual(["same"]);
+
+    // 가져온 훅을 끄면 가져온 훅만 꺼진다
+    await disableFrom(source.id);
+    expect(await resolvedTimeouts()).toEqual([]);
+    expect((await store.readSources()).items["app:hook:x"]?.disabled).toBe(true);
+  });
+
+  it("가져온 훅을 끈 뒤 사용자가 같은 기본 이름의 그룹을 직접 써도 사용자 그룹은 켜져 있다 (R75)", async () => {
+    await writeSettings([g1]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const item = hookItems(await scan(source))[0]?.item;
+    if (!item) throw new Error("항목 없음");
+    await apply(source, item);
+    await disableFrom(source.id);
+    expect(await resolvedTimeouts()).toEqual([]);
+
+    const mine = { matcher: "Bash", hooks: [{ type: "command" as const, command: "guard.sh", timeout: 99 }] };
+    await store.updateHooks((file) => {
+      (file.hooks.PreToolUse ??= []).push(mine);
+      return file;
+    });
+    expect(await resolvedTimeouts()).toEqual([99]);
+  });
+
   it("기록을 잃었는데 같은 name의 앱 그룹이 있으면 더하지 않고 그 그룹을 바꾼 뒤 기록을 다시 만든다 (R73)", async () => {
     await writeSettings([g1]);
     const source = createClaudeCodeSource({ homeDir: home });

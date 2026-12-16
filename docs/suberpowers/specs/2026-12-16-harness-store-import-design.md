@@ -66,7 +66,7 @@ projects/<projectKey>.json     { "trusted": true|false|null, "applyGlobal": true
 - `projectKey`는 세션 기록과 같은 키(`src/harness/record/store.ts`)다. 프로젝트 폴더에는 쓰지 않는다.
 - `sources.json` 항목: `{ kind, name, source, sourcePath, importedFingerprint, appFingerprint, disabled?, ignored? }`. `kind`는 `rulebook | skill | mcp | hook | permission | plugin`. 켜기·끄기는 `disabled`로 하고 파일을 지우지 않는다. `ignored`는 "다시 묻지 않기"다. 직접 만든 항목은 `source: "app"`이다.
 - 훅 항목의 이름은 `<이벤트>/<matcher>/<명령 앞 40자>`로 만든다(항목을 가리키기 위한 이름이고 화면에 보인다).
-- 같은 이벤트에서 그 이름이 겹치는 그룹은 모두 `<이름>#<그룹 내용 지문 앞 6자>`로 짓는다(위치와 무관). 가져와서 `hooks.json`에 쓴 그룹에는 선택 필드 `name`에 기록 이름을 담는다. 가져온 그룹(`name` 있음)과 직접 쓴 그룹(`name` 없음)은 이름 공간을 나눈다: 가져오기의 기록 찾기는 `name`이 있는 그룹만 보고, 직접 쓴 그룹은 그들끼리만 같은 규칙으로 짓되 지은 이름이 같은 이벤트의 `name`과 겹치면 지문 꼬리를 붙여 피한다. 구성 해석의 끄기는 이렇게 정한 이름(`name`, 없으면 지은 이름)으로 맞춘다.
+- 같은 이벤트에서 그 이름이 겹치는 그룹은 모두 `<이름>#<그룹 내용 지문 앞 6자>`로 짓는다(위치와 무관). 가져와서 `hooks.json`에 쓴 그룹에는 선택 필드 `name`에 기록 이름을 담는다. 가져온 그룹(`name` 있음)과 직접 쓴 그룹(`name` 없음)은 이름 공간을 나눈다: 가져오기의 기록 찾기는 `name`이 있는 그룹만 보고, 직접 쓴 그룹은 그들끼리만 같은 규칙으로 짓고, 지은 이름이 같은 이벤트의 `name`과 겹쳐도 피하지 않는다. 구성 해석의 끄기는 이렇게 정한 이름(`name`, 없으면 지은 이름)으로 맞추되 출처를 나눈다: `name`이 있는 그룹은 그 이름을 기록으로 가진 가져오기 소스 기록(`source`가 `app`이 아님)의 `disabled`만, `name`이 없는 그룹은 `source: "app"` 기록의 `disabled`만 본다. 그래서 사용자가 끈 그룹과 기본 이름이 같은 훅을 가져와도 끄기가 옮겨 가지 않는다.
 - 읽기: 파일이 없으면 빈 값. JSON이 깨졌거나 검증에 실패하면 그 파일만 빈 것으로 보고 경고를 한 번 낸다. 파일은 그 자리에 둔다(손으로 고치게).
 - 쓰기: `<파일>.tmp-<임의>`에 쓰고 rename한다. 실패하면 tmp를 지운다(spec 1 보류 Minor 해결). 같은 파일을 여러 창이 쓰므로 `src/harness/fileLock.ts`로 잠근다.
 

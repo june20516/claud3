@@ -61,12 +61,22 @@ interface VendoredPlugin {
   dataDir: string;
 }
 
-/** `sources.json`에서 끈 항목(종류별 `disabledKey(출처, 이름)`) */
+/**
+ * `sources.json`에서 끈 항목(종류별 `disabledKey(출처, 이름)`).
+ * 훅은 앱 기록을 둘로 나눈다(R75): 사용자 기록(`source: "app"`)은 `app`, 가져오기 소스 기록은 `import`.
+ * 스킬·MCP는 둘 다 `app`이다
+ */
 interface DisabledItems {
   skill: Set<string>;
   mcp: Set<string>;
   hook: Set<string>;
 }
+
+/** 사용자가 직접 만든 항목의 기록 출처(spec 2절) */
+const USER_RECORD_SOURCE = "app";
+
+/** 가져온 훅 그룹(`name` 있음)의 끄기 출처 */
+const IMPORTED_HOOK_ORIGIN = "import";
 
 /** 겹치는 훅 이름에 붙이는 내용 지문 길이 */
 const HOOK_NAME_HASH_LENGTH = 6;
@@ -125,19 +135,11 @@ export function hookItemNames(event: string, groups: readonly HookMatcherGroup[]
 
 /**
  * 앱 쪽(`hooks.json`·플러그인 복사본) 그룹들의 이름(R72). 가져온 그룹(`name` 있음)은 그 값이고,
- * 직접 쓴 그룹(`name` 없음)은 그들끼리만 `hookItemNames`로 짓는다. 지은 이름이 같은 이벤트의 어떤 `name`과 겹치면
- * 지문 꼬리를 붙이고(그래도 겹치면 `#2`…) 피해, 두 이름 공간이 섞이지 않게 한다. 구성 해석의 끄기가 쓴다
+ * 직접 쓴 그룹(`name` 없음)은 그들끼리만 `hookItemNames`로 짓는다. 두 이름 공간은 끄기 출처로 나누므로(R75)
+ * 지은 이름이 `name`과 겹쳐도 피하지 않는다. 구성 해석의 끄기가 쓴다
  */
 export function hookGroupNames(event: string, groups: readonly HookMatcherGroup[]): string[] {
-  const reserved = new Set(groups.flatMap((group) => (group.name === undefined ? [] : [group.name])));
-  const unnamed = groups.filter((group) => group.name === undefined);
-  const generated = hookItemNames(event, unnamed).map((name, index) => {
-    if (!reserved.has(name)) return name;
-    let avoided = `${name}#${fingerprintJson(unnamed[index] ?? null).slice(0, HOOK_NAME_HASH_LENGTH)}`;
-    for (let count = 2; reserved.has(avoided); count += 1) avoided = `${name}#${count}`;
-    reserved.add(avoided);
-    return avoided;
-  });
+  const generated = hookItemNames(event, groups.filter((group) => group.name === undefined));
   let next = 0;
   return groups.map((group) => group.name ?? generated[next++] ?? "");
 }
@@ -160,7 +162,8 @@ function disabledItems(records: SourceRecord[]): DisabledItems {
     if (record.disabled !== true) continue;
     if (record.kind !== "skill" && record.kind !== "mcp" && record.kind !== "hook") continue;
     const { origin, name } = recordOrigin(record.name);
-    items[record.kind].add(disabledKey(origin, name));
+    const imported = record.kind === "hook" && origin === "app" && record.source !== USER_RECORD_SOURCE;
+    items[record.kind].add(disabledKey(imported ? IMPORTED_HOOK_ORIGIN : origin, name));
   }
   return items;
 }
@@ -309,13 +312,13 @@ function addHookGroups(
   target: Partial<Record<HookPoint, ResolvedHookGroup[]>>,
   file: HooksFile,
   extra: Omit<ResolvedHookGroup, "matcher" | "hooks">,
-  isDisabled: (itemName: string) => boolean,
+  isDisabled: (itemName: string, group: HookMatcherGroup) => boolean,
 ): void {
   for (const event of HOOK_EVENT_NAMES) {
     const groups = file.hooks[event] ?? [];
     const names = hookGroupNames(event, groups);
     for (const [index, group] of groups.entries()) {
-      if (isDisabled(names[index] ?? "")) continue;
+      if (isDisabled(names[index] ?? "", group)) continue;
       const resolved: ResolvedHookGroup = { ...extra, hooks: group.hooks };
       if (group.matcher !== undefined) resolved.matcher = group.matcher;
       (target[event] ??= []).push(resolved);
@@ -406,7 +409,10 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
   const groups: UserHookSet["groups"] = {};
   // 이름은 그룹의 name, 없으면 출처마다·이벤트마다 `hookGroupNames`로 짓는다(R68)
   const hookDisabled = (origin: string) => (itemName: string) => disabled.hook.has(disabledKey(origin, itemName));
-  addHookGroups(groups, await store.readHooks(), { origin: "app" }, hookDisabled("app"));
+  // 앱 훅은 가져온 그룹(name 있음)이면 가져오기 기록, 직접 쓴 그룹이면 사용자 기록의 끄기만 본다(R75)
+  const appHookDisabled = (itemName: string, group: HookMatcherGroup) =>
+    hookDisabled(group.name === undefined ? "app" : IMPORTED_HOOK_ORIGIN)(itemName);
+  addHookGroups(groups, await store.readHooks(), { origin: "app" }, appHookDisabled);
   plugins.forEach((plugin, index) => {
     const hooks = pluginContents[index]?.hooks ?? { hooks: {} };
     const extra = { origin: "plugin" as const, pluginRoot: plugin.root, pluginData: plugin.dataDir };
