@@ -7,7 +7,12 @@ export interface Validated<T> {
   warnings: string[];
 }
 
-function isMissingFile(error: unknown): boolean {
+/** 읽기 결과. `failure`가 있으면 파일이 있는데 읽거나 검증하지 못해 `empty`로 대신한 것이다. */
+export interface JsonReadResult<T> extends Validated<T> {
+  failure?: string;
+}
+
+export function isMissingFile(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
@@ -23,23 +28,27 @@ export async function readJsonFile<T>(
   path: string,
   validate: (value: unknown) => Validated<T> | undefined,
   empty: T,
-): Promise<Validated<T>> {
+): Promise<JsonReadResult<T>> {
   let text: string;
   try {
     text = await readFile(path, "utf8");
   } catch (error) {
     if (isMissingFile(error)) return { value: empty, warnings: [] };
-    return { value: empty, warnings: [unreadable(path, reasonOf(error))] };
+    return failed(path, empty, reasonOf(error));
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    return { value: empty, warnings: [unreadable(path, reasonOf(error))] };
+    return failed(path, empty, reasonOf(error));
   }
   const result = validate(parsed);
-  if (!result) return { value: empty, warnings: [unreadable(path, "모양이 맞지 않습니다")] };
+  if (!result) return failed(path, empty, "모양이 맞지 않습니다");
   return result;
+}
+
+function failed<T>(path: string, empty: T, reason: string): JsonReadResult<T> {
+  return { value: empty, warnings: [unreadable(path, reason)], failure: reason };
 }
 
 function unreadable(path: string, reason: string): string {

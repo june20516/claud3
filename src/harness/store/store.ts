@@ -1,8 +1,8 @@
-import { mkdir, readdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { withFileLock } from "../fileLock.js";
 import { projectKey } from "../record/types.js";
-import { readJsonFile, writeFileAtomic, type Validated } from "./jsonFile.js";
+import { isMissingFile, readJsonFile, writeFileAtomic, type JsonReadResult, type Validated } from "./jsonFile.js";
 import { harnessPaths, type HarnessPaths } from "./paths.js";
 import {
   EMPTY_HOOKS,
@@ -52,10 +52,6 @@ function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-function isMissingFile(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
 async function exists(path: string): Promise<boolean> {
   try {
     await stat(path);
@@ -71,17 +67,30 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
   /** 경고는 파일마다 한 번 */
   const warned = new Set<string>();
 
-  async function read<T>(
+  async function readResult<T>(
     path: string,
     validate: (value: unknown) => Validated<T> | undefined,
     empty: T,
-  ): Promise<T> {
+  ): Promise<JsonReadResult<T>> {
     const result = await readJsonFile(path, validate, empty);
     if (result.warnings.length > 0 && !warned.has(path)) {
       warned.add(path);
       for (const message of result.warnings) onWarning(message);
     }
-    return result.value;
+    return result;
+  }
+
+  async function read<T>(
+    path: string,
+    validate: (value: unknown) => Validated<T> | undefined,
+    empty: T,
+  ): Promise<T> {
+    return (await readResult(path, validate, empty)).value;
+  }
+
+  /** 같은 파일 쓰기는 잠그고 한다 */
+  function write(path: string, value: unknown): Promise<void> {
+    return withFileLock(path, () => writeFileAtomic(path, json(value)), path);
   }
 
   async function update<T>(
@@ -93,7 +102,12 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
     return withFileLock(
       path,
       async () => {
-        const next = change(await read(path, validate, empty));
+        // 깨진 파일은 비어 있는 것으로 보고 덮어쓰면 손으로 고칠 기회를 잃으므로 던진다
+        const current = await readResult(path, validate, empty);
+        if (current.failure !== undefined) {
+          throw new Error(`${basename(path)}이 깨져 있어 저장하지 않았습니다: ${current.failure}`);
+        }
+        const next = change(current.value);
         await writeFileAtomic(path, json(next));
         return next;
       },
@@ -115,7 +129,8 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
 
   async function dirHasEntries(dir: string): Promise<boolean> {
     try {
-      return (await readdir(dir)).length > 0;
+      // .DS_Store 같은 숨김 파일은 항목으로 세지 않는다
+      return (await readdir(dir)).some((name) => !name.startsWith("."));
     } catch (error) {
       if (isMissingFile(error)) return false;
       throw error;
@@ -126,21 +141,20 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
     paths,
     readRulebook,
     async writeRulebook(text) {
-      await writeFileAtomic(paths.rulebook, text);
+      await withFileLock(paths.rulebook, () => writeFileAtomic(paths.rulebook, text), paths.rulebook);
     },
     readMcp: () => read(paths.mcp, validateMcpFile, EMPTY_MCP),
-    writeMcp: (file) => writeFileAtomic(paths.mcp, json(file)),
+    writeMcp: (file) => write(paths.mcp, file),
     readHooks: () => read(paths.hooks, validateHooksFile, EMPTY_HOOKS),
-    writeHooks: (file) => writeFileAtomic(paths.hooks, json(file)),
+    writeHooks: (file) => write(paths.hooks, file),
     readPermissions: () => read(paths.permissions, validatePermissionsFile, EMPTY_PERMISSIONS),
-    writePermissions: (file) => writeFileAtomic(paths.permissions, json(file)),
+    writePermissions: (file) => write(paths.permissions, file),
     readSources: () => read(paths.sources, validateSourcesFile, EMPTY_SOURCES),
-    writeSources: (file) => writeFileAtomic(paths.sources, json(file)),
+    writeSources: (file) => write(paths.sources, file),
     updateSources: (change) => update(paths.sources, validateSourcesFile, EMPTY_SOURCES, change),
     readProject,
     async writeProject(cwd, settings) {
-      await mkdir(paths.projectsDir, { recursive: true });
-      await writeFileAtomic(projectFile(cwd), json(settings));
+      await write(projectFile(cwd), settings);
     },
     updateProject: (cwd, change) => update(projectFile(cwd), validateProjectSettings, EMPTY_PROJECT, change),
     async isEmpty() {

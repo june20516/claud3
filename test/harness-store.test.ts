@@ -183,4 +183,45 @@ describe("HarnessStore", () => {
     await s.updateSources((p) => p);
     expect(await s.isEmpty()).toBe(false);
   });
+
+  it("깨진 sources.json·프로젝트 파일은 update가 던지고 파일을 그대로 둔다", async () => {
+    const s = newStore();
+    const paths = harnessPaths(configDir);
+    await mkdir(paths.root, { recursive: true });
+    await writeFile(paths.sources, "{nope");
+    await expect(s.updateSources((p) => p)).rejects.toThrow("sources.json이 깨져 있어 저장하지 않았습니다");
+    expect(await readFile(paths.sources, "utf8")).toBe("{nope");
+
+    const cwd = "/p/q";
+    await mkdir(paths.projectsDir, { recursive: true });
+    const file = join(paths.projectsDir, "-p-q.json");
+    await writeFile(file, JSON.stringify([1]));
+    await expect(s.updateProject(cwd, (p) => p)).rejects.toThrow("-p-q.json이 깨져 있어 저장하지 않았습니다");
+    expect(await readFile(file, "utf8")).toBe("[1]");
+  });
+
+  it("skills 폴더에 숨김 파일만 있으면 비어 있다", async () => {
+    const s = newStore();
+    await mkdir(harnessPaths(configDir).skillsDir, { recursive: true });
+    await writeFile(join(harnessPaths(configDir).skillsDir, ".DS_Store"), "");
+    expect(await s.isEmpty()).toBe(true);
+  });
+
+  it("permissions·sources·project에서 잘못된 항목만 빠지고 경고한다", async () => {
+    const s = newStore();
+    const paths = harnessPaths(configDir);
+    await mkdir(paths.projectsDir, { recursive: true });
+    await mkdir(paths.root, { recursive: true });
+    await writeFile(paths.permissions, JSON.stringify({ allow: ["a"], ask: "x", newProjects: "zzz" }));
+    expect(await s.readPermissions()).toEqual({ allow: ["a"], ask: [], deny: [], newProjects: "ask" });
+    const good = { kind: "mcp", name: "n", source: "s", sourcePath: "p", importedFingerprint: "a", appFingerprint: "b" };
+    await writeFile(paths.sources, JSON.stringify({ items: { "s:1": good, "s:2": { kind: "nope" } } }));
+    expect(Object.keys((await s.readSources()).items)).toEqual(["s:1"]);
+    await writeFile(
+      join(paths.projectsDir, "-x.json"),
+      JSON.stringify({ trusted: "yes", applyGlobal: true, permissions: { deny: [1] } }),
+    );
+    expect(await s.readProject("/x")).toEqual({ trusted: null, applyGlobal: true, permissions: { allow: [], ask: [], deny: [] } });
+    expect(warnings).toHaveLength(4);
+  });
 });
