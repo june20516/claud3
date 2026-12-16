@@ -348,7 +348,7 @@ CLI별 경로(공식 문서로 확인, 2026-12-16):
 - 처음 여는 프로젝트: TTY·비 TTY, `newProjects` 값별.
 - `/import`·`/permissions`·`/trust` 명령: 가짜 질문 창.
 - 실행기 연결: 가짜 `queryFn`으로 `settingSources: []`, `disallowedTools`에 `Skill`, `mcpServers`, `PreToolUse`의 `permissionDecision`.
-- 첫 실행: 빈 하네스면 시작 명령이 `/import`.
+- 첫 실행: 빈 하네스이고 TTY면 연결 전 시작 흐름(`beforeStart`)이 `/import` 흐름을 연다. 취소·건너뛰기여도 `sources.json`을 만들어 다음 시작은 첫 실행이 아니다. 시작 명령(`/resume` 고르기 등)은 시작 흐름이 끝난 뒤 돈다.
 
 ## 10. 구현 전 확인 (probe)
 

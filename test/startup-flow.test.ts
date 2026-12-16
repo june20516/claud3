@@ -248,6 +248,57 @@ describe("runStartupFlow 처음 여는 프로젝트", () => {
     expect(await store.readProject(sub)).toMatchObject({ trusted: null });
   });
 
+  it("신뢰만 정해지지 않았으면 신뢰만 묻는다", async () => {
+    await store.writeProject(project, { trusted: null, applyGlobal: false, permissions: { allow: [], ask: [], deny: [] } });
+    const { io: flowIo, asked } = io(["신뢰"]);
+
+    await runStartupFlow(flowIo, deps());
+
+    expect(questionTexts(asked)).toEqual([TRUST_QUESTION]);
+    expect(await store.readProject(project)).toMatchObject({ trusted: true, applyGlobal: false });
+  });
+
+  it("전역 적용만 정해지지 않았으면 전역 적용만 묻는다", async () => {
+    await store.writeProject(project, { trusted: true, applyGlobal: null, permissions: { allow: [], ask: [], deny: [] } });
+    const { io: flowIo, asked } = io(["적용"]);
+
+    await runStartupFlow(flowIo, deps());
+
+    expect(questionTexts(asked)).toEqual([globalRulesQuestion(3)]);
+  });
+
+  it("읽기에 실패하면 질문을 마치지 못했다고, 저장에 실패하면 저장하지 못했다고 알린다", async () => {
+    const reading = io([]);
+    await runStartupFlow(
+      reading.io,
+      deps({
+        listProjectSettingFiles: async () => {
+          throw new Error("읽기 오류");
+        },
+      }),
+    );
+    expect(printed).toEqual(["처음 여는 프로젝트 질문을 마치지 못했습니다: 읽기 오류"]);
+
+    printed = [];
+    const saving = io(["신뢰"]);
+    const failingStore: HarnessStore = {
+      ...store,
+      updateProject: async () => Promise.reject(new Error("쓰기 오류")),
+    };
+    await runStartupFlow(saving.io, deps({ store: failingStore }));
+    expect(printed).toContain("프로젝트 설정을 저장하지 못했습니다: 쓰기 오류");
+  });
+
+  it("abort되면 걸려 있는 단계를 기다리지 않고 그때까지의 상태로 끝낸다", async () => {
+    const controller = new AbortController();
+    const flowIo = { ask: scriptedAsk([]).ask, print: (text: string) => printed.push(text), signal: controller.signal };
+    const running = runStartupFlow(flowIo, deps({ listProjectSettingFiles: () => new Promise<string[]>(() => undefined) }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort();
+    await running;
+    expect(await store.readProject(project)).toMatchObject({ trusted: null });
+  });
+
   it("바뀐 것이 없으면 알림을 내지 않는다", async () => {
     const { io: flowIo } = io([]);
     await store.writeProject(project, { trusted: false, applyGlobal: true, permissions: { allow: [], ask: [], deny: [] } });

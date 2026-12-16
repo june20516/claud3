@@ -64,7 +64,7 @@ export function createInkUi({ stdin, stdout, historyFile }: InkUiOptions): ChatU
         const startupIo = {
           ask: store.asker,
           print: (text: string) => store.addNotice("info", text),
-          signal: new AbortController().signal,
+          signal: store.startupSignal(),
         };
         void startSession(session, options.resume, {
           ...(migration === undefined ? {} : { migration }),

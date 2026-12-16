@@ -400,11 +400,20 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
     saveHistory?.(history);
   });
 
+  // 시작 질문(beforeStart) 중에 들어온 줄(파이프 입력 등). 다음에 묻는 쪽(ask)이 먼저 받고, 남은 줄은 시작 명령 뒤에 입력으로 처리한다.
+  const linesDuringStartup: string[] = [];
+
   type AskResult = { kind: "answer"; text: string } | { kind: "cancelled"; by: "user" | "sdk" };
 
   // 사용자의 Ctrl+C(activeQuestion.abort)나 SDK의 취소 signal로 질문이 닫힐 수 있다.
-  const ask = (question: string, sdkSignal: AbortSignal | undefined): Promise<AskResult> =>
-    new Promise((resolve) => {
+  const ask = (question: string, sdkSignal: AbortSignal | undefined): Promise<AskResult> => {
+    // 시작 질문 중에 모아 둔 줄이 있으면 그것을 답으로 먼저 쓴다(파이프 입력에서 고르기 답 등).
+    const buffered = linesDuringStartup.shift();
+    if (buffered !== undefined) {
+      write(`${question}${buffered}\n`);
+      return Promise.resolve({ kind: "answer", text: buffered });
+    }
+    return new Promise((resolve) => {
       const controller = new AbortController();
       activeQuestion = controller;
       const signal = sdkSignal ? AbortSignal.any([controller.signal, sdkSignal]) : controller.signal;
@@ -421,6 +430,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         resolve({ kind: "answer", text: answer });
       });
     });
+  };
 
   const askPermission: PermissionPrompter = async (request) => {
     const { toolName, summary, signal, plan, alwaysAllow } = request;
@@ -601,14 +611,15 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         output.write(`${text}\n`);
       };
 
-      const submit = (text: string): void => {
+      /** 입력 한 건을 처리한다. 명령이면 끝날 때 resolve한다. */
+      const submit = (text: string): Promise<void> => {
         const parsed = parseInput(text);
         if (parsed.kind === "prompt") {
           session.send(text);
           promptIfIdle();
-          return;
+          return Promise.resolve();
         }
-        runCommand(parsed, { ...commandContext, print, pickSession, askQuestions: asker })
+        return runCommand(parsed, { ...commandContext, print, pickSession, askQuestions: asker })
           .catch((error: unknown) => write(errorLine(errorText(error))))
           .finally(promptIfIdle);
       };
@@ -624,8 +635,6 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         submit(text);
       };
 
-      // 시작 질문 중에 들어온 줄(파이프 입력 등)은 버리지 않고 모았다가 질문이 끝난 뒤 차례로 처리한다.
-      const linesDuringStartup: string[] = [];
       rl.on("line", (line) => {
         if (starting) {
           linesDuringStartup.push(line);
@@ -646,6 +655,12 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
           rl.prompt();
           return;
         }
+        // 시작 질문 중 질문이 없을 때(소스 훑기 등)의 처음 SIGINT는 시작 흐름을 취소한다.
+        if (starting && !startupAbort.signal.aborted) {
+          startupAbort.abort();
+          write(`\n${styleText("dim", "(시작 질문을 취소했습니다)")}\n`);
+          return;
+        }
         if (session.isBusy) {
           interruptTurn(session);
           return;
@@ -657,7 +672,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         }
         lastIdleInterruptAt = now;
         write(`\n${styleText("dim", "한 번 더 누르면 종료합니다")}\n`);
-        rl.prompt();
+        promptIfIdle();
       });
 
       rl.on("close", () => {
@@ -686,22 +701,25 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
           write(`\n${styleText("yellow", text)}\n`);
           redrawPromptIfIdle();
         }) ?? (() => undefined);
-      const startupIo = { ask: asker, print, signal: new AbortController().signal };
+      const startupAbort = new AbortController();
+      const startupIo = { ask: asker, print, signal: startupAbort.signal };
       void startSession(session, resume, {
         ...(commandContext.migration === undefined ? {} : { migration: commandContext.migration }),
         print: (text) => write(`${styleText("dim", text)}\n`),
         ...(beforeStart === undefined ? {} : { beforeStart: () => beforeStart(startupIo) }),
         onReady: () => {
           starting = false;
-          if (startupCommand === undefined) {
-            rl.prompt();
-          } else {
-            // 명령이 끝나면 submit이 프롬프트를 띄운다.
-            submit(startupCommand);
-          }
-          for (const line of linesDuringStartup.splice(0)) {
-            handleLine(line);
-          }
+          // 시작 명령의 질문(/resume 고르기 등)이 모아 둔 줄을 먼저 받고, 남은 줄은 명령이 끝난 뒤 입력으로 처리한다.
+          const commandDone =
+            startupCommand === undefined
+              ? Promise.resolve(rl.prompt())
+              : // 명령이 끝나면 submit이 프롬프트를 띄운다.
+                submit(startupCommand);
+          void commandDone.then(() => {
+            for (const line of linesDuringStartup.splice(0)) {
+              handleLine(line);
+            }
+          });
         },
       });
     });

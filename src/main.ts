@@ -92,6 +92,13 @@ export function shouldUsePlainUi(params: { plain: boolean; stdinIsTty: boolean; 
   return params.plain || !params.stdinIsTty || !params.stdoutIsTty;
 }
 
+/**
+ * 답할 사람이 있는지(stdin·stdout 모두 TTY). 시작 질문·관계 검토·성장 승인 질문이 모두 이 기준을 쓴다.
+ */
+export function isInteractive(params: { stdinIsTty: boolean; stdoutIsTty: boolean }): boolean {
+  return params.stdinIsTty && params.stdoutIsTty;
+}
+
 const RESUME_FLAG = "--resume";
 
 /** 값 없이 쓴 --resume(맨 끝이거나 다음이 옵션)을 빼고, 있었는지 돌려준다. node의 parseArgs는 선택적 값을 지원하지 않는다. */
@@ -140,7 +147,7 @@ export function parseArgs(argv: string[]): CliArgs {
 
 /**
  * 시작 때 자동으로 실행할 명령. 세션 고르기가 우선이고, 대기 중인 관계 제안은 파일에 남아 다음 세션에 뜬다.
- * stdin이 TTY가 아니면(interactive가 거짓) 답할 사람이 없으니 관계 검토를 띄우지 않는다.
+ * 답할 사람이 없으면(`isInteractive`가 거짓) 관계 검토를 띄우지 않는다.
  */
 export function chooseStartupCommand(input: {
   pickResume: boolean;
@@ -153,7 +160,7 @@ export function chooseStartupCommand(input: {
   return input.pendingProposal && input.interactive ? "/relationship review" : undefined;
 }
 
-/** 성장 도구의 승인 질문 창. stdin이 TTY가 아니면 답할 사람이 없으니 묶지 않는다(도구가 승인을 받지 못했다고 답한다). */
+/** 성장 도구의 승인 질문 창. 답할 사람이 없으면(`isInteractive`가 거짓) 묶지 않는다(도구가 승인을 받지 못했다고 답한다). */
 export function growthAskerFor(interactive: boolean, asker: UserQuestionPrompter): UserQuestionPrompter | undefined {
   return interactive ? asker : undefined;
 }
@@ -319,8 +326,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       }),
     (line) => notices.publish(line),
   );
-  // 시작 질문(첫 실행 가져오기·처음 여는 프로젝트)과 관계 검토는 답할 사람이 있을 때(stdin·stdout 모두 TTY)만 띄운다.
-  const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
+  // 시작 질문(첫 실행 가져오기·처음 여는 프로젝트)·관계 검토·성장 승인 질문은 답할 사람이 있을 때만 띄운다.
+  const interactive = isInteractive({ stdinIsTty: process.stdin.isTTY === true, stdoutIsTty: process.stdout.isTTY === true });
   // /import와 첫 실행 가져오기의 의존성. 어댑터·가져오기 경고는 알림 채널로 화면에 보낸다.
   const publishNotice = (line: string): void => notices.publish(line);
   const importDeps: ImportFlowDeps = {
@@ -373,7 +380,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     })
       ? createPlainUi({ input: process.stdin, output: process.stdout, historyFile })
       : createInkUi({ stdin: process.stdin, stdout: process.stdout, historyFile });
-  growthTools?.bindAsker(growthAskerFor(process.stdin.isTTY === true, ui.asker));
+  growthTools?.bindAsker(growthAskerFor(interactive, ui.asker));
   const session = createChatSession({
     runner,
     records,
@@ -441,7 +448,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         importDeps,
         listProjectSettingFiles: projectSettingFiles,
         globalRuleCount: () => countGlobalRules(harnessStore),
-        notify: publishNotice,
+        // 바뀐 설정 안내는 경고가 아니라 일반 안내다
+        notify: (line) => notices.publish(line, "info"),
       }),
   });
   await waitForMigrationBeforeExit(migration, warn);

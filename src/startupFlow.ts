@@ -5,6 +5,7 @@
 import { relative } from "node:path";
 import { findProjectRoot } from "./harness/config/rulebook.js";
 import type { HarnessStore } from "./harness/store/store.js";
+import type { ProjectSettings } from "./harness/store/types.js";
 import { askChoice, checkImportChanges, runImportFlow, type ImportFlowDeps, type ImportFlowIo } from "./importFlow.js";
 
 export interface StartupFlowDeps {
@@ -35,6 +36,21 @@ const NOT_APPLY = "적용하지 않음";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 프로젝트 설정 저장 실패. 읽기 실패와 문구를 나눈다 */
+class ProjectSaveError extends Error {}
+
+async function saveProject(
+  store: HarnessStore,
+  projectRoot: string,
+  change: (previous: ProjectSettings) => ProjectSettings,
+): Promise<void> {
+  try {
+    await store.updateProject(projectRoot, change);
+  } catch (error) {
+    throw new ProjectSaveError(errorText(error));
+  }
 }
 
 /** 전역 `permissions.json`의 allow·ask·deny 규칙 수 */
@@ -69,14 +85,14 @@ async function askTrust(io: ImportFlowIo, deps: StartupFlowDeps, projectRoot: st
   const files = await deps.listProjectSettingFiles(projectRoot);
   if (files.length === 0) {
     // 읽을 것이 없으면 묻지 않는다. 파일이 생겨도 null로 되돌리지 않는다(/trust로 바꾼다)
-    await deps.store.updateProject(projectRoot, (previous) => ({ ...previous, trusted: false }));
+    await saveProject(deps.store, projectRoot, (previous) => ({ ...previous, trusted: false }));
     return true;
   }
   io.print("이 프로젝트에서 읽을 파일:");
   for (const file of files) io.print(`  ${relative(projectRoot, file) || file}`);
   const answer = await askChoice(io, HEADER, TRUST_QUESTION, [TRUST, DISTRUST]);
   if (answer === undefined) return false;
-  await deps.store.updateProject(projectRoot, (previous) => ({ ...previous, trusted: answer === TRUST }));
+  await saveProject(deps.store, projectRoot, (previous) => ({ ...previous, trusted: answer === TRUST }));
   return true;
 }
 
@@ -84,7 +100,7 @@ async function askApplyGlobal(io: ImportFlowIo, deps: StartupFlowDeps, projectRo
   const count = await deps.globalRuleCount();
   const answer = await askChoice(io, HEADER, globalRulesQuestion(count), [APPLY, NOT_APPLY]);
   if (answer === undefined) return;
-  await deps.store.updateProject(projectRoot, (previous) => ({ ...previous, applyGlobal: answer === APPLY }));
+  await saveProject(deps.store, projectRoot, (previous) => ({ ...previous, applyGlobal: answer === APPLY }));
 }
 
 /** 처음 여는 프로젝트 질문(spec 5절). 키는 구성 해석과 같은 프로젝트 루트다 */
@@ -111,7 +127,23 @@ function checkChangesInBackground(deps: StartupFlowDeps): void {
   );
 }
 
+/** abort되면 resolve한다 */
+function untilAborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
+/**
+ * 시작 흐름. `io.signal`이 abort되면 걸려 있는 단계(소스 훑기·룰북 합치기 모델 호출 등)를 기다리지 않고 그때까지의 상태로 끝낸다.
+ * 걸려 있던 단계는 뒤에서 마저 끝나지만 다음 질문은 묻지 않는다(질문은 abort된 signal을 보고 바로 돌아온다)
+ */
 export async function runStartupFlow(io: ImportFlowIo, deps: StartupFlowDeps): Promise<void> {
+  await Promise.race([runSteps(io, deps), untilAborted(io.signal)]);
+}
+
+async function runSteps(io: ImportFlowIo, deps: StartupFlowDeps): Promise<void> {
   const firstRun = await deps.store.isEmpty();
   if (!deps.interactive) {
     // 묻지도 저장하지도 않는다. 첫 실행은 다음 TTY 실행으로 미룬다
@@ -123,7 +155,12 @@ export async function runStartupFlow(io: ImportFlowIo, deps: StartupFlowDeps): P
   try {
     await askNewProject(io, deps);
   } catch (error) {
-    io.print(`프로젝트 설정을 저장하지 못했습니다: ${errorText(error)}`);
+    const reason = errorText(error);
+    io.print(
+      error instanceof ProjectSaveError
+        ? `프로젝트 설정을 저장하지 못했습니다: ${reason}`
+        : `처음 여는 프로젝트 질문을 마치지 못했습니다: ${reason}`,
+    );
   }
   if (!firstRun) checkChangesInBackground(deps);
 }

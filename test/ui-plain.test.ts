@@ -725,6 +725,59 @@ describe("createPlainUi 시작 질문(beforeStart)", () => {
     await vi.waitFor(() => expect(plain()).toContain("이어서 열 세션"));
   });
 
+  it("시작 질문 중 SIGINT는 시작 흐름을 취소하고 프롬프트를 띄우지 않는다", async () => {
+    let seenSignal: AbortSignal | undefined;
+    const { input, plain, session } = createRunUi(
+      {
+        beforeStart: ({ signal }) =>
+          new Promise<void>((resolve) => {
+            seenSignal = signal;
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          }),
+      },
+      true,
+    );
+    await vi.waitFor(() => expect(seenSignal).toBeDefined());
+    input.write("\u0003");
+    await vi.waitFor(() => expect(seenSignal?.aborted).toBe(true));
+    await vi.waitFor(() => expect(session.start).toHaveBeenCalled());
+    expect(session.close).not.toHaveBeenCalled();
+  });
+
+  it("시작 중 SIGINT 뒤에도 끝나지 않으면 프롬프트 없이 두 번 규칙으로 종료한다", async () => {
+    const { input, plain, session } = createRunUi({ beforeStart: () => new Promise<void>(() => undefined) }, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    input.write("\u0003");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    input.write("\u0003");
+    await vi.waitFor(() => expect(plain()).toContain("한 번 더 누르면 종료합니다"));
+    expect(plain()).not.toMatch(/> $/);
+    input.write("\u0003");
+    await vi.waitFor(() => expect(session.close).toHaveBeenCalled());
+  });
+
+  it("시작 중 모아 둔 줄은 시작 명령의 질문(/resume 고르기)이 먼저 받고, 남은 줄만 대화로 보낸다", async () => {
+    const SECOND = "223e4567-e89b-12d3-a456-426614174000";
+    const listSessions = async () => [
+      { sessionId: "123e4567-e89b-12d3-a456-426614174000", title: "최근", lastModified: Date.now() },
+      { sessionId: SECOND, title: "예전", lastModified: Date.now() - 60_000 },
+    ];
+    let finish: () => void = () => undefined;
+    const { input, session } = createRunUi({
+      listSessions,
+      startupCommand: "/resume",
+      beforeStart: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    });
+    input.write("2\n안녕\n");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    finish();
+    await vi.waitFor(() => expect(session.replace).toHaveBeenCalledWith(SECOND));
+    await vi.waitFor(() => expect(session.sent).toEqual(["안녕"]));
+  });
+
   it("beforeStart 동안 들어온 줄은 모았다가 끝난 뒤 보낸다", async () => {
     let finish: () => void = () => undefined;
     const { input, plain, session } = createRunUi({

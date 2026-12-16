@@ -15,6 +15,7 @@ import {
   chooseStartupCommand,
   createChatSession,
   growthAskerFor,
+  isInteractive,
   parseArgs,
   readVersion,
   shouldUsePlainUi,
@@ -158,6 +159,14 @@ describe("chooseStartupCommand", () => {
     expect(chooseStartupCommand({ pickResume: args.pickResume === true, pendingProposal: true, interactive: true })).toBe(
       "/relationship review",
     );
+  });
+});
+
+describe("isInteractive", () => {
+  it("stdin·stdout이 모두 TTY일 때만 참이다", () => {
+    expect(isInteractive({ stdinIsTty: true, stdoutIsTty: true })).toBe(true);
+    expect(isInteractive({ stdinIsTty: false, stdoutIsTty: true })).toBe(false);
+    expect(isInteractive({ stdinIsTty: true, stdoutIsTty: false })).toBe(false);
   });
 });
 

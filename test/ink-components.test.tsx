@@ -1101,6 +1101,24 @@ describe("App", () => {
       await vi.waitFor(() => expect(frame()).toContain("이어서 열 세션"));
     });
 
+    it("시작 질문 중 질문 창이 없으면 Esc·Ctrl+C가 시작 흐름을 취소한다", async () => {
+      const esc = renderApp({ starting: true });
+      const escSignal = esc.store.startupSignal();
+      await press(esc.stdin, ESCAPE);
+      expect(escSignal.aborted).toBe(true);
+      esc.unmount();
+
+      const ctrlC = renderApp({ starting: true });
+      const signal = ctrlC.store.startupSignal();
+      await press(ctrlC.stdin, CTRL_C);
+      expect(signal.aborted).toBe(true);
+      expect(ctrlC.session.close).not.toHaveBeenCalled();
+      // 취소한 뒤에도 끝나지 않으면 Ctrl+C 두 번 규칙으로 종료한다
+      await press(ctrlC.stdin, CTRL_C);
+      await press(ctrlC.stdin, CTRL_C);
+      await vi.waitFor(() => expect(ctrlC.session.close).toHaveBeenCalled());
+    });
+
     it("Ctrl+C는 목록 창을 닫는다", async () => {
       const { stdin, store } = renderApp({ listSessions: async () => sessionItems(2) });
 
@@ -1454,6 +1472,27 @@ describe("createInkUi", () => {
     await vi.waitFor(() => expect(session.start).toHaveBeenCalledWith("abc"));
     await session.close();
     await running;
+  });
+
+  it("알림 채널의 경고는 오류 notice, 안내(info)는 일반 notice로 넣는다", () => {
+    const store = new InkUiStore();
+    const session = new FakeSession();
+    const notices = createNoticeChannel();
+    connectSession(
+      store,
+      session.asSession(),
+      { commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT }, recordUsage: async () => SNAPSHOT, notices },
+      () => undefined,
+    );
+    notices.publish("경고 줄");
+    notices.publish("가져올 설정 2개가 바뀌었습니다 — /import", "info");
+    const tones = store
+      .getSnapshot()
+      .transcript.done.flatMap((item) => (item.kind === "notice" ? [[item.text, item.tone]] : []));
+    expect(tones).toEqual([
+      ["경고 줄", "error"],
+      ["가져올 설정 2개가 바뀌었습니다 — /import", "info"],
+    ]);
   });
 
   it("알림 채널로 온 줄을 화면 notice로 보인다", async () => {
