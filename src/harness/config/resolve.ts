@@ -124,12 +124,20 @@ export function hookItemNames(event: string, groups: readonly HookMatcherGroup[]
 }
 
 /**
- * 앱 쪽(`hooks.json`·플러그인 복사본) 그룹들의 이름: `name`이 있으면 그 값, 없는 그룹(직접 쓴 그룹)끼리는 `hookItemNames`.
- * 구성 해석의 끄기와 가져오기 엔진의 그룹 찾기가 함께 쓴다
+ * 앱 쪽(`hooks.json`·플러그인 복사본) 그룹들의 이름(R72). 가져온 그룹(`name` 있음)은 그 값이고,
+ * 직접 쓴 그룹(`name` 없음)은 그들끼리만 `hookItemNames`로 짓는다. 지은 이름이 같은 이벤트의 어떤 `name`과 겹치면
+ * 지문 꼬리를 붙이고(그래도 겹치면 `#2`…) 피해, 두 이름 공간이 섞이지 않게 한다. 구성 해석의 끄기가 쓴다
  */
 export function hookGroupNames(event: string, groups: readonly HookMatcherGroup[]): string[] {
+  const reserved = new Set(groups.flatMap((group) => (group.name === undefined ? [] : [group.name])));
   const unnamed = groups.filter((group) => group.name === undefined);
-  const generated = hookItemNames(event, unnamed);
+  const generated = hookItemNames(event, unnamed).map((name, index) => {
+    if (!reserved.has(name)) return name;
+    let avoided = `${name}#${fingerprintJson(unnamed[index] ?? null).slice(0, HOOK_NAME_HASH_LENGTH)}`;
+    for (let count = 2; reserved.has(avoided); count += 1) avoided = `${name}#${count}`;
+    reserved.add(avoided);
+    return avoided;
+  });
   let next = 0;
   return groups.map((group) => group.name ?? generated[next++] ?? "");
 }

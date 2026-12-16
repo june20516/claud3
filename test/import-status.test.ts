@@ -473,5 +473,38 @@ describe("겹치는 훅 이름 재현 (R68)", () => {
     const converted1 = { matcher: "Bash", hooks: [{ type: "command" as const, command: "guard.sh" }] };
     expect(names).toEqual(hookItemNames("PreToolUse", [converted1, raw2]));
   });
+
+  it("사용자 그룹과 기본 이름이 같은 훅을 가져와도 same이고, 끄기·removeApp은 가져온 그룹만 가리킨다 (own2)", async () => {
+    const mine = { matcher: "Bash", hooks: [{ type: "command" as const, command: "guard.sh", timeout: 99 }] };
+    await store.writeHooks({ hooks: { PreToolUse: [mine] } });
+    await writeSettings([g1]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const item = hookItems(await scan(source))[0]?.item;
+    if (!item) throw new Error("항목 없음");
+    await apply(source, item);
+    expect(hookItems(await scan(source)).map((entry) => entry.status)).toEqual(["same"]);
+
+    await disable(item.name);
+    const resolved = (await resolveNow()).hooks.groups.PreToolUse ?? [];
+    expect(resolved.map((group) => group.hooks[0]?.timeout)).toEqual([99]);
+
+    await writeSettings([]);
+    const gone = (await scan(source))[0]?.gone.find((record) => record.kind === "hook");
+    if (!gone) throw new Error("사라짐 없음");
+    await apply(source, gone, "removeApp");
+    expect((await store.readHooks()).hooks.PreToolUse).toEqual([mine]);
+  });
+
+  it("기록을 잃었는데 같은 name의 앱 그룹이 있으면 더하지 않고 그 그룹을 바꾼 뒤 기록을 다시 만든다 (R73)", async () => {
+    await writeSettings([g1]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const item = hookItems(await scan(source))[0]?.item;
+    if (!item) throw new Error("항목 없음");
+    await store.writeHooks({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "old.sh" }], name: item.name }] } });
+    await apply(source, item);
+    const groups = (await store.readHooks()).hooks.PreToolUse ?? [];
+    expect(groups).toEqual([{ ...g1, name: item.name }]);
+    expect(hookItems(await scan(source)).map((entry) => [entry.record?.name, entry.status])).toEqual([[item.name, "same"]]);
+  });
 });
 

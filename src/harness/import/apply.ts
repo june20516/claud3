@@ -263,12 +263,10 @@ async function writeHook(context: WriteContext, payload: Extract<ImportPayload, 
   const named: HookMatcherGroup = { ...group, name: recordName };
   await context.store.updateHooks((file) => {
     const groups = [...(file.hooks[event] ?? [])];
-    // 바꾸는 것은 가져온 기록이 가리키는 그룹, 또는 그 기록 이름을 name으로 가진 그룹뿐이다.
+    // 바꾸는 것은 기록 이름을 name으로 가진 그룹뿐이다(R72). 기록을 잃었어도 그 그룹이 있으면 바꾸고 기록을 다시 만든다(R73).
     // name 없는 사용자 그룹은 기본 이름이 같아도 건드리지 않는다
-    const at = isImported(existing) ? locateHookGroup(file, existing.name) : undefined;
-    const sameName = groups.findIndex((candidate) => candidate.name === recordName);
+    const at = locateHookGroup(file, recordName);
     if (at && at.event === event) groups[at.index] = named;
-    else if (sameName >= 0) groups[sameName] = named;
     else groups.push(named);
     file.hooks[event] = groups;
     return file;

@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hookItemName, hookItemNames, pluginItemRecordName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
+import { hookGroupNames, hookItemName, hookItemNames, pluginItemRecordName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
 import { fingerprintJson } from "../src/harness/import/fingerprint.js";
 import { createHarnessStore, type HarnessStore } from "../src/harness/store/store.js";
 import type { SourceRecord } from "../src/harness/store/types.js";
@@ -314,6 +314,17 @@ describe("훅 그룹 이름 (R68)", () => {
   it("내용까지 같은 그룹은 나중 것에 #2를 더 붙여 이름이 겹치지 않는다", () => {
     const a = { hooks: [command("x")] };
     expect(hookItemNames("Stop", [a, a])).toEqual([`Stop//x#${hash(a)}`, `Stop//x#${hash(a)}#2`]);
+  });
+
+  it("hookGroupNames: name 없는 그룹은 그들끼리 짓고, 같은 이벤트의 name과 겹치면 지문 꼬리로 피한다 (R72)", () => {
+    const mine = { matcher: "Bash", hooks: [command("guard.sh")] };
+    const imported = { matcher: "Bash", hooks: [command("guard.sh")], name: "PreToolUse/Bash/guard.sh" };
+    expect(hookGroupNames("PreToolUse", [mine, imported])).toEqual([
+      `PreToolUse/Bash/guard.sh#${hash(mine)}`,
+      "PreToolUse/Bash/guard.sh",
+    ]);
+    // 겹치는 name이 없으면 기본 이름 그대로
+    expect(hookGroupNames("PreToolUse", [mine])).toEqual(["PreToolUse/Bash/guard.sh"]);
   });
 
   it("그룹에 name이 있으면 그 이름으로 끄기를 맞춘다", async () => {

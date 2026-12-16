@@ -5,7 +5,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { SelectablePermissionMode } from "../../permissionModes.js";
-import { hookGroupNames } from "../config/resolve.js";
 import { isRecord } from "../guards.js";
 import { isMissingFile } from "../store/jsonFile.js";
 import type { HarnessStore } from "../store/store.js";
@@ -233,13 +232,13 @@ export function hookEventOf(name: string): HookEventName | undefined {
 }
 
 /**
- * 기록 이름으로 앱 `hooks.json`의 그룹을 찾는다. 그룹의 `name`(가져온 그룹), 없으면 `hookGroupNames` 규칙으로 맞추며
- * 구성 해석의 끄기와 같은 규칙이다(R68)
+ * 기록 이름으로 앱 `hooks.json`에서 가져온 그룹을 찾는다. `name`이 그 이름인 그룹만 본다(R72):
+ * `name` 없는 그룹은 사용자가 직접 쓴 것이라 가져오기 기록이 가리키지 않는다
  */
 export function locateHookGroup(file: HooksFile, name: string): { event: HookEventName; index: number } | undefined {
   const event = hookEventOf(name);
   if (!event) return undefined;
-  const index = hookGroupNames(event, file.hooks[event] ?? []).indexOf(name);
+  const index = (file.hooks[event] ?? []).findIndex((group) => group.name === name);
   return index < 0 ? undefined : { event, index };
 }
 
