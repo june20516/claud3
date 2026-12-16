@@ -6,7 +6,14 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import type { SelectablePermissionMode } from "../../../permissionModes.js";
 import { hookItemName } from "../../config/resolve.js";
-import { findImportSpecs, importTarget, isInsideDir, MAX_IMPORT_DEPTH, readTextOrWarn } from "../../config/rulebook.js";
+import {
+  findImportSpecs,
+  importTarget,
+  isInsideDir,
+  MAX_IMPORT_DEPTH,
+  readOptionalText,
+  readTextOrWarn,
+} from "../../config/rulebook.js";
 import { discoverSkills } from "../../config/skills.js";
 import { isRecord } from "../../guards.js";
 import { firstEntrypoint } from "../../record/migrate.js";
@@ -27,7 +34,7 @@ import type { DetectResult, ImportPayload, ImportSource, SourceItem } from "../t
 
 export interface ClaudeCodeSourceOptions {
   homeDir: string;
-  /** 항목을 만들되 일부를 버린 경우의 경고(예: 권한 목록이 글 배열이 아님). `listItems` 때만 낸다 */
+  /** 항목을 만들되 일부를 버린 경우의 경고(권한 목록이 글 배열이 아님, `@` 참조 파일 읽기 오류). `listItems` 때만 낸다 */
   onWarning?: (message: string) => void;
 }
 
@@ -419,13 +426,14 @@ async function collectRulebookFiles(
   text: string,
   baseDir: string,
   depth: number,
-  context: { claudeDir: string; homeDir: string; seen: Set<string>; files: RulebookFile[] },
+  context: { claudeDir: string; homeDir: string; seen: Set<string>; files: RulebookFile[]; warnings: string[] },
 ): Promise<void> {
   if (depth >= MAX_IMPORT_DEPTH) return;
   for (const spec of findImportSpecs(text)) {
     const file = importTarget(spec, baseDir, context.homeDir);
     if (context.seen.has(file)) continue;
-    const content = await readTextOrWarn(file);
+    // 참조 파일의 읽기 오류는 경고하고 그 파일만 건너뛴다(R59)
+    const content = await readTextOrWarn(file, (message) => context.warnings.push(message));
     if (content === undefined) continue;
     context.seen.add(file);
     context.files.push({ relPath: rulebookRelPath(file, context.claudeDir, context.homeDir), text: content });
@@ -433,12 +441,21 @@ async function collectRulebookFiles(
   }
 }
 
-async function scanRulebook(claudeDir: string, homeDir: string): Promise<ScannedItem[]> {
+/**
+ * 루트 `CLAUDE.md`는 없을 때만 항목이 없고, 그 밖의 읽기 오류는 이유를 담아 던진다(R59).
+ * 조용히 건너뛰면 룰북이 "소스에서 사라짐"으로 보이기 때문이다
+ */
+async function scanRulebook(claudeDir: string, homeDir: string, warnings: string[]): Promise<ScannedItem[]> {
   const rulebookPath = join(claudeDir, "CLAUDE.md");
-  const text = await readTextOrWarn(rulebookPath);
+  let text: string | undefined;
+  try {
+    text = await readOptionalText(rulebookPath);
+  } catch (error) {
+    throw new Error(`${rulebookPath}을 읽지 못했습니다: ${errorReason(error)}`);
+  }
   if (text === undefined) return [];
   const files: RulebookFile[] = [];
-  await collectRulebookFiles(text, claudeDir, 0, { claudeDir, homeDir, seen: new Set([rulebookPath]), files });
+  await collectRulebookFiles(text, claudeDir, 0, { claudeDir, homeDir, seen: new Set([rulebookPath]), files, warnings });
   const payload: ImportPayload = { kind: "rulebook", text, files };
   return [
     {
@@ -527,7 +544,7 @@ export function createClaudeCodeSource(options: ClaudeCodeSourceOptions): Claude
     const settings = await readSettings();
     const claudeJson = await readClaudeJson();
     return [
-      ...(await scanRulebook(claudeDir, homeDir)),
+      ...(await scanRulebook(claudeDir, homeDir, warnings)),
       ...(await scanSkills(claudeDir)),
       ...scanMcp(claudeJson),
       ...scanHooks(settings),
@@ -538,7 +555,7 @@ export function createClaudeCodeSource(options: ClaudeCodeSourceOptions): Claude
 
   /** 항목 id의 종류만 훑는다(readItem마다 전체를 다시 훑지 않게) */
   async function scanKindOf(itemId: string): Promise<ScannedItem[]> {
-    if (itemId === "rulebook") return scanRulebook(claudeDir, homeDir);
+    if (itemId === "rulebook") return scanRulebook(claudeDir, homeDir, []);
     if (itemId === "permission") return scanPermissions(await readSettings(), []);
     if (itemId.startsWith("skill:")) return scanSkills(claudeDir);
     if (itemId.startsWith("mcp:")) return scanMcp(await readClaudeJson());

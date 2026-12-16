@@ -324,6 +324,34 @@ describe("Claude Code 읽기 오류", () => {
     }
   });
 
+  it.skipIf(runningAsRoot)("읽을 수 없는 루트 CLAUDE.md(chmod 000)이면 reject된다", async () => {
+    const path = join(claudeDir, "CLAUDE.md");
+    await chmod(path, 0o000);
+    try {
+      await expect(createClaudeCodeSource({ homeDir: home }).listItems()).rejects.toThrow("CLAUDE.md");
+    } finally {
+      await chmod(path, 0o644);
+    }
+  });
+
+  it.skipIf(runningAsRoot)("읽을 수 없는 @ 참조 파일(chmod 000)은 경고하고 건너뛴다", async () => {
+    await put(join(claudeDir, "CLAUDE.md"), "@locked.md\n@ok.md\n");
+    await put(join(claudeDir, "ok.md"), "됨");
+    const locked = join(claudeDir, "locked.md");
+    await put(locked, "잠김");
+    await chmod(locked, 0o000);
+    try {
+      const warnings: string[] = [];
+      const source = createClaudeCodeSource({ homeDir: home, onWarning: (message) => warnings.push(message) });
+      expect(byId(await source.listItems(), "rulebook").importable).toBe(true);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("locked.md");
+      expect(await source.readItem("rulebook")).toMatchObject({ files: [{ relPath: "ok.md", text: "됨" }] });
+    } finally {
+      await chmod(locked, 0o644);
+    }
+  });
+
   it("두 파일이 없으면 빈 값으로 본다", async () => {
     const items = await createClaudeCodeSource({ homeDir: home }).listItems();
     expect(items.map((item) => item.id)).toEqual(["rulebook"]);
