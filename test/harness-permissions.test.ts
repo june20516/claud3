@@ -27,6 +27,7 @@ interface SetupOptions {
   hook?: "allow" | "deny" | undefined;
   scope?: "global" | "project";
   saveAllow?: (rules: string[], scope: "global" | "project") => Promise<void>;
+  cwd?: string;
 }
 
 function setup(options: SetupOptions = {}) {
@@ -48,7 +49,7 @@ function setup(options: SetupOptions = {}) {
     mode: () => options.mode ?? "default",
     prompter,
     rules: () => collectRules([{ allow: options.allow ?? [], ask: options.ask ?? [], deny: options.deny ?? [] }]),
-    ctx: () => ({ projectRoot: "/p", homeDir: "/h", cwd: "/p" }),
+    ctx: () => ({ projectRoot: "/p", homeDir: "/h", cwd: options.cwd ?? "/p" }),
     scope: () => options.scope ?? "project",
     saveAllow,
     permissionRequestHook,
@@ -76,6 +77,8 @@ describe("권한 게이트 판단 순서", () => {
     { name: "4단계: ask 규칙이면 PermissionRequest 훅을 건너뛴다", options: { ask: ["Bash"], hook: "deny" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["notify", "card"] },
     { name: "6단계: bypass 허용", options: { mode: "bypass" }, call: bash("ls"), expected: { behavior: "allow" }, order: [] },
     { name: "6단계: acceptEdits는 프로젝트 안 편집 허용", options: { mode: "acceptEdits" }, call: edit("/p/a.ts"), expected: { behavior: "allow" }, order: [] },
+    { name: "6단계: acceptEdits의 상대 경로는 프로젝트 루트 기준(cwd가 하위 폴더)", options: { mode: "acceptEdits", cwd: "/p/sub" }, call: edit("../a.ts"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
+    { name: "6단계: acceptEdits에서 루트 기준 상대 경로는 허용", options: { mode: "acceptEdits", cwd: "/p/sub" }, call: edit("a.ts"), expected: { behavior: "allow" }, order: [] },
     { name: "6단계: acceptEdits도 프로젝트 밖 편집은 묻는다", options: { mode: "acceptEdits" }, call: edit("/etc/hosts"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
     { name: "6단계: acceptEdits에서 Bash는 묻는다", options: { mode: "acceptEdits" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
     { name: "7단계: 훅 allow면 카드 없이 허용", options: { hook: "allow" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook"] },

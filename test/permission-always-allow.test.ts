@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { buildAlwaysAllow } from "../src/harness/permissionRules/alwaysAllow.js";
 import { parseRule, type ParsedRule } from "../src/harness/permissionRules/parse.js";
-import type { ToolCallView } from "../src/harness/permissionRules/match.js";
+import { ruleMatches, type RuleContext, type ToolCallView } from "../src/harness/permissionRules/match.js";
+
+const ruleCtx: RuleContext = { projectRoot: "/p", homeDir: "/h", cwd: "/p/sub" };
 
 function parsed(texts: string[]): ParsedRule[] {
   return texts.map((text) => {
@@ -44,6 +46,13 @@ describe("buildAlwaysAllow", () => {
       expected: { rules: ["Bash(a1 *)", "Bash(a2 *)", "Bash(a3 *)", "Bash(a4 *)", "Bash(a5 *)"], label: "이 프로젝트에서 `a1`, `a2`, `a3`, `a4`, `a5`로 시작하는 명령" },
     },
     { name: "하위 6개 이상이면 보이지 않는다", call: bash("a1 && a2 && a3 && a4 && a5 && a6"), expected: undefined },
+    { name: "인자 없는 하위 명령 도구는 그 명령만", call: bash("git"), expected: { rules: ["Bash(git)"], label: "이 프로젝트에서 `git` 명령" } },
+    {
+      name: "접두어와 인자 없는 명령이 섞이면 문구를 나눈다",
+      call: bash("git add . && npm"),
+      expected: { rules: ["Bash(git add *)", "Bash(npm)"], label: "이 프로젝트에서 `git add`로 시작하는 명령, `npm` 명령" },
+    },
+    { name: "상대 경로는 프로젝트 루트 기준", call: { toolName: "Edit", input: { file_path: "src/x.ts" } }, expected: { rules: ["Edit(src/**)"], label: "이 프로젝트에서 `src/` 아래 파일 편집" } },
     { name: "나눌 수 없는 명령은 보이지 않는다", call: bash("npm test &&"), expected: undefined },
     { name: "명령 치환이 있으면 보이지 않는다", call: bash("echo $(whoami)"), expected: undefined },
     { name: "명령이 없으면 보이지 않는다", call: { toolName: "Bash", input: {} }, expected: undefined },
@@ -59,12 +68,25 @@ describe("buildAlwaysAllow", () => {
   ];
 
   it.each(cases)("$name", ({ call, existing, expected }) => {
-    expect(buildAlwaysAllow(call, { projectRoot: "/p", scope: "project", existingAllow: parsed(existing ?? []) })).toEqual(expected);
+    expect(buildAlwaysAllow(call, { ...ruleCtx, scope: "project", existingAllow: parsed(existing ?? []) })).toEqual(expected);
   });
 
   it("전역 저장이면 문구 앞이 '모든 프로젝트에서'", () => {
-    expect(buildAlwaysAllow(bash("ls"), { projectRoot: "/p", scope: "global", existingAllow: [] })?.label).toBe(
+    expect(buildAlwaysAllow(bash("ls"), { ...ruleCtx, scope: "global", existingAllow: [] })?.label).toBe(
       "모든 프로젝트에서 `ls`로 시작하는 명령",
     );
+  });
+
+  it("인자 없는 명령으로 저장한 규칙은 그 명령과만 맞는다", () => {
+    const result = buildAlwaysAllow(bash("git"), { ...ruleCtx, scope: "project", existingAllow: [] });
+    const rule = parsed(result?.rules ?? [])[0];
+    expect(ruleMatches(rule, bash("git"), "allow", ruleCtx)).toBe(true);
+    expect(ruleMatches(rule, bash("git status"), "allow", ruleCtx)).toBe(false);
+  });
+
+  it("접두어로 저장한 규칙은 원래 호출과 맞는다", () => {
+    const result = buildAlwaysAllow(bash("npm test -- x"), { ...ruleCtx, scope: "project", existingAllow: [] });
+    const rule = parsed(result?.rules ?? [])[0];
+    expect(ruleMatches(rule, bash("npm test -- x"), "allow", ruleCtx)).toBe(true);
   });
 });

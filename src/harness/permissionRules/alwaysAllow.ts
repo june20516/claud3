@@ -1,13 +1,13 @@
 // 권한 카드의 "항상 허용"이 저장할 allow 규칙과 문구 (spec 5절 항상 허용, I/O 없음)
 import path from "node:path";
 import { hasCommandSubstitution, splitBashCommand, stripWrappers } from "./bash.js";
-import { rulesMatch, type ToolCallView } from "./match.js";
+import { rulesMatch, type RuleContext, type ToolCallView } from "./match.js";
 import { parseRule, type ParsedRule } from "./parse.js";
 
 export type AllowScope = "global" | "project";
 
-export interface AlwaysAllowContext {
-  projectRoot: string;
+/** 상대 경로는 cwd가 아니라 projectRoot 기준으로 푼다(게이트의 acceptEdits 판단과 같은 기준). */
+export interface AlwaysAllowContext extends RuleContext {
   scope: AllowScope;
   existingAllow: ParsedRule[];
 }
@@ -34,40 +34,64 @@ interface Suggestion {
   label: string;
 }
 
-/** 하위 명령 하나의 접두어. 첫 단어, 하위 명령 도구는 둘째 단어까지. */
-function bashPrefixOf(part: string): string | undefined {
+/** 하위 명령 하나에 저장할 Bash 지정. `exact`면 그 명령만, 아니면 `<prefix> *`. */
+interface BashPattern {
+  prefix: string;
+  exact: boolean;
+}
+
+/**
+ * 하위 명령 하나의 접두어. 첫 단어, 하위 명령 도구는 둘째 단어까지.
+ * 하위 명령 도구를 인자 없이 실행했으면(`git`) 그 명령만 저장한다. `git *`는 모든 git 명령과 맞기 때문이다.
+ */
+function bashPatternOf(part: string): BashPattern | undefined {
   const words = stripWrappers(part, true).split(/\s+/).filter((word) => word !== "");
   const first = words[0];
   // allow에서 벗기지 않는 환경 변수 대입이 남았으면 접두어 규칙이 그 명령과 맞지 않는다.
   if (first === undefined || ENV_ASSIGNMENT.test(first)) return undefined;
+  if (!SUBCOMMAND_TOOLS.includes(first)) return { prefix: first, exact: false };
   const second = words[1];
-  if (SUBCOMMAND_TOOLS.includes(first) && second !== undefined) return `${first} ${second}`;
-  return first;
+  if (second === undefined) return { prefix: first, exact: true };
+  return { prefix: `${first} ${second}`, exact: false };
+}
+
+function quoted(items: BashPattern[]): string {
+  return items.map((item) => `\`${item.prefix}\``).join(", ");
+}
+
+/** "`git add`로 시작하는 명령, `npm` 명령"처럼 접두어 규칙과 그 명령만인 규칙을 나눠 적는다. */
+function bashLabel(patterns: BashPattern[]): string {
+  const prefixes = patterns.filter((pattern) => !pattern.exact);
+  const exacts = patterns.filter((pattern) => pattern.exact);
+  const phrases: string[] = [];
+  if (prefixes.length > 0) phrases.push(`${quoted(prefixes)}로 시작하는 명령`);
+  if (exacts.length > 0) phrases.push(`${quoted(exacts)} 명령`);
+  return phrases.join(", ");
 }
 
 /** 아직 allow 규칙에 맞지 않는 하위 명령마다 `Bash(<접두어> *)`. 최대 5개. */
-function bashSuggestion(call: ToolCallView, existingAllow: ParsedRule[], projectRoot: string): Suggestion | undefined {
+function bashSuggestion(call: ToolCallView, existingAllow: ParsedRule[], ruleCtx: RuleContext): Suggestion | undefined {
   const command = call.input.command;
   if (typeof command !== "string") return undefined;
   const parts = splitBashCommand(command);
   if (parts === undefined) return undefined;
 
-  const ruleCtx = { projectRoot, homeDir: projectRoot, cwd: projectRoot };
-  const prefixes: string[] = [];
+  const patterns: BashPattern[] = [];
   for (const part of parts) {
     // 명령 치환이 있는 명령은 allow 규칙으로 허용되지 않으므로 저장해도 소용이 없다.
     if (hasCommandSubstitution(part)) return undefined;
     const alreadyAllowed = rulesMatch(existingAllow, { toolName: "Bash", input: { command: part } }, "allow", ruleCtx);
     if (alreadyAllowed) continue;
-    const prefix = bashPrefixOf(part);
-    if (prefix === undefined) return undefined;
-    if (!prefixes.includes(prefix)) prefixes.push(prefix);
+    const pattern = bashPatternOf(part);
+    if (pattern === undefined) return undefined;
+    const duplicate = patterns.some((item) => item.prefix === pattern.prefix && item.exact === pattern.exact);
+    if (!duplicate) patterns.push(pattern);
   }
-  if (prefixes.length === 0 || prefixes.length > MAX_BASH_RULES) return undefined;
+  if (patterns.length === 0 || patterns.length > MAX_BASH_RULES) return undefined;
 
   return {
-    rules: prefixes.map((prefix) => `Bash(${prefix} *)`),
-    label: `${prefixes.map((prefix) => `\`${prefix}\``).join(", ")}로 시작하는 명령`,
+    rules: patterns.map((pattern) => (pattern.exact ? `Bash(${pattern.prefix})` : `Bash(${pattern.prefix} *)`)),
+    label: bashLabel(patterns),
   };
 }
 
@@ -100,7 +124,7 @@ function webFetchSuggestion(call: ToolCallView): Suggestion | undefined {
 }
 
 function suggestionFor(call: ToolCallView, ctx: AlwaysAllowContext): Suggestion | undefined {
-  if (call.toolName === "Bash") return bashSuggestion(call, ctx.existingAllow, ctx.projectRoot);
+  if (call.toolName === "Bash") return bashSuggestion(call, ctx.existingAllow, ctx);
   if (EDIT_TOOLS.includes(call.toolName)) return editSuggestion(call, ctx.projectRoot);
   if (call.toolName === "WebFetch") return webFetchSuggestion(call);
   return { rules: [call.toolName], label: "이 도구 전부" };

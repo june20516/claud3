@@ -32,11 +32,14 @@ export interface PermissionGateDeps {
   onWarning: (message: string) => void;
 }
 
-/** 편집 도구의 대상 파일이 프로젝트 안인지. 경로가 없으면 아니라고 본다. */
+/**
+ * 편집 도구의 대상 파일이 프로젝트 안인지. 경로가 없으면 아니라고 본다.
+ * 상대 경로는 "항상 허용" 규칙(`buildAlwaysAllow`)과 같은 기준인 projectRoot로 푼다.
+ */
 function isEditInsideProject(call: ToolCallView, ctx: RuleContext): boolean {
   const value = call.input.file_path ?? call.input.notebook_path;
   if (typeof value !== "string" || value === "") return false;
-  const relative = path.posix.relative(ctx.projectRoot, path.posix.resolve(ctx.cwd, value));
+  const relative = path.posix.relative(ctx.projectRoot, path.posix.resolve(ctx.projectRoot, value));
   return relative !== "" && relative !== ".." && !relative.startsWith("../") && !path.posix.isAbsolute(relative);
 }
 
@@ -59,7 +62,7 @@ export function createPermissionGate(deps: PermissionGateDeps) {
   ): Promise<ToolPermissionDecision> {
     const scope = deps.scope();
     const alwaysAllow = offerAlwaysAllow
-      ? buildAlwaysAllow(call, { projectRoot: deps.ctx().projectRoot, scope, existingAllow: deps.rules().allow })
+      ? buildAlwaysAllow(call, { ...deps.ctx(), scope, existingAllow: deps.rules().allow })
       : undefined;
 
     const card: PermissionRequest = { toolName: request.toolName, summary: request.summary, signal: request.signal };
