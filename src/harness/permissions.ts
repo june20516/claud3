@@ -17,6 +17,8 @@ export const HOOK_DENIED_MESSAGE = "권한 요청 훅이 거절했습니다";
 
 const ALLOW: ToolPermissionDecision = { behavior: "allow" };
 
+export type PermissionHookDecision = { behavior: "allow" } | { behavior: "deny"; message?: string };
+
 export interface PermissionGateDeps {
   mode: () => PermissionMode;
   prompter: PermissionPrompter;
@@ -25,8 +27,10 @@ export interface PermissionGateDeps {
   /** "항상 허용" 규칙을 저장할 곳 */
   scope: () => AllowScope;
   saveAllow: (rules: string[], scope: AllowScope) => Promise<void>;
-  /** 7단계 `PermissionRequest` 훅. 결정이 없으면 undefined */
-  permissionRequestHook: (call: ToolCallView) => Promise<"allow" | "deny" | undefined>;
+  /** 7단계 `PermissionRequest` 훅. 결정이 없으면 undefined. deny의 message가 없으면 `HOOK_DENIED_MESSAGE` */
+  permissionRequestHook: (call: ToolCallView, toolUseId: string) => Promise<PermissionHookDecision | undefined>;
+  /** 2단계 PreToolUse 훅이 이 호출에 ask를 냈는지 */
+  hookAsked: (toolUseId: string) => boolean;
   /** 권한 카드를 띄우기 직전에 부른다 */
   notify: (call: ToolCallView) => void;
   onWarning: (message: string) => void;
@@ -98,17 +102,21 @@ export function createPermissionGate(deps: PermissionGateDeps) {
       const denyRule = matchedDenyRule(call, rules, ctx);
       if (denyRule) return { behavior: "deny", message: ruleDeniedMessage(denyRule.text) };
 
-      // 4단계: ask 규칙이 맞으면 모드·훅과 상관없이 카드로 묻는다.
+      // 4단계: ask 규칙이 맞거나 2단계 PreToolUse 훅이 ask였으면 모드·훅과 상관없이 카드로 묻는다.
       // allow 규칙을 저장해도 ask가 먼저라 다시 묻게 되므로 "항상 허용"은 보이지 않는다.
-      if (rulesMatch(rules.ask, call, "ask", ctx)) return askCard(request, call, false);
+      if (rulesMatch(rules.ask, call, "ask", ctx) || deps.hookAsked(request.toolUseId)) {
+        return askCard(request, call, false);
+      }
 
       // 6단계: 권한 모드
       if (modeAllows(mode, call, ctx)) return ALLOW;
 
       // 7단계: PermissionRequest 훅. 결정은 규칙으로 저장하지 않는다.
-      const hookDecision = await deps.permissionRequestHook(call);
-      if (hookDecision === "allow") return ALLOW;
-      if (hookDecision === "deny") return { behavior: "deny", message: HOOK_DENIED_MESSAGE };
+      const hookDecision = await deps.permissionRequestHook(call, request.toolUseId);
+      if (hookDecision?.behavior === "allow") return ALLOW;
+      if (hookDecision?.behavior === "deny") {
+        return { behavior: "deny", message: hookDecision.message ?? HOOK_DENIED_MESSAGE };
+      }
 
       // 8단계: 권한 카드
       return askCard(request, call, true);

@@ -52,7 +52,7 @@ function stopFields(
   lastAssistantMessage: string | undefined,
 ): { stopHookActive: boolean; lastAssistantMessage?: string } {
   return {
-    stopHookActive: stopHookActive === true,
+    stopHookActive,
     ...(lastAssistantMessage === undefined ? {} : { lastAssistantMessage }),
   };
 }
@@ -66,6 +66,9 @@ function toHookInput(point: HookPoint, input: SdkHookInput, deps: SdkHooksDeps):
     cwd: input.cwd,
     permissionMode: deps.permissionMode(),
     transcriptPath: input.transcript_path,
+    // 서브에이전트 안에서 불린 훅이면 SDK가 넣어 준다
+    ...(input.agent_id === undefined ? {} : { agentId: input.agent_id }),
+    ...(input.agent_type === undefined ? {} : { agentType: input.agent_type }),
   };
   switch (input.hook_event_name) {
     case "SessionStart":

@@ -25,6 +25,10 @@ interface SetupOptions {
   ask?: string[];
   deny?: string[];
   hook?: "allow" | "deny" | undefined;
+  /** 훅 거절 사유 */
+  hookMessage?: string;
+  /** PreToolUse 훅이 ask를 냈는지 */
+  hookAsked?: boolean;
   scope?: "global" | "project";
   saveAllow?: (rules: string[], scope: "global" | "project") => Promise<void>;
   cwd?: string;
@@ -37,10 +41,12 @@ function setup(options: SetupOptions = {}) {
     return options.answer ?? "allow";
   });
   const saveAllow = vi.fn(options.saveAllow ?? (async () => undefined));
-  const permissionRequestHook = vi.fn(async () => {
+  const permissionRequestHook = vi.fn(async (_call: unknown, _toolUseId: string) => {
     order.push("hook");
-    return options.hook;
+    if (options.hook === "deny") return { behavior: "deny" as const, ...(options.hookMessage === undefined ? {} : { message: options.hookMessage }) };
+    return options.hook === "allow" ? { behavior: "allow" as const } : undefined;
   });
+  const hookAsked = vi.fn((_toolUseId: string) => options.hookAsked === true);
   const notify = vi.fn(() => {
     order.push("notify");
   });
@@ -53,6 +59,7 @@ function setup(options: SetupOptions = {}) {
     scope: () => options.scope ?? "project",
     saveAllow,
     permissionRequestHook,
+    hookAsked,
     notify,
     onWarning,
   });
@@ -75,6 +82,10 @@ describe("권한 게이트 판단 순서", () => {
     { name: "4단계: ask 규칙은 bypass에서도 카드", options: { mode: "bypass", ask: ["Bash"] }, call: bash("ls"), expected: { behavior: "allow" }, order: ["notify", "card"] },
     { name: "4단계: ask 규칙은 acceptEdits에서도 카드", options: { mode: "acceptEdits", ask: ["Edit"] }, call: edit("/p/a.ts"), expected: { behavior: "allow" }, order: ["notify", "card"] },
     { name: "4단계: ask 규칙이면 PermissionRequest 훅을 건너뛴다", options: { ask: ["Bash"], hook: "deny" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["notify", "card"] },
+    { name: "2단계: 훅 ask면 acceptEdits의 프로젝트 안 편집도 카드", options: { mode: "acceptEdits", hookAsked: true }, call: edit("/p/a.ts"), expected: { behavior: "allow" }, order: ["notify", "card"] },
+    { name: "2단계: 훅 ask면 bypass에서도 카드", options: { mode: "bypass", hookAsked: true }, call: bash("ls"), expected: { behavior: "allow" }, order: ["notify", "card"] },
+    { name: "2단계: 훅 ask면 PermissionRequest 훅을 건너뛴다", options: { hookAsked: true, hook: "deny" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["notify", "card"] },
+    { name: "3단계: deny 규칙은 훅 ask보다 먼저", options: { hookAsked: true, deny: ["Bash"] }, call: bash("ls"), expected: { behavior: "deny", message: ruleDeniedMessage("Bash") }, order: [] },
     { name: "6단계: bypass 허용", options: { mode: "bypass" }, call: bash("ls"), expected: { behavior: "allow" }, order: [] },
     { name: "6단계: acceptEdits는 프로젝트 안 편집 허용", options: { mode: "acceptEdits" }, call: edit("/p/a.ts"), expected: { behavior: "allow" }, order: [] },
     { name: "6단계: acceptEdits의 상대 경로는 cwd 기준(../a.ts = 프로젝트 안)", options: { mode: "acceptEdits", cwd: "/p/sub" }, call: edit("../a.ts"), expected: { behavior: "allow" }, order: [] },
@@ -84,6 +95,7 @@ describe("권한 게이트 판단 순서", () => {
     { name: "6단계: acceptEdits에서 Bash는 묻는다", options: { mode: "acceptEdits" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
     { name: "7단계: 훅 allow면 카드 없이 허용", options: { hook: "allow" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook"] },
     { name: "7단계: 훅 deny면 카드 없이 거절", options: { hook: "deny" }, call: bash("ls"), expected: { behavior: "deny", message: HOOK_DENIED_MESSAGE }, order: ["hook"] },
+    { name: "7단계: 훅 deny에 message가 있으면 그 사유", options: { hook: "deny", hookMessage: "금지된 명령" }, call: bash("ls"), expected: { behavior: "deny", message: "금지된 명령" }, order: ["hook"] },
     { name: "8단계: 카드에서 거부", options: { answer: "deny" }, call: bash("ls"), expected: { behavior: "deny", message: DENIED_MESSAGE }, order: ["hook", "notify", "card"] },
     { name: "8단계: auto에서도 실행기가 물어 온 요청은 카드", options: { mode: "auto" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
     { name: "8단계: plan에서 편집·Bash가 아닌 도구는 카드", options: { mode: "plan" }, call: request("WebFetch", { url: "https://x.com" }), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
@@ -98,6 +110,16 @@ describe("권한 게이트 판단 순서", () => {
 
   it("DENIED_MESSAGE 문구", () => {
     expect(DENIED_MESSAGE).toBe("사용자가 거부했습니다");
+  });
+
+  it("훅 ask 카드는 항상 허용을 숨기고, hookAsked·PermissionRequest 훅에 toolUseId를 넘긴다", async () => {
+    const asked = setup({ mode: "bypass", hookAsked: true });
+    await asked.gate.decide(bash("ls"));
+    expect(asked.prompter.mock.calls[0]?.[0].alwaysAllow).toBeUndefined();
+
+    const plain = setup();
+    await plain.gate.decide(bash("ls"));
+    expect(plain.permissionRequestHook).toHaveBeenCalledWith({ toolName: "Bash", input: { command: "ls" } }, "t1");
   });
 
   it("훅 allow는 규칙으로 저장하지 않는다", async () => {

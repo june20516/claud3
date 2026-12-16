@@ -83,6 +83,14 @@ function withAgent<T extends object>(entry: T, agentId: string | undefined): T &
   return agentId === undefined ? entry : { ...entry, agentId };
 }
 
+/** PreToolUse 훅에서 본 호출 정보. 게이트(R32)와 PermissionRequest 입력(R33)이 쓴다 */
+interface PreToolUseSeen {
+  /** 합친 결과가 ask였는지 */
+  asked: boolean;
+  agentId?: string;
+  agentType?: string;
+}
+
 /** 지금 연결 하나의 상태. 교체하면 통째로 새로 만든다 */
 interface Connection {
   runnerSession: RunnerSession;
@@ -127,8 +135,10 @@ export class HarnessSession {
   private readonly pendingInputs: string[] = [];
   /** 소속(agentId, 본 대화는 "")별로 모으는 중인 글 */
   private readonly textBuffers = new Map<string, string>();
-  /** 마지막으로 기록한 본 대화 글. Stop 훅 입력에 실행기 값이 없을 때 쓴다 */
+  /** 이번 턴에 마지막으로 기록한 본 대화 글. Stop 훅 입력에 실행기 값이 없을 때 쓴다 */
   private lastMainText: string | undefined;
+  /** toolUseId → 그 호출의 PreToolUse에서 본 것. 도구가 끝나거나 턴이 끝나면 지운다 */
+  private readonly preToolUses = new Map<string, PreToolUseSeen>();
 
   constructor(private readonly deps: HarnessSessionDeps) {
     this.newSessionId = deps.newSessionId ?? randomUUID;
@@ -152,13 +162,26 @@ export class HarnessSession {
       ctx: () => ({ projectRoot: deps.cwd, homeDir: homedir(), cwd: deps.cwd }),
       scope: () => "project",
       saveAllow: async () => undefined,
-      permissionRequestHook: async (call) => {
+      permissionRequestHook: async (call, toolUseId) => {
+        const seen = this.preToolUses.get(toolUseId);
         const outcome = await this.runHook(
-          { ...this.hookCommon(), point: "PermissionRequest", toolName: call.toolName, toolInput: call.input },
+          {
+            ...this.hookCommon(),
+            ...(seen?.agentId === undefined ? {} : { agentId: seen.agentId }),
+            ...(seen?.agentType === undefined ? {} : { agentType: seen.agentType }),
+            point: "PermissionRequest",
+            toolName: call.toolName,
+            toolInput: call.input,
+          },
           this.hookSignal(),
         );
-        return outcome.permissionRequest?.behavior;
+        const decision = outcome.permissionRequest;
+        if (decision === undefined) return undefined;
+        return decision.behavior === "allow"
+          ? { behavior: "allow" }
+          : { behavior: "deny", ...(decision.message === undefined ? {} : { message: decision.message }) };
       },
+      hookAsked: (toolUseId) => this.preToolUses.get(toolUseId)?.asked === true,
       notify: (call) => this.notifyPermissionPrompt(permissionPromptMessage(call.toolName)),
       onWarning: deps.onWarning,
     });
@@ -364,7 +387,6 @@ export class HarnessSession {
     this.recordTarget = { header: record.header, reopen: true };
     this.recordExists = true;
     this.hasTitle = record.title !== undefined || record.entries.some((entry) => entry.type === "user");
-    this.lastMainText = lastMainTextOf(record.entries);
     this.emit({ type: "history", entries: record.entries });
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState });
   }
@@ -403,7 +425,9 @@ export class HarnessSession {
           const isCurrent = this.connection?.hooksAbort === hooksAbort;
           // 교체된 옛 연결의 Stop이면 지금 세션의 글을 건드리지 않는다.
           if (point === "Stop" && isCurrent) await this.recordMainTextBeforeStop();
-          return this.runHook(this.withSessionFields(input, isCurrent), hooksAbort.signal);
+          const outcome = await this.runHook(this.withSessionFields(input, isCurrent), hooksAbort.signal);
+          if (input.point === "PreToolUse" && isCurrent) this.rememberPreToolUse(input, outcome);
+          return outcome;
         },
         hookTimeoutMs: (point) => this.hooks.timeoutMs(point),
       },
@@ -495,6 +519,8 @@ export class HarnessSession {
     const runnerSession = this.connection?.runnerSession;
     if (runnerSession === undefined) return;
     this.busy = true;
+    // Stop 보충 글이 앞 턴의 글이 되지 않게 턴마다 비운다.
+    this.lastMainText = undefined;
     const entryId = randomUUID();
     this.record({ type: "user", id: entryId, at: now(), text, source: "human" });
     if (!this.hasTitle) {
@@ -535,6 +561,7 @@ export class HarnessSession {
         this.emit(event);
         return;
       case "tool_end":
+        this.preToolUses.delete(event.toolUseId);
         this.record(
           withAgent(
             {
@@ -556,6 +583,7 @@ export class HarnessSession {
         this.emit(event);
         return;
       case "agent_end":
+        this.preToolUses.delete(event.agentId);
         this.flushText(event.agentId);
         this.emit(event);
         return;
@@ -596,6 +624,7 @@ export class HarnessSession {
    */
   private finishTurn(event: Extract<RunnerEvent, { type: "turn_end" }>): void {
     this.flushAllText();
+    this.preToolUses.clear();
     // 모델별 사용량이 없으면(이어가기의 첫 턴 등) 본 대화 토큰으로 추정한다.
     const costUsd =
       event.usageByModel === undefined
@@ -640,7 +669,19 @@ export class HarnessSession {
     }
   }
 
-  /** 분배기를 부르고 systemMessage를 화면 안내 줄로 낸다 */
+  /** PreToolUse 합친 결과의 ask(R32)와 서브에이전트 소속(R33)을 그 호출이 끝날 때까지 기억한다 */
+  private rememberPreToolUse(input: Extract<HookInput, { point: "PreToolUse" }>, outcome: HookOutcome): void {
+    this.preToolUses.set(input.toolUseId, {
+      asked: outcome.permissionDecision === "ask",
+      ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
+      ...(input.agentType === undefined ? {} : { agentType: input.agentType }),
+    });
+  }
+
+  /**
+   * 분배기를 부르고 systemMessage를 화면 안내 줄로 낸다.
+   * 같은 systemMessage가 SDK 출력에도 가지만, SDK가 그 줄을 메시지로 돌려줘도 이벤트 매퍼가 버려 두 번 보이지 않는다.
+   */
   private async runHook(input: HookInput, signal: AbortSignal): Promise<HookOutcome> {
     const outcome = await this.hooks.run(input, signal);
     if (outcome.systemMessage !== undefined) this.emit({ type: "notice", text: outcome.systemMessage });
@@ -754,12 +795,6 @@ export class HarnessSession {
       }
     }
   }
-}
-
-/** 기록에서 마지막 본 대화(agentId 없는) assistant 글 */
-function lastMainTextOf(entries: RecordEntry[]): string | undefined {
-  const entry = entries.findLast((item) => item.type === "assistant" && item.agentId === undefined);
-  return entry?.type === "assistant" ? entry.text : undefined;
 }
 
 function now(): string {

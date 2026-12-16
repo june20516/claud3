@@ -1318,4 +1318,92 @@ describe("하네스가 부르는 훅 지점", () => {
       { type: "notice", text: "실패 안내" },
     ]);
   });
+
+  describe("PreToolUse 훅의 ask (R32)", () => {
+    const askHook: HookHandlers = {
+      PreToolUse: { run: async (input) => (input.point === "PreToolUse" && input.toolUseId === "t1" ? { permissionDecision: "ask" } : {}) },
+    };
+    const preToolUse = (toolUseId: string, toolName = "Bash", toolInput: Record<string, unknown> = { command: "ls" }) =>
+      hookInput({ point: "PreToolUse", toolName, toolInput, toolUseId });
+
+    it("acceptEdits의 프로젝트 안 편집도 훅이 ask면 카드로 묻는다", async () => {
+      const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "acceptEdits" });
+      await session.start();
+      const { callbacks } = runner.last.params;
+      const input = { file_path: `${CWD}/a.ts` };
+      await callbacks.hook("PreToolUse", preToolUse("t1", "Edit", input));
+      expect(await callbacks.canUseTool({ toolName: "Edit", toolUseId: "t1", input, summary: "a.ts" })).toEqual({ behavior: "allow" });
+      expect(prompter).toHaveBeenCalledTimes(1);
+      expect(prompter.mock.calls[0]?.[0].alwaysAllow).toBeUndefined();
+    });
+
+    it("bypass에서도 훅이 ask면 카드로 묻고, ask가 아닌 호출은 묻지 않는다", async () => {
+      const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "bypass" });
+      await session.start();
+      const { callbacks } = runner.last.params;
+      await callbacks.hook("PreToolUse", preToolUse("t1"));
+      await callbacks.hook("PreToolUse", preToolUse("t2"));
+      await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t2", input: { command: "ls" }, summary: "ls" });
+      expect(prompter).not.toHaveBeenCalled();
+      await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: { command: "ls" }, summary: "ls" });
+      expect(prompter).toHaveBeenCalledTimes(1);
+    });
+
+    it("기억한 ask는 그 도구가 끝나거나 턴이 끝나면 지운다", async () => {
+      const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "bypass" });
+      await session.start();
+      const { callbacks } = runner.last.params;
+      const request = { toolName: "Bash", toolUseId: "t1", input: { command: "ls" }, summary: "ls" };
+
+      session.send("질문");
+      await callbacks.hook("PreToolUse", preToolUse("t1"));
+      runner.last.emit({ type: "tool_end", toolUseId: "t1", isError: false, summary: "" });
+      await tick();
+      await callbacks.canUseTool(request);
+      expect(prompter).not.toHaveBeenCalled();
+
+      await callbacks.hook("PreToolUse", preToolUse("t1"));
+      runner.last.emit(turnEnd());
+      await tick();
+      await callbacks.canUseTool(request);
+      expect(prompter).not.toHaveBeenCalled();
+    });
+  });
+
+  it("PermissionRequest 입력에 같은 호출의 PreToolUse에서 본 agentId·agentType을 넣는다 (R33)", async () => {
+    const { inputs, handlers } = recordingHandlers(["PermissionRequest"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    const { callbacks } = runner.last.params;
+    await callbacks.hook(
+      "PreToolUse",
+      hookInput({ point: "PreToolUse", toolName: "Bash", toolInput: {}, toolUseId: "t1", agentId: "ag-1", agentType: "Explore" }),
+    );
+    await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" });
+    await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t9", input: {}, summary: "" });
+    expect(inputs[0]).toMatchObject({ point: "PermissionRequest", agentId: "ag-1", agentType: "Explore" });
+    expect(inputs[1]).not.toHaveProperty("agentId");
+  });
+
+  it("PermissionRequest 결과가 deny이고 message가 있으면 그 사유로 거절한다", async () => {
+    const deny: HookHandlers = { PermissionRequest: { run: async () => ({ permissionRequest: { behavior: "deny", message: "금지" } }) } };
+    const { runner, session } = setup({ hookHandlers: [deny] });
+    await session.start();
+    expect(
+      await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" }),
+    ).toEqual({ behavior: "deny", message: "금지" });
+  });
+
+  it("Stop 보충 글은 이번 턴의 본 대화 글만 쓴다(앞 턴 글은 쓰지 않음)", async () => {
+    const { inputs, handlers } = recordingHandlers(["Stop"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    session.send("첫째");
+    runner.last.emit({ type: "text_delta", text: "앞 턴 답" }, turnEnd());
+    await tick();
+    session.send("둘째");
+    await tick();
+    await runner.last.params.callbacks.hook("Stop", hookInput({ point: "Stop", stopHookActive: false }));
+    expect(inputs[0]).not.toHaveProperty("lastAssistantMessage");
+  });
 });

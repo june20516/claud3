@@ -51,6 +51,16 @@ describe("createSdkHooks", () => {
     expect(HOOK_POINTS).not.toContain("StopFailure");
   });
 
+  it("서브에이전트 안이면 공통 필드에 SDK agent_id·agent_type을 넣고, 본 대화면 넣지 않는다", async () => {
+    const { hook, fire } = setup();
+    const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {}, tool_use_id: "t1" };
+    await fire("PreToolUse", sdkInput({ ...bash, agent_id: "ag-1", agent_type: "Explore" }));
+    await fire("PreToolUse", sdkInput(bash));
+    expect(hook.mock.calls[0]?.[1]).toMatchObject({ agentId: "ag-1", agentType: "Explore" });
+    expect(hook.mock.calls[1]?.[1]).not.toHaveProperty("agentId");
+    expect(hook.mock.calls[1]?.[1]).not.toHaveProperty("agentType");
+  });
+
   it("공통 필드: 하네스 권한 모드와 SDK transcript_path를 넣고, 경로를 실행기에 알린다", async () => {
     const { hook, fire, transcriptPaths } = setup({ permissionMode: () => "bypass" });
     await fire("UserPromptSubmit", sdkInput({ hook_event_name: "UserPromptSubmit", prompt: "x" }));

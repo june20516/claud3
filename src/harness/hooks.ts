@@ -26,6 +26,10 @@ export interface HookCommon {
   transcriptPath?: string;
   /** 하네스 세션 기록 파일 */
   harnessTranscriptPath?: string;
+  /** 서브에이전트 안이면 실행기 내부 서브에이전트 id(SDK `agent_id`). 이벤트의 agentId와 다르다 */
+  agentId?: string;
+  /** 서브에이전트 안이면 그 종류(SDK `agent_type`) */
+  agentType?: string;
 }
 
 interface ToolCall {

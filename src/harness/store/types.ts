@@ -6,20 +6,22 @@ import type { Validated } from "./jsonFile.js";
 /** 사용자 훅 이벤트 이름은 하네스 훅 지점과 같은 집합이다 */
 export type HookEventName = HookPoint;
 
-const HOOK_EVENT_NAMES: readonly HookEventName[] = [
-  "UserPromptSubmit",
-  "PreToolUse",
-  "PostToolUse",
-  "PostToolUseFailure",
-  "Stop",
-  "SubagentStop",
-  "PreCompact",
-  "SessionStart",
-  "SessionEnd",
-  "Notification",
-  "PermissionRequest",
-  "StopFailure",
-];
+/** 키가 `HookPoint`와 같아야 컴파일된다. 지점이 늘면 여기서 빠진 것을 잡는다 */
+const HOOK_EVENT_NAME_FLAGS: Record<HookEventName, true> = {
+  UserPromptSubmit: true,
+  PreToolUse: true,
+  PostToolUse: true,
+  PostToolUseFailure: true,
+  Stop: true,
+  SubagentStop: true,
+  PreCompact: true,
+  SessionStart: true,
+  SessionEnd: true,
+  Notification: true,
+  PermissionRequest: true,
+  StopFailure: true,
+};
+const HOOK_EVENT_NAMES = Object.keys(HOOK_EVENT_NAME_FLAGS) as HookEventName[];
 
 export type ItemKind = "rulebook" | "skill" | "mcp" | "hook" | "permission" | "plugin";
 const ITEM_KINDS: readonly ItemKind[] = ["rulebook", "skill", "mcp", "hook", "permission", "plugin"];
