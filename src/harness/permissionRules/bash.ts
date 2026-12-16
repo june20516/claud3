@@ -1,10 +1,15 @@
 // Bash 규칙용 명령 나누기·래퍼 벗기기·패턴 맞춰 보기 (spec 5절, I/O 없음)
 // Bash 규칙은 보안 경계가 아니다. 셸 문법을 모두 해석하지 않고 규칙 판단에 필요한 만큼만 본다.
 // `#` 주석과 heredoc 본문은 가려서 따옴표 상태·명령 나누기에 영향을 주지 않게 한다.
+// heredoc 본문은 deny·ask에서만 줄마다 후보 명령으로 본다(`| sh`로 실행될 수 있으므로).
+// 산술 `$(( ))`·`(( ))` 안은 괄호 짝만 본다(`<<`는 비트 이동이지 heredoc이 아니다).
 // `case … in a)` 같은 문법은 따로 해석하지 않는다(괄호가 있으면 allow로 허용하지 않을 뿐이다).
 
-/** 훑는 중 열려 있는 문맥: 따옴표, 치환(`$(`·`<(`·`>(`와 그 안의 괄호), 백틱 */
-type Context = "'" | '"' | "(" | "`";
+/**
+ * 훑는 중 열려 있는 문맥: 따옴표, 치환(`$(`·`<(`·`>(`와 그 안의 괄호), 백틱,
+ * 산술(`A`: `$((`·`((`, `a`: 산술 안의 괄호)
+ */
+type Context = "'" | '"' | "(" | "`" | "A" | "a";
 
 interface ScanResult {
   /** 따옴표·치환이 모두 닫혔는지 */
@@ -15,6 +20,8 @@ interface ScanResult {
   substitutionBodies: string[];
   /** heredoc(`<<`)이 있었는지 */
   hasHeredoc: boolean;
+  /** heredoc 본문들(종료 표지 줄은 빼고) */
+  heredocBodies: string[];
   /** 주석과 heredoc 본문(종료 표지 줄까지)을 공백으로 가린 명령. 글자 위치는 원문과 같다 */
   masked: string;
 }
@@ -25,9 +32,20 @@ interface PendingHeredoc {
   stripTabs: boolean;
 }
 
-/** 단어가 시작하는 자리인지(주석 `#` 판단용). `echo a#b`의 `#`은 단어 중간이다. */
+/** index 글자가 백슬래시로 이스케이프되었는지(바로 앞의 백슬래시가 홀수 개). */
+function isEscaped(command: string, index: number): boolean {
+  let count = 0;
+  for (let k = index - 1; k >= 0 && command[k] === "\\"; k--) count++;
+  return count % 2 === 1;
+}
+
+/**
+ * 단어가 시작하는 자리인지(주석 `#`·`((` 판단용). `echo a#b`의 `#`은 단어 중간이고,
+ * `echo \ #x`처럼 앞 글자가 이스케이프된 공백이면 그 공백은 단어의 일부라 단어 시작이 아니다.
+ */
 function isWordStart(command: string, index: number): boolean {
-  return index === 0 || /[\s;&|()<>]/.test(command[index - 1]);
+  if (index === 0) return true;
+  return /[\s;&|()<>]/.test(command[index - 1]) && !isEscaped(command, index - 1);
 }
 
 /** `<<` 뒤의 종료 표지를 읽는다. 따옴표는 벗긴다. 끝난 위치와 함께 돌려준다. */
@@ -54,17 +72,22 @@ function readHeredocDelimiter(command: string, start: number): { heredoc: Pendin
   return { heredoc: { delimiter, stripTabs }, end: i };
 }
 
-/** start 줄부터 heredoc 본문을 건너뛰고 종료 표지 줄 다음 위치를 돌려준다. 표지가 없으면 끝까지. */
-function skipHeredocBody(command: string, start: number, heredoc: PendingHeredoc): number {
+/**
+ * start 줄부터 heredoc 본문을 건너뛴다. 본문 끝(종료 표지 줄 시작)과 종료 표지 줄 다음 위치를 돌려준다.
+ * 표지가 없으면 둘 다 끝까지.
+ */
+function skipHeredocBody(command: string, start: number, heredoc: PendingHeredoc): { bodyEnd: number; next: number } {
   let position = start;
   while (position < command.length) {
     const newline = command.indexOf("\n", position);
     const lineEnd = newline === -1 ? command.length : newline;
     const line = command.slice(position, lineEnd);
+    if ((heredoc.stripTabs ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) {
+      return { bodyEnd: position, next: Math.min(lineEnd + 1, command.length) };
+    }
     position = lineEnd + 1;
-    if ((heredoc.stripTabs ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) break;
   }
-  return Math.min(position, command.length);
+  return { bodyEnd: command.length, next: command.length };
 }
 
 /** 따옴표·치환 밖(맨 위)의 글자 위치를 차례로 알려 준다. 콜백이 돌려준 수만큼 글자를 더 건너뛴다. */
@@ -75,6 +98,7 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
   const masked = command.split("");
   let pendingHeredocs: PendingHeredoc[] = [];
   let hasHeredoc = false;
+  const heredocBodies: string[] = [];
   const mask = (from: number, to: number): void => {
     for (let k = from; k < to; k++) masked[k] = " ";
   };
@@ -103,6 +127,14 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
       if (ch === "'") close(i);
       continue;
     }
+    if (context === "A" || context === "a") {
+      if (ch === "(") stack.push("a");
+      else if (ch === ")") {
+        stack.pop();
+        if (context === "A" && next === ")") i++;
+      }
+      continue;
+    }
     if (ch === "\\") {
       i++;
       continue;
@@ -124,6 +156,16 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
       continue;
     }
     // 여기부터는 맨 위이거나 치환 안이다.
+    if (ch === "$" && next === "(" && command[i + 2] === "(") {
+      stack.push("A");
+      i += 2;
+      continue;
+    }
+    if (ch === "(" && next === "(" && isWordStart(command, i)) {
+      stack.push("A");
+      i++;
+      continue;
+    }
     if (ch === "#" && isWordStart(command, i)) {
       const newline = command.indexOf("\n", i);
       const commentEnd = newline === -1 ? command.length : newline;
@@ -143,11 +185,15 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
     if (ch === "\n" && pendingHeredocs.length > 0) {
       // 줄바꿈 자체는 구분자로 알리고, 그다음 줄부터 heredoc 본문을 가린다.
       if (context === undefined) onTopLevel(i);
-      let bodyEnd = i + 1;
-      for (const heredoc of pendingHeredocs) bodyEnd = skipHeredocBody(command, bodyEnd, heredoc);
-      mask(i + 1, bodyEnd);
+      let position = i + 1;
+      for (const heredoc of pendingHeredocs) {
+        const body = skipHeredocBody(command, position, heredoc);
+        heredocBodies.push(command.slice(position, body.bodyEnd));
+        position = body.next;
+      }
+      mask(i + 1, position);
       pendingHeredocs = [];
-      i = bodyEnd - 1;
+      i = position - 1;
       continue;
     }
     if (ch === "'" || ch === '"') {
@@ -168,7 +214,14 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
     if (typeof skip === "number") i += skip;
   }
   if (outer !== undefined) substitutionBodies.push(masked.slice(outer.start).join(""));
-  return { closed: stack.length === 0, hasSubstitution, substitutionBodies, hasHeredoc, masked: masked.join("") };
+  return {
+    closed: stack.length === 0,
+    hasSubstitution,
+    substitutionBodies,
+    hasHeredoc,
+    heredocBodies,
+    masked: masked.join(""),
+  };
 }
 
 /** index 위치에서 시작하는 구분자의 길이. 구분자가 아니면 0. */
@@ -198,6 +251,7 @@ interface RawSplit {
   hasSubshell: boolean;
   hasHeredoc: boolean;
   substitutionBodies: string[];
+  heredocBodies: string[];
 }
 
 /** 맨 위의 구분자와 서브셸 괄호에서 나눈다. 조각은 다듬기만 하고 빈 것도 남긴다. */
@@ -223,6 +277,7 @@ function splitRaw(command: string): RawSplit {
     hasSubshell,
     hasHeredoc: scan.hasHeredoc,
     substitutionBodies: scan.substitutionBodies,
+    heredocBodies: scan.heredocBodies,
   };
 }
 
@@ -243,10 +298,11 @@ export function splitBashCommand(command: string): string[] | undefined {
 /**
  * deny·ask용 관대한 나누기. 서브셸 괄호에서도 나누고, 묶음의 `{`·`}`를 벗기고, 빈 조각은 버린다.
  * 닫히지 않은 따옴표가 있어도 그 앞까지 나눈 조각을 쓴다. 조각이 없으면 명령 전체 하나.
- * 명령 치환·프로세스 치환 안의 명령도 재귀로 나눠 뒤에 덧붙인다. heredoc 본문은 명령으로 보지 않는다.
+ * 명령 치환·프로세스 치환 안의 명령과 heredoc 본문의 각 줄(`| sh`로 실행될 수 있음)도
+ * 재귀로 나눠 뒤에 덧붙인다. 본문 줄 안의 `$( )`도 이때 꺼낸다.
  */
 export function splitBashCommandLoose(command: string): string[] {
-  const { parts, substitutionBodies } = splitRaw(command);
+  const { parts, substitutionBodies, heredocBodies } = splitRaw(command);
   const pieces = parts
     .map((part) => {
       let piece = part;
@@ -258,7 +314,11 @@ export function splitBashCommandLoose(command: string): string[] {
   const innerPieces = substitutionBodies
     .filter((body) => body.trim() !== "")
     .flatMap((body) => splitBashCommandLoose(body));
-  return [...ownPieces, ...innerPieces];
+  const heredocPieces = heredocBodies
+    .flatMap((body) => body.split("\n"))
+    .filter((line) => line.trim() !== "")
+    .flatMap((line) => splitBashCommandLoose(line));
+  return [...ownPieces, ...innerPieces, ...heredocPieces];
 }
 
 /** 작은따옴표 밖의 명령 치환(`$( )`·백틱)·프로세스 치환(`<( )`·`>( )`)이 있는지. */
