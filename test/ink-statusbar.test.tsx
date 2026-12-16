@@ -27,6 +27,18 @@ const DIM = "\u001b[2m";
 // 밝은 회색 글자(#d0d0d0). 터미널 기본 글자색에 맡기면 밝은 테마에서 배경과 구분되지 않는다.
 const LIGHT_FOREGROUND = "\u001b[38;2;208;208;208m";
 
+describe("StatusBar 모드 색", () => {
+  it("bypass 모드만 빨강으로 표시한다", () => {
+    const red = "\u001b[31m";
+    const bypass = render(<StatusBar model="claude-test" permissionMode="bypass" sessionCostUsd={0} />).lastFrame() ?? "";
+    const plan = render(<StatusBar model="claude-test" permissionMode="plan" sessionCostUsd={0} />).lastFrame() ?? "";
+
+    expect(bypass).toContain(`${red}bypass`);
+    expect(plan).not.toContain(red);
+    expect(stripVTControlCharacters(bypass)).toContain("claude-test · bypass · 세션");
+  });
+});
+
 describe("StatusBar 배경", () => {
   it("배경 띠가 터미널 폭 전체를 차지하고, 글자는 흐리게 하지 않는다", () => {
     const { lastFrame, stdout } = render(<StatusBar model="claude-test" sessionCostUsd={0} />);

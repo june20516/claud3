@@ -29,13 +29,18 @@ describe("readUserConfig", () => {
     expect(await readUserConfig(dir)).toEqual({ config: { permissionMode: "acceptEdits" }, warnings: [] });
   });
 
+  it("permissionMode bypass를 읽는다", async () => {
+    await writeConfig(JSON.stringify({ permissionMode: "bypass" }));
+    expect(await readUserConfig(dir)).toEqual({ config: { permissionMode: "bypass" }, warnings: [] });
+  });
+
   it("알 수 없는 권한 모드는 무시하고 경고한다", async () => {
     await writeConfig(JSON.stringify({ permissionMode: "yolo" }));
     const { config, warnings } = await readUserConfig(dir);
 
     expect(config).toEqual({});
     expect(warnings).toEqual([
-      `${join(dir, "config.json")}: 알 수 없는 권한 모드: yolo (default, acceptEdits, plan, auto)`,
+      `${join(dir, "config.json")}: 알 수 없는 권한 모드: yolo (default, acceptEdits, plan, auto, bypass)`,
     ]);
   });
 
@@ -118,6 +123,10 @@ describe("resolvePermissionMode", () => {
     expect(await resolvePermissionMode(undefined, { permissionMode: "acceptEdits" }, readAuto)).toEqual({ mode: "acceptEdits", warnings: [] });
     expect(await resolvePermissionMode(undefined, {}, readAuto)).toEqual({ mode: "auto", warnings: ["경고"] });
     expect(await resolvePermissionMode(undefined, {}, async () => ({ warnings: [] }))).toEqual({ mode: "default", warnings: [] });
+  });
+
+  it("CLI의 bypass가 우선한다", async () => {
+    expect(await resolvePermissionMode("bypass", { permissionMode: "plan" }, readNever)).toEqual({ mode: "bypass", warnings: [] });
   });
 
   it("앞 단계에서 정해지면 Claude Code 설정을 읽지 않는다", async () => {

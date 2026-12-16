@@ -259,6 +259,11 @@ describe("createClaudeSdkRunner", () => {
       expect(options).not.toHaveProperty("tools");
     });
 
+    it("하네스 모드가 bypass면 SDK는 default로 연다", () => {
+      const { sdk } = setup({ mode: "bypass" });
+      expect(sdk.last.options.permissionMode).toBe("default");
+    });
+
     it("하네스 모드가 auto면 SDK도 auto", () => {
       const { sdk } = setup({ mode: "auto" });
       expect(sdk.last.options.permissionMode).toBe("auto");

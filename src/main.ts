@@ -60,7 +60,7 @@ Claude Agent SDK로 실행하는 터미널 코딩 CLI입니다. API 키는 macOS
 옵션:
   --resume [id]   이전 세션을 이어서 실행 (id를 생략하면 세션 목록에서 고름)
   --model <name>  사용할 모델 (예: claude-sonnet-5-5)
-  --permission-mode <mode>  권한 모드 (default, acceptEdits, plan, auto)
+  --permission-mode <mode>  권한 모드 (default, acceptEdits, plan, auto, bypass)
                   생략하면 ~/.config/claud3/config.json의 permissionMode,
                   없으면 Claude Code 설정(~/.claude/settings.json, .claude/settings.json,
                   .claude/settings.local.json)의 permissions.defaultMode, 없으면 default

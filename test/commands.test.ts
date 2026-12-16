@@ -318,6 +318,7 @@ describe("runCommand", () => {
         "  acceptEdits  파일 편집은 묻지 않고 허용",
         "* plan         계획만 세우고 도구 실행 안 함",
         "  auto         분류기가 판단, 애매하면 묻기",
+        "  bypass       거절·묻기 규칙과 훅만 지키고 나머지는 묻지 않고 허용",
         "바꾸려면: /mode <이름> · Shift+Tab",
       ].join("\n"),
     ]);
@@ -347,13 +348,13 @@ describe("runCommand", () => {
     const { context, session, printed } = createContext();
     await runCommand(command("mode", "Plan"), context);
     expect(session.setPermissionMode).not.toHaveBeenCalled();
-    expect(printed).toEqual(["알 수 없는 권한 모드: Plan (default, acceptEdits, plan, auto)"]);
+    expect(printed).toEqual(["알 수 없는 권한 모드: Plan (default, acceptEdits, plan, auto, bypass)"]);
   });
 
   it("HELP_TEXT에 권한 모드 안내가 있다", () => {
     for (const line of [
       "  /mode            현재 권한 모드와 선택지",
-      "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto)",
+      "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto, bypass)",
       "  Shift+Tab        권한 모드 순환 (default → acceptEdits → plan → auto)",
       "  계획 승인(plan 모드): y 승인 · e 승인+편집 자동 허용 · n 계속 계획",
       "  claud3 --permission-mode <이름>  권한 모드 지정해 시작",

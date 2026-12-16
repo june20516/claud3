@@ -1,7 +1,7 @@
 import { Box, Text, useStdout } from "ink";
 import stringWidth from "string-width";
 import type { WorkspaceInfo } from "../../workspaceInfo.js";
-import { statusLineText } from "../plain.js";
+import { statusLineSegments, statusLineText } from "../plain.js";
 import type { StatusLineParams } from "../plain.js";
 import { columnsOf } from "./terminalSize.js";
 
@@ -18,6 +18,8 @@ const DIRECTORY_COLOR = "#87afd7";
 const BRANCH_COLOR = "#afd787";
 /** 위치 정보에 이보다 적은 칸만 남으면 위치를 빼고 오른쪽 정보만 보인다. */
 const MIN_LOCATION_WIDTH = 12;
+/** 묻지 않고 허용하는 bypass 모드는 눈에 띄게 빨강으로 표시한다. */
+const BYPASS_COLOR = "red";
 
 /**
  * 하단 상태 줄. 터미널 폭 전체에 배경 띠를 깔고, 왼쪽에 위치(디렉터리·브랜치), 오른쪽에 모델·모드·비용을 둔다.
@@ -26,11 +28,17 @@ const MIN_LOCATION_WIDTH = 12;
 export function StatusBar({ workspace, ...params }: StatusBarProps) {
   const { stdout } = useStdout();
   const info = `  ${statusLineText(params)} `;
+  const { before, mode, after } = statusLineSegments(params);
+  const modeText = mode === "bypass" ? <Text color={BYPASS_COLOR}>{mode}</Text> : mode;
   const locationWidth = columnsOf(stdout) - stringWidth(info);
   if (workspace === undefined || locationWidth < MIN_LOCATION_WIDTH) {
     return (
       <Box width="100%" backgroundColor={STATUS_BAR_BACKGROUND}>
-        <Text color={STATUS_BAR_FOREGROUND} wrap="truncate">{` ${statusLineText(params)}`}</Text>
+        <Text color={STATUS_BAR_FOREGROUND} wrap="truncate">
+          {` ${before}`}
+          {modeText}
+          {after}
+        </Text>
       </Box>
     );
   }
@@ -42,7 +50,11 @@ export function StatusBar({ workspace, ...params }: StatusBarProps) {
           {workspace.branch === undefined ? null : <Text color={BRANCH_COLOR}>{`  ${workspace.branch}`}</Text>}
         </Text>
       </Box>
-      <Text color={STATUS_BAR_FOREGROUND}>{info}</Text>
+      <Text color={STATUS_BAR_FOREGROUND}>
+        {`  ${before}`}
+        {modeText}
+        {`${after} `}
+      </Text>
     </Box>
   );
 }

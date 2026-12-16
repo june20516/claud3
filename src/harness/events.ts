@@ -3,7 +3,7 @@
 import type { RecordEntry } from "./record/types.js";
 
 /** 하네스의 권한 모드. 문구·순환은 `permissionModes.ts`를 따른다. */
-export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto";
+export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypass";
 
 export interface TokenUsage {
   input: number;

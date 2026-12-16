@@ -108,7 +108,7 @@ export const HELP_TEXT = [
   "  /resume <ID>     그 세션으로 바로 이동 (종료할 때 세션 ID가 출력됩니다)",
   "  /help            이 도움말",
   "  /mode            현재 권한 모드와 선택지",
-  "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto)",
+  "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto, bypass)",
   "  /persona-create <이름>  인격 만들기 (캐릭터 이름·링크로 조사 가능, 조사 중 Esc로 취소(Ink 화면))",
   "  /condition       오늘 인격 컨디션 (인격을 켰을 때)",
   "  /condition-create [이름]  인격 컨디션 시트 만들기",

@@ -99,11 +99,12 @@ describe("parseArgs", () => {
 
   it("--permission-mode 값을 읽는다", () => {
     expect(parseArgs(["--permission-mode", "plan"]).permissionMode).toBe("plan");
+    expect(parseArgs(["--permission-mode", "bypass"]).permissionMode).toBe("bypass");
   });
 
   it("잘못된 --permission-mode는 잘못된 이름 문구로 던진다", () => {
     expect(() => parseArgs(["--permission-mode", "Plan"])).toThrow(
-      "알 수 없는 권한 모드: Plan (default, acceptEdits, plan, auto)",
+      "알 수 없는 권한 모드: Plan (default, acceptEdits, plan, auto, bypass)",
     );
   });
 });
@@ -134,7 +135,7 @@ describe("claud3 --permission-mode", () => {
       encoding: "utf8",
     });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("알 수 없는 권한 모드: bogus (default, acceptEdits, plan, auto)");
+    expect(result.stderr).toContain("알 수 없는 권한 모드: bogus (default, acceptEdits, plan, auto, bypass)");
   });
 });
 

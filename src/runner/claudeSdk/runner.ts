@@ -62,7 +62,7 @@ function toUserMessage(text: string): SDKUserMessage {
   return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
 }
 
-/** 하네스 모드 중 SDK에 넘기는 것은 auto뿐이다. 나머지 판단은 canUseTool이 한다. */
+/** 하네스 모드 중 SDK에 넘기는 것은 auto뿐이다. 나머지(bypass 포함) 판단은 canUseTool이 한다. */
 function sdkModeOf(mode: PermissionMode): SdkPermissionMode {
   return mode === "auto" ? "auto" : "default";
 }

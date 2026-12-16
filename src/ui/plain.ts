@@ -188,13 +188,21 @@ export interface StatusLineParams {
 
 /** 스타일 없는 상태 줄 문구. 화면마다 다른 스타일을 입힌다. */
 export function statusLineText(params: StatusLineParams): string {
-  const parts = [
-    params.model ?? "기본 모델",
-    ...(params.permissionMode === undefined ? [] : [params.permissionMode]),
+  const { before, mode, after } = statusLineSegments(params);
+  return `${before}${mode}${after}`;
+}
+
+/** 상태 줄을 모드 앞·모드·모드 뒤로 나눈다. 모드를 따로 꾸밀 화면(Ink)이 쓴다. 모드가 없으면 `mode`는 빈 문자열. */
+export function statusLineSegments(params: StatusLineParams): { before: string; mode: string; after: string } {
+  const head = params.model ?? "기본 모델";
+  const tail = [
     `세션 ${usd(params.sessionCostUsd)}`,
     ...(params.remainingCreditUsd === undefined ? [] : [`크레딧 잔여 추정 $${params.remainingCreditUsd.toFixed(2)}`]),
-  ];
-  return parts.join(" · ");
+  ].join(" · ");
+  if (params.permissionMode === undefined) {
+    return { before: `${head} · `, mode: "", after: tail };
+  }
+  return { before: `${head} · `, mode: params.permissionMode, after: ` · ${tail}` };
 }
 
 export function formatStatusLine(params: StatusLineParams): string {
