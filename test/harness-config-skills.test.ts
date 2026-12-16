@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -47,6 +47,32 @@ describe("discoverSkills", () => {
     expect(warnings).toEqual([`스킬 "x"가 겹쳐 project 쪽(${join(base, "project", "x")})은 쓰지 않습니다`]);
   });
 
+  it("심볼릭 링크로 둔 스킬 폴더도 읽고, 깨진 링크는 경고하고 건너뛴다", async () => {
+    await put(join(base, "shared", "linked", "SKILL.md"), "---\nname: linked\ndescription: 링크\n---\n");
+    await mkdir(join(base, "app"), { recursive: true });
+    await symlink(join(base, "shared", "linked"), join(base, "app", "linked"));
+    await symlink(join(base, "nowhere"), join(base, "app", "broken"));
+    const warnings: string[] = [];
+    const skills = await discoverSkills([{ dir: join(base, "app"), origin: "app" }], {
+      onWarning: (message) => warnings.push(message),
+    });
+    expect(skills).toEqual([{ name: "linked", description: "링크", dir: join(base, "app", "linked"), origin: "app" }]);
+    expect(warnings).toEqual([`스킬 폴더 링크가 깨져 건너뜁니다: ${join(base, "app", "broken")}`]);
+  });
+
+  it("읽을 수 없는 SKILL.md(EACCES)는 경고하고 건너뛴다", async () => {
+    await put(join(base, "app", "locked", "SKILL.md"), "---\nname: locked\n---\n");
+    await chmod(join(base, "app", "locked", "SKILL.md"), 0o000);
+    await put(join(base, "app", "ok", "SKILL.md"), "---\nname: ok\n---\n");
+    const warnings: string[] = [];
+    const skills = await discoverSkills([{ dir: join(base, "app"), origin: "app" }], {
+      onWarning: (message) => warnings.push(message),
+    });
+    expect(skills.map((skill) => skill.name)).toEqual(["ok"]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`${join(base, "app", "locked", "SKILL.md")}을 읽지 못해 건너뜁니다`);
+  });
+
   it("isDisabled로 뺀 스킬은 이름 충돌에서도 이기지 않는다", async () => {
     await put(join(base, "app", "x", "SKILL.md"), "---\nname: x\n---\n");
     await put(join(base, "project", "x", "SKILL.md"), "---\nname: x\n---\n");
@@ -83,6 +109,15 @@ describe("createUseSkillTool", () => {
     const tool = createUseSkillTool(() => [{ name: "s", description: "d", dir, origin: "app" }]);
     expect(tool.name).toBe("use_skill");
     expect(await tool.handler({ name: "s" }, signal)).toEqual({ text: `# s\n폴더: ${dir}\n\n할 일\n순서` });
+  });
+
+  it("SKILL.md를 읽을 수 없으면 던지지 않고 isError", async () => {
+    const dir = join(base, "s");
+    await put(join(dir, "SKILL.md"), "본문");
+    await chmod(join(dir, "SKILL.md"), 0o000);
+    const tool = createUseSkillTool(() => [{ name: "s", description: "", dir, origin: "app" }]);
+    const result = await tool.handler({ name: "s" }, signal);
+    expect(result.isError).toBe(true);
   });
 
   it("모르는 이름이면 isError와 있는 스킬 목록", async () => {

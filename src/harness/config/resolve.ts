@@ -60,11 +60,36 @@ interface VendoredPlugin {
   dataDir: string;
 }
 
-/** `sources.json`에서 끈 항목의 이름(종류별) */
-interface DisabledNames {
+/** `sources.json`에서 끈 항목(종류별 `disabledKey(출처, 이름)`) */
+interface DisabledItems {
   skill: Set<string>;
   mcp: Set<string>;
   hook: Set<string>;
+}
+
+/** 플러그인 하위 항목 기록 이름에 붙이는 머리 */
+const PLUGIN_ITEM_PREFIX = "plugin:";
+
+/**
+ * 플러그인 하위 항목(스킬·MCP 서버·훅)의 `sources.json` 기록 이름: `plugin:<플러그인>:<항목 이름>`.
+ * 항목 이름은 스킬 이름, 바꾸기 전 서버 이름, `hookItemName`이다. 이 모양이 아닌 기록은 앱 항목이다.
+ */
+export function pluginItemRecordName(plugin: string, itemName: string): string {
+  return `${PLUGIN_ITEM_PREFIX}${plugin}:${itemName}`;
+}
+
+function disabledKey(origin: string, name: string): string {
+  return `${origin}\n${name}`;
+}
+
+/** 기록 이름 → (출처, 이름). 출처는 `app` 또는 `plugin:<플러그인>`(스킬 출처 표기와 같음) */
+function recordOrigin(recordName: string): { origin: string; name: string } {
+  if (recordName.startsWith(PLUGIN_ITEM_PREFIX)) {
+    const rest = recordName.slice(PLUGIN_ITEM_PREFIX.length);
+    const colon = rest.indexOf(":");
+    if (colon > 0) return { origin: `plugin:${rest.slice(0, colon)}`, name: rest.slice(colon + 1) };
+  }
+  return { origin: "app", name: recordName };
 }
 
 /** 훅 항목 이름(spec 2절): `<이벤트>/<matcher>/<첫 명령 앞 40자>` */
@@ -85,13 +110,15 @@ function pluginNameOf(record: SourceRecord): string {
   return at > 0 ? fingerprint.slice(0, at) : record.name;
 }
 
-function disabledNames(records: SourceRecord[]): DisabledNames {
-  const names: DisabledNames = { skill: new Set(), mcp: new Set(), hook: new Set() };
+function disabledItems(records: SourceRecord[]): DisabledItems {
+  const items: DisabledItems = { skill: new Set(), mcp: new Set(), hook: new Set() };
   for (const record of records) {
     if (record.disabled !== true) continue;
-    if (record.kind === "skill" || record.kind === "mcp" || record.kind === "hook") names[record.kind].add(record.name);
+    if (record.kind !== "skill" && record.kind !== "mcp" && record.kind !== "hook") continue;
+    const { origin, name } = recordOrigin(record.name);
+    items[record.kind].add(disabledKey(origin, name));
   }
-  return names;
+  return items;
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -259,7 +286,7 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
   const applyGlobal = project.applyGlobal ?? true;
 
   const records = Object.values((await store.readSources()).items);
-  const disabled = disabledNames(records);
+  const disabled = disabledItems(records);
   const plugins = await vendoredPlugins(store, records, onWarning);
   const pluginContents = await Promise.all(plugins.map((plugin) => readPluginContents(plugin, onWarning)));
 
@@ -270,6 +297,7 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
     cwd,
     names: params.userConfig.rulebookNames ?? DEFAULT_RULEBOOK_NAMES,
     homeDir,
+    onWarning,
   });
 
   // 스킬: 앱 → 플러그인 → (신뢰) 프로젝트
@@ -285,7 +313,7 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
   }
   const skills = await discoverSkills(skillDirs, {
     onWarning,
-    isDisabled: (skill) => skill.origin !== "project" && disabled.skill.has(skill.name),
+    isDisabled: (skill) => disabled.skill.has(disabledKey(skill.origin, skill.name)),
   });
 
   // 프로젝트 쪽 설정 파일은 신뢰한 프로젝트에서만 읽는다
@@ -298,15 +326,15 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
 
   // MCP: 앱 → 플러그인 → (신뢰) 프로젝트 `.mcp.json`
   const mcpServers: Record<string, McpServerSpec> = {};
-  const enabledOnly = (servers: Record<string, McpServerSpec>) =>
-    Object.fromEntries(Object.entries(servers).filter(([name]) => !disabled.mcp.has(name)));
-  addMcpServers(mcpServers, enabledOnly((await store.readMcp()).mcpServers), "app", onWarning);
+  /** 끈 서버를 뺀다. 이름은 바꾸기 전 서버 이름으로 맞춘다 */
+  const enabledOnly = (servers: Record<string, McpServerSpec>, origin: string) =>
+    Object.entries(servers).filter(([name]) => !disabled.mcp.has(disabledKey(origin, name)));
+  addMcpServers(mcpServers, Object.fromEntries(enabledOnly((await store.readMcp()).mcpServers, "app")), "app", onWarning);
   plugins.forEach((plugin, index) => {
-    const servers = pluginContents[index]?.mcp.mcpServers ?? {};
-    const renamed = Object.fromEntries(
-      Object.entries(servers).map(([server, spec]) => [pluginMcpServerName(plugin.name, server), spec]),
-    );
-    addMcpServers(mcpServers, enabledOnly(renamed), `plugin:${plugin.name}`, onWarning);
+    const origin = `plugin:${plugin.name}`;
+    const servers = enabledOnly(pluginContents[index]?.mcp.mcpServers ?? {}, origin);
+    const renamed = Object.fromEntries(servers.map(([server, spec]) => [pluginMcpServerName(plugin.name, server), spec]));
+    addMcpServers(mcpServers, renamed, origin, onWarning);
   });
   if (trusted) {
     const projectMcp = await readJson(join(projectRoot, ".mcp.json"), validateLooseMcp, onWarning);
@@ -315,11 +343,13 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
 
   // 훅: 앱 → 플러그인 → (신뢰) 프로젝트 settings.json → settings.local.json
   const groups: UserHookSet["groups"] = {};
-  const hookDisabled = (event: HookPoint, group: HookMatcherGroup) => disabled.hook.has(hookItemName(event, group));
-  addHookGroups(groups, await store.readHooks(), { origin: "app" }, hookDisabled);
+  const hookDisabled = (origin: string) => (event: HookPoint, group: HookMatcherGroup) =>
+    disabled.hook.has(disabledKey(origin, hookItemName(event, group)));
+  addHookGroups(groups, await store.readHooks(), { origin: "app" }, hookDisabled("app"));
   plugins.forEach((plugin, index) => {
     const hooks = pluginContents[index]?.hooks ?? { hooks: {} };
-    addHookGroups(groups, hooks, { origin: "plugin", pluginRoot: plugin.root, pluginData: plugin.dataDir }, hookDisabled);
+    const extra = { origin: "plugin" as const, pluginRoot: plugin.root, pluginData: plugin.dataDir };
+    addHookGroups(groups, hooks, extra, hookDisabled(`plugin:${plugin.name}`));
   });
   for (const settings of projectSettings) {
     addHookGroups(groups, settings.hooks, { origin: "project" }, () => false);

@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hookItemName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
+import { hookItemName, pluginItemRecordName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
 import { createHarnessStore, type HarnessStore } from "../src/harness/store/store.js";
 import type { SourceRecord } from "../src/harness/store/types.js";
 
@@ -210,6 +210,50 @@ describe("resolveHarnessConfig", () => {
     expect(Object.keys(config.mcpServers)).not.toContain("plugin_off_x");
     expect(config.skills.map((skill) => skill.name)).not.toContain("app-only");
     expect(config.hooks.groups.PreToolUse ?? []).toEqual([]);
+  });
+
+  it("disabled는 (출처, 이름) 쌍으로 맞춘다: 앱 기록은 같은 이름의 플러그인 항목을 끄지 않는다", async () => {
+    const stopGroup = { hooks: [command("p1-stop")] };
+    await store.writeSources({
+      items: {
+        "claude-code:plugin:my.plugin": pluginRecord("my.plugin", "1.0.0"),
+        "claude-code:plugin:other": pluginRecord("other", "2.0"),
+        "a:skill": itemRecord("skill", "plugin-skill"),
+        "a:hook": itemRecord("hook", hookItemName("Stop", stopGroup)),
+        "a:mcp": itemRecord("mcp", "srv"),
+      },
+    });
+    const kept = await resolve();
+    expect(kept.skills.map((skill) => skill.name)).toContain("plugin-skill");
+    expect((kept.hooks.groups.Stop ?? []).map((group) => group.hooks[0]?.command)).toContain("p1-stop");
+    expect(Object.keys(kept.mcpServers)).toContain("plugin_my_plugin_srv");
+
+    await store.writeSources({
+      items: {
+        "claude-code:plugin:my.plugin": pluginRecord("my.plugin", "1.0.0"),
+        "claude-code:plugin:other": pluginRecord("other", "2.0"),
+        "p:skill": itemRecord("skill", pluginItemRecordName("my.plugin", "plugin-skill")),
+        "p:hook": itemRecord("hook", pluginItemRecordName("my.plugin", hookItemName("Stop", stopGroup))),
+        "p:mcp": itemRecord("mcp", pluginItemRecordName("my.plugin", "srv")),
+        "p:mcp2": itemRecord("mcp", pluginItemRecordName("other", "shared")),
+      },
+    });
+    const off = await resolve();
+    expect(off.skills.map((skill) => skill.name)).not.toContain("plugin-skill");
+    expect((off.hooks.groups.Stop ?? []).map((group) => group.hooks[0]?.command)).toEqual(["app-stop"]);
+    expect(Object.keys(off.mcpServers)).not.toContain("plugin_my_plugin_srv");
+    expect(Object.keys(off.mcpServers)).not.toContain("plugin_other_shared");
+    // 플러그인 기록은 이름이 같은 앱 항목을 끄지 않는다
+    expect(off.mcpServers.shared).toEqual({ command: "app-mcp" });
+  });
+
+  it("읽을 수 없는 룰북·SKILL.md가 있어도 실패하지 않고 그 파일만 경고한다", async () => {
+    await chmod(join(project, "AGENTS.md"), 0o000);
+    await chmod(join(store.paths.skillsDir, "shared", "SKILL.md"), 0o000);
+    const config = await resolve();
+    expect(config.rulebook.text).toBe("전역 룰북\n\ncwd 룰북");
+    expect(config.skills.map((skill) => skill.name)).not.toContain("shared");
+    expect(warnings.filter((message) => message.includes("을 읽지 못해 건너뜁니다"))).toHaveLength(2);
   });
 
   it("rulebookNames를 따른다", async () => {

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -94,6 +94,24 @@ describe("readRulebookChain", () => {
     expect(result).toEqual({ text: "A", files: [join(project, "AGENTS.md")] });
   });
 
+  it("읽을 수 없는 룰북 파일(EACCES)은 경고하고 건너뛴다", async () => {
+    await put(join(project, "AGENTS.md"), "막힘");
+    await chmod(join(project, "AGENTS.md"), 0o000);
+    await put(join(project, "CLAUDE.md"), "C");
+    const warnings: string[] = [];
+    const result = await readRulebookChain({
+      globalRulebook: join(base, "없음.md"),
+      projectRoot: project,
+      cwd: project,
+      names: DEFAULT_RULEBOOK_NAMES,
+      homeDir: home,
+      onWarning: (message) => warnings.push(message),
+    });
+    expect(result).toEqual({ text: "C", files: [join(project, "CLAUDE.md")] });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`${join(project, "AGENTS.md")}을 읽지 못해 건너뜁니다`);
+  });
+
   it("룰북 안의 @경로를 펼친다", async () => {
     await put(join(project, "docs", "style.md"), "스타일");
     await put(join(project, "AGENTS.md"), "본문\n@docs/style.md");
@@ -133,6 +151,21 @@ describe("expandImports", () => {
     await put(join(project, "a.md"), "가");
     const text = "```\n@a.md\n```\n@a.md";
     expect(await expandImports(text, project, home)).toBe("```\n@a.md\n```\n가");
+  });
+
+  it("인라인 코드 안의 @는 펼치지 않는다", async () => {
+    await put(join(project, "a.md"), "가");
+    const text = "`npm i @a.md` 그리고 @a.md 또 ``x @a.md``";
+    expect(await expandImports(text, project, home)).toBe("`npm i @a.md` 그리고 가 또 ``x @a.md``");
+  });
+
+  it("읽을 수 없는 @ 대상(EACCES)은 경고하고 그대로 둔다", async () => {
+    await put(join(project, "a.md"), "가");
+    await chmod(join(project, "a.md"), 0o000);
+    const warnings: string[] = [];
+    expect(await expandImports("@a.md", project, home, 0, (message) => warnings.push(message))).toBe("@a.md");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`${join(project, "a.md")}을 읽지 못해 건너뜁니다`);
   });
 
   it("없는 파일과 메일 주소는 그대로 둔다", async () => {
@@ -182,6 +215,19 @@ describe("createSubdirRulebookHandler", () => {
 
     handler.reset();
     expect(await run(handler, postToolUse("Read", { file_path: "pkg/src/a.ts" }))).toBe(first);
+  });
+
+  it("cwd가 루트의 하위 폴더여도 머리 경로는 프로젝트 루트 기준이다", async () => {
+    await put(join(project, "app", "pkg", "AGENTS.md"), "pkg 지침");
+    const cwd = join(project, "app");
+    const handler = createSubdirRulebookHandler({
+      projectRoot: project,
+      cwd,
+      names: DEFAULT_RULEBOOK_NAMES,
+      homeDir: home,
+    });
+    const input = { ...postToolUse("Read", { file_path: "pkg/a.ts" }), cwd };
+    expect(await run(handler, input)).toBe("이 디렉터리의 지침(app/pkg):\npkg 지침");
   });
 
   it("Grep의 path 디렉터리도 보고, cwd 밖이나 경로 없는 도구는 넘어간다", async () => {

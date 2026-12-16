@@ -18,8 +18,26 @@ export async function readOptionalText(path: string): Promise<string | undefined
     return await readFile(path, "utf8");
   } catch (error) {
     const code = errorCode(error);
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return undefined;
+    // ENAMETOOLONG: 룰북 글의 긴 `@토큰`은 파일 경로가 아닌 것으로 본다
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" || code === "ENAMETOOLONG") return undefined;
     throw error;
+  }
+}
+
+export type Warn = (message: string) => void;
+
+/**
+ * 파일 글. 없거나 폴더면 조용히 undefined, 그 밖의 읽기 오류(EACCES 등)는 경고하고 undefined.
+ * 파일 하나를 읽지 못해도 구성 해석 전체가 실패하지 않게 한다(spec 2절).
+ */
+export async function readTextOrWarn(path: string, onWarning?: Warn): Promise<string | undefined> {
+  try {
+    return await readOptionalText(path);
+  } catch (error) {
+    const code = errorCode(error);
+    const reason = typeof code === "string" ? code : String(error);
+    onWarning?.(`${path}을 읽지 못해 건너뜁니다: ${reason}`);
+    return undefined;
   }
 }
 
@@ -79,12 +97,12 @@ export interface RulebookPiece {
 }
 
 /** 파일들을 읽어 `@경로`를 펼친다. 없는 파일과 빈 파일은 뺀다 */
-export async function readRulebookFiles(paths: string[], homeDir: string): Promise<RulebookPiece[]> {
+export async function readRulebookFiles(paths: string[], homeDir: string, onWarning?: Warn): Promise<RulebookPiece[]> {
   const pieces: RulebookPiece[] = [];
   for (const file of paths) {
-    const raw = await readOptionalText(file);
+    const raw = await readTextOrWarn(file, onWarning);
     if (raw === undefined) continue;
-    const text = (await expandImports(raw, dirname(file), homeDir)).trim();
+    const text = (await expandImports(raw, dirname(file), homeDir, 0, onWarning)).trim();
     if (text !== "") pieces.push({ file, text });
   }
   return pieces;
@@ -98,6 +116,8 @@ export interface RulebookChainParams {
   names: readonly string[];
   /** `@~/경로`를 펼칠 홈 디렉터리 */
   homeDir: string;
+  /** 읽지 못한 파일 경고 */
+  onWarning?: Warn;
 }
 
 /** 전역 룰북 → 프로젝트 루트부터 cwd까지 디렉터리마다 룰북 파일. 본문은 빈 줄로 잇는다 */
@@ -106,7 +126,7 @@ export async function readRulebookChain(params: RulebookChainParams): Promise<{ 
   for (const dir of dirsBetween(params.projectRoot, params.cwd)) {
     paths.push(...rulebookCandidates(dir, params.names));
   }
-  const pieces = await readRulebookFiles(paths, params.homeDir);
+  const pieces = await readRulebookFiles(paths, params.homeDir, params.onWarning);
   return { text: pieces.map((piece) => piece.text).join("\n\n"), files: pieces.map((piece) => piece.file) };
 }
 
@@ -123,9 +143,18 @@ function importTarget(spec: string, baseDir: string, homeDir: string): string {
 
 /** 줄 시작이나 공백 뒤의 `@경로` */
 const IMPORT_PATTERN = /(^|\s)@(\S+)/g;
+/** 인라인 코드: 같은 개수의 백틱으로 닫는 구간 */
+const INLINE_CODE_PATTERN = /(`+)[\s\S]*?\1/g;
 
-async function expandLine(line: string, baseDir: string, homeDir: string, depth: number): Promise<string> {
-  const matches = [...line.matchAll(IMPORT_PATTERN)];
+/** 인라인 코드 구간([시작, 끝)) */
+function inlineCodeRanges(line: string): [number, number][] {
+  return [...line.matchAll(INLINE_CODE_PATTERN)].map((match) => [match.index, match.index + match[0].length]);
+}
+
+async function expandLine(line: string, baseDir: string, homeDir: string, depth: number, onWarning?: Warn): Promise<string> {
+  const codeRanges = inlineCodeRanges(line);
+  const inCode = (index: number) => codeRanges.some(([start, end]) => index >= start && index < end);
+  const matches = [...line.matchAll(IMPORT_PATTERN)].filter((match) => !inCode(match.index + (match[1] ?? "").length));
   if (matches.length === 0) return line;
   let result = "";
   let last = 0;
@@ -134,9 +163,10 @@ async function expandLine(line: string, baseDir: string, homeDir: string, depth:
     const spec = match[2] ?? "";
     const start = match.index + lead.length;
     const file = importTarget(spec, baseDir, homeDir);
-    const content = await readOptionalText(file);
+    const content = await readTextOrWarn(file, onWarning);
     result += line.slice(last, start);
-    result += content === undefined ? `@${spec}` : (await expandImports(content, dirname(file), homeDir, depth + 1)).trim();
+    result +=
+      content === undefined ? `@${spec}` : (await expandImports(content, dirname(file), homeDir, depth + 1, onWarning)).trim();
     last = start + 1 + spec.length;
   }
   return result + line.slice(last);
@@ -144,9 +174,15 @@ async function expandLine(line: string, baseDir: string, homeDir: string, depth:
 
 /**
  * 룰북 글의 `@경로`를 그 파일 내용으로 바꾼다. 경로는 baseDir 기준(`~/`·절대 경로 포함).
- * 코드 블록 안은 펼치지 않고, 없는 파일은 그대로 둔다. 깊이 5까지 펼친다.
+ * 코드 블록과 인라인 코드 안은 펼치지 않고, 없는 파일은 그대로 둔다(읽기 오류는 경고). 깊이 5까지 펼친다.
  */
-export async function expandImports(text: string, baseDir: string, homeDir: string, depth = 0): Promise<string> {
+export async function expandImports(
+  text: string,
+  baseDir: string,
+  homeDir: string,
+  depth = 0,
+  onWarning?: Warn,
+): Promise<string> {
   if (depth >= MAX_IMPORT_DEPTH) return text;
   const lines = text.split("\n");
   let openFence: string | undefined;
@@ -163,7 +199,7 @@ export async function expandImports(text: string, baseDir: string, homeDir: stri
       result.push(line);
       continue;
     }
-    result.push(await expandLine(line, baseDir, homeDir, depth));
+    result.push(await expandLine(line, baseDir, homeDir, depth, onWarning));
   }
   return result.join("\n");
 }

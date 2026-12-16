@@ -1,7 +1,7 @@
 /** 스킬 찾기와 시스템 append의 스킬 목록 (spec 2 3절) */
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { readOptionalText } from "./rulebook.js";
+import { readTextOrWarn, type Warn } from "./rulebook.js";
 
 export interface SkillInfo {
   name: string;
@@ -69,16 +69,29 @@ export function parseSkillDocument(text: string): SkillDocument {
   return { fields, body: lines.slice(end + 1).join("\n") };
 }
 
-async function subdirectories(dir: string): Promise<string[]> {
+/** 스킬 폴더 후보(이름순). 심볼릭 링크는 따라가 폴더일 때만 넣고, 깨진 링크는 경고한다 */
+async function subdirectories(dir: string, onWarning?: Warn): Promise<string[]> {
+  let entries;
   try {
-    const entries = await readdir(dir, { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-      .map((entry) => entry.name)
-      .sort();
+    entries = await readdir(dir, { withFileTypes: true });
   } catch {
     return [];
   }
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    if (entry.isDirectory()) {
+      names.push(entry.name);
+      continue;
+    }
+    if (!entry.isSymbolicLink()) continue;
+    try {
+      if ((await stat(join(dir, entry.name))).isDirectory()) names.push(entry.name);
+    } catch {
+      onWarning?.(`스킬 폴더 링크가 깨져 건너뜁니다: ${join(dir, entry.name)}`);
+    }
+  }
+  return names.sort();
 }
 
 /** 폴더 안 `<이름>/SKILL.md`를 찾는다. 앞 출처가 이기고 진 것은 경고한다 */
@@ -86,9 +99,9 @@ export async function discoverSkills(dirs: SkillDir[], options: DiscoverSkillsOp
   const skills: SkillInfo[] = [];
   const byName = new Map<string, SkillInfo>();
   for (const { dir, origin } of dirs) {
-    for (const folder of await subdirectories(dir)) {
+    for (const folder of await subdirectories(dir, options.onWarning)) {
       const skillDir = join(dir, folder);
-      const text = await readOptionalText(join(skillDir, SKILL_FILE));
+      const text = await readTextOrWarn(join(skillDir, SKILL_FILE), options.onWarning);
       if (text === undefined) continue;
       const { fields } = parseSkillDocument(text);
       const skill: SkillInfo = {

@@ -112,7 +112,7 @@ describe("readUserConfig", () => {
   });
 
   it("rulebookNames를 읽고, 파일 이름이 아닌 값만 경고하고 버린다", async () => {
-    await writeConfig(JSON.stringify({ rulebookNames: ["AGENTS.md", "a/b.md", "", 3, "GEMINI.md"] }));
+    await writeConfig(JSON.stringify({ rulebookNames: ["AGENTS.md", "a/b.md", "", 3, ".", "..", "a\\b", "GEMINI.md"] }));
     const { config, warnings } = await readUserConfig(dir);
     expect(config).toEqual({ rulebookNames: ["AGENTS.md", "GEMINI.md"] });
     const prefix = `${join(dir, "config.json")}: `;
@@ -120,6 +120,9 @@ describe("readUserConfig", () => {
       `${prefix}rulebookNames의 파일 이름이 아닙니다: a/b.md`,
       `${prefix}rulebookNames의 파일 이름이 아닙니다: `,
       `${prefix}rulebookNames의 파일 이름이 아닙니다: 3`,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: .`,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: ..`,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: a\\b`,
     ]);
   });
 

@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import { parseUserQuestions } from "../userQuestions.js";
 import { parseSkillDocument, SKILL_FILE, type SkillInfo } from "./config/skills.js";
-import { readOptionalText } from "./config/rulebook.js";
+import { readTextOrWarn } from "./config/rulebook.js";
 import { isRecord } from "./guards.js";
 import type { PermissionMode } from "./events.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
@@ -202,8 +202,11 @@ export function createUseSkillTool(skills: () => SkillInfo[]): HarnessTool {
       const name = isRecord(input) && typeof input.name === "string" ? input.name : undefined;
       const skill = list.find((item) => item.name === name);
       if (skill === undefined) return errorResult(unknownSkillMessage(list));
-      const text = await readOptionalText(join(skill.dir, SKILL_FILE));
-      if (text === undefined) return errorResult(`스킬 "${skill.name}"의 ${SKILL_FILE}을 읽지 못했습니다: ${skill.dir}`);
+      let reason = "파일이 없습니다";
+      const text = await readTextOrWarn(join(skill.dir, SKILL_FILE), (message) => {
+        reason = message;
+      });
+      if (text === undefined) return errorResult(`스킬 "${skill.name}"의 ${SKILL_FILE}을 읽지 못했습니다: ${reason}`);
       return { text: `# ${skill.name}\n폴더: ${skill.dir}\n\n${parseSkillDocument(text).body.trim()}` };
     },
   };

@@ -2,13 +2,15 @@
 import { stat } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import type { HookHandlers, HookInput } from "../hooks.js";
-import { dirsBetween, isInsideDir, readRulebookFiles, rulebookCandidates } from "./rulebook.js";
+import { dirsBetween, isInsideDir, readRulebookFiles, rulebookCandidates, type Warn } from "./rulebook.js";
 
 export interface SubdirRulebookParams {
   projectRoot: string;
   cwd: string;
   names: readonly string[];
   homeDir: string;
+  /** 읽지 못한 룰북 파일 경고 */
+  onWarning?: Warn;
 }
 
 export interface SubdirRulebookHandler {
@@ -75,7 +77,7 @@ export function createSubdirRulebookHandler(params: SubdirRulebookParams): Subdi
 
           const sections: string[] = [];
           for (const dir of dirs) {
-            const pieces = await readRulebookFiles(rulebookCandidates(dir, params.names), params.homeDir);
+            const pieces = await readRulebookFiles(rulebookCandidates(dir, params.names), params.homeDir, params.onWarning);
             if (pieces.length === 0) continue;
             sections.push(`${heading(params.projectRoot, dir)}\n${pieces.map((piece) => piece.text).join("\n\n")}`);
           }

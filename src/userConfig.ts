@@ -105,6 +105,11 @@ function readHolidays(value: unknown, filePath: string, warnings: string[]): str
   return dates.size > 0 ? [...dates] : undefined;
 }
 
+/** 경로 구분자가 없고 `.`·`..`가 아닌 이름 */
+function isPlainFileName(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value !== "." && value !== ".." && !/[\\/]/.test(value);
+}
+
 /** 경로가 아닌 파일 이름만 받는다. 잘못된 값은 그 값만 경고하고 버린다. 배열이 아니면 undefined(기본값을 쓴다). */
 function readRulebookNames(value: unknown, filePath: string, warnings: string[]): string[] | undefined {
   if (value === undefined) {
@@ -116,7 +121,7 @@ function readRulebookNames(value: unknown, filePath: string, warnings: string[])
   }
   const names = new Set<string>();
   for (const item of value) {
-    if (typeof item === "string" && item !== "" && !/[\\/]/.test(item)) {
+    if (isPlainFileName(item)) {
       names.add(item);
     } else {
       warnings.push(`${filePath}: rulebookNames의 파일 이름이 아닙니다: ${displayValue(item)}`);
