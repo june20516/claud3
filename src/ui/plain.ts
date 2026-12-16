@@ -193,7 +193,7 @@ export function statusLineText(params: StatusLineParams): string {
 }
 
 /** 상태 줄을 모드 앞·모드·모드 뒤로 나눈다. 모드를 따로 꾸밀 화면(Ink)이 쓴다. 모드가 없으면 `mode`는 빈 문자열. */
-export function statusLineSegments(params: StatusLineParams): { before: string; mode: string; after: string } {
+export function statusLineSegments(params: StatusLineParams): { before: string; mode: PermissionMode | ""; after: string } {
   const head = params.model ?? "기본 모델";
   const tail = [
     `세션 ${usd(params.sessionCostUsd)}`,
@@ -206,7 +206,9 @@ export function statusLineSegments(params: StatusLineParams): { before: string; 
 }
 
 export function formatStatusLine(params: StatusLineParams): string {
-  return styleText("dim", statusLineText(params));
+  const { before, mode, after } = statusLineSegments(params);
+  if (mode !== "bypass") return styleText("dim", `${before}${mode}${after}`);
+  return `${styleText("dim", before)}${styleText("red", mode)}${styleText("dim", after)}`;
 }
 
 function usd(amount: number): string {

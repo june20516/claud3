@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { stripVTControlCharacters } from "node:util";
+import { stripVTControlCharacters, styleText } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { HELP_TEXT } from "../src/commands.js";
 import type { CommandContext } from "../src/commands.js";
@@ -421,6 +421,23 @@ describe("formatStatusLine", () => {
   it("모델 · 세션 비용 · 크레딧 잔여 추정", () => {
     const text = formatStatusLine({ model: "m", sessionCostUsd: 0.0123, remainingCreditUsd: 99.5 });
     expect(text).toContain("m · 세션 $0.0123 · 크레딧 잔여 추정 $99.50");
+  });
+
+  it("bypass 모드만 빨강으로 칠한다", () => {
+    const original = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = "1";
+    try {
+      const red = formatStatusLine({ model: "m", permissionMode: "bypass", sessionCostUsd: 0 });
+      const plan = formatStatusLine({ model: "m", permissionMode: "plan", sessionCostUsd: 0 });
+
+      expect(red).toContain(styleText("red", "bypass"));
+      expect(red).not.toBe(stripVTControlCharacters(red));
+      expect(plan).not.toContain(styleText("red", "plan"));
+      expect(stripVTControlCharacters(red)).toBe("m · bypass · 세션 $0.0000");
+    } finally {
+      if (original === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = original;
+    }
   });
 
   it("권한 모드가 있으면 모델 다음에 표시한다", () => {
