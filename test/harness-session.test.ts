@@ -1370,6 +1370,19 @@ describe("하네스가 부르는 훅 지점", () => {
     });
   });
 
+  it("turn_end 없이 replace로 연결이 바뀌면 기억한 ask를 남기지 않는다", async () => {
+    const askHook: HookHandlers = { PreToolUse: { run: async () => ({ permissionDecision: "ask" }) } };
+    const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "bypass" });
+    await session.start();
+    await runner.last.params.callbacks.hook(
+      "PreToolUse",
+      hookInput({ point: "PreToolUse", toolName: "Bash", toolInput: {}, toolUseId: "t1" }),
+    );
+    await session.replace();
+    await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" });
+    expect(prompter).not.toHaveBeenCalled();
+  });
+
   it("PermissionRequest 입력에 같은 호출의 PreToolUse에서 본 agentId·agentType을 넣는다 (R33)", async () => {
     const { inputs, handlers } = recordingHandlers(["PermissionRequest"]);
     const { runner, session } = setup({ hookHandlers: [handlers] });

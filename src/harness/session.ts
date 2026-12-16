@@ -326,6 +326,7 @@ export class HarnessSession {
     if (this.closed) return;
     this.closed = true;
     this.pendingInputs.length = 0;
+    this.preToolUses.clear();
     this.busy = false;
     await this.disconnect();
     this.emit({
@@ -394,6 +395,8 @@ export class HarnessSession {
   /** 닫힌 세션에는 실행기 연결을 열지 않는다 */
   private connect(resume: RunnerState | undefined): void {
     if (this.closed) return;
+    // 옛 연결의 호출 기억이 같은 toolUseId로 새 연결에 새지 않게 한다(turn_end 없이 교체된 경우).
+    this.preToolUses.clear();
     // 교체 세대가 막지 못한 경우에도 옛 연결이 남지 않게 닫는다.
     const previous = this.connection;
     if (previous !== undefined) {
