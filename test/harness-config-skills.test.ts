@@ -63,6 +63,18 @@ describe("discoverSkills", () => {
     expect(warnings).toEqual([`스킬 폴더 링크가 깨져 건너뜁니다: ${join(base, "app", "broken")}`]);
   });
 
+  it("순환 링크(a → b → a)와 자기 자신을 가리키는 링크는 경고만 내고 끝난다", async () => {
+    const app = join(base, "app");
+    await put(join(app, "ok", "SKILL.md"), "---\nname: ok\n---\n");
+    await symlink(join(app, "b"), join(app, "a"));
+    await symlink(join(app, "a"), join(app, "b"));
+    await symlink(join(app, "self"), join(app, "self"));
+    const warnings: string[] = [];
+    const skills = await discoverSkills([{ dir: app, origin: "app" }], { onWarning: (message) => warnings.push(message) });
+    expect(skills.map((skill) => skill.name)).toEqual(["ok"]);
+    expect(warnings).toEqual(["a", "b", "self"].map((name) => `스킬 폴더 링크가 깨져 건너뜁니다: ${join(app, name)}`));
+  });
+
   it.skipIf(runningAsRoot)("읽을 수 없는 SKILL.md(EACCES)는 경고하고 건너뛴다", async () => {
     await put(join(base, "app", "locked", "SKILL.md"), "---\nname: locked\n---\n");
     await chmod(join(base, "app", "locked", "SKILL.md"), 0o000);

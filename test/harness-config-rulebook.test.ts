@@ -162,6 +162,12 @@ describe("expandImports", () => {
     expect(await expandImports(text, project, home)).toBe("`npm i @a.md` 그리고 가 또 ``x @a.md``");
   });
 
+  it("백틱이 홀수 개인 줄에서도 코드 구간 밖의 @경로는 펼친다", async () => {
+    await put(join(project, "rules.md"), "규칙");
+    expect(await expandImports("`` ` `` 다음 @rules.md", project, home)).toBe("`` ` `` 다음 규칙");
+    expect(await expandImports("짝 없는 ` 백틱 @rules.md", project, home)).toBe("짝 없는 ` 백틱 규칙");
+  });
+
   it.skipIf(runningAsRoot)("읽을 수 없는 @ 대상(EACCES)은 경고하고 그대로 둔다", async () => {
     await put(join(project, "a.md"), "가");
     await chmod(join(project, "a.md"), 0o000);
