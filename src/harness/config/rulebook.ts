@@ -136,7 +136,8 @@ function fenceOf(line: string): string | undefined {
   return match?.[1];
 }
 
-function importTarget(spec: string, baseDir: string, homeDir: string): string {
+/** `@경로`가 가리키는 파일. `~/`는 홈 기준, 그 밖은 baseDir 기준 */
+export function importTarget(spec: string, baseDir: string, homeDir: string): string {
   if (spec.startsWith("~/")) return join(homeDir, spec.slice(2));
   return resolve(baseDir, spec);
 }
@@ -170,6 +171,31 @@ async function expandLine(line: string, baseDir: string, homeDir: string, depth:
     last = start + 1 + spec.length;
   }
   return result + line.slice(last);
+}
+
+/** 글에 적힌 `@경로`들(`@` 뺀 원문, 처음 나온 순서, 중복 없음). 코드 블록과 인라인 코드 안은 뺀다 */
+export function findImportSpecs(text: string): string[] {
+  const specs: string[] = [];
+  let openFence: string | undefined;
+  for (const line of text.split("\n")) {
+    const fence = fenceOf(line);
+    if (openFence !== undefined) {
+      if (fence !== undefined && fence[0] === openFence[0] && fence.length >= openFence.length) openFence = undefined;
+      continue;
+    }
+    if (fence !== undefined) {
+      openFence = fence;
+      continue;
+    }
+    const codeRanges = inlineCodeRanges(line);
+    for (const match of line.matchAll(IMPORT_PATTERN)) {
+      const start = match.index + (match[1] ?? "").length;
+      if (codeRanges.some(([from, to]) => start >= from && start < to)) continue;
+      const spec = match[2] ?? "";
+      if (!specs.includes(spec)) specs.push(spec);
+    }
+  }
+  return specs;
 }
 
 /**

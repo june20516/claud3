@@ -137,7 +137,7 @@ async function listSdkFiles(projectsDir: string): Promise<SdkFile[]> {
 }
 
 /** 처음으로 entrypoint가 적힌 줄의 값. CLI 세션 파일을 통째로 읽지 않도록 거기서 멈춘다. */
-async function firstEntrypoint(path: string): Promise<string | undefined> {
+export async function firstEntrypoint(path: string): Promise<string | undefined> {
   const stream = createReadStream(path, { encoding: "utf8" });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   try {
