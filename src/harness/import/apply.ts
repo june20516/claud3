@@ -207,7 +207,10 @@ interface WriteContext {
 
 function assertNoOtherOwner(context: WriteContext, label: string): void {
   const owner = otherOwner(context.sources, context.source.id, context.item.kind, context.item.name);
-  if (owner) throw new ApplyError(`같은 이름의 ${label}을 이미 "${owner.source}"에서 가져왔습니다`);
+  if (!owner) return;
+  // 사용자가 직접 만든 항목(source "app")은 가져온 곳이 없으므로 앱에 있다고 알린다
+  if (owner.source === "app") throw new ApplyError(`같은 이름의 ${label}이 앱에 이미 있습니다`);
+  throw new ApplyError(`같은 이름의 ${label}을 이미 "${owner.source}"에서 가져왔습니다`);
 }
 
 async function writeSkill(context: WriteContext, payload: Extract<ImportPayload, { kind: "skill" }>): Promise<ApplyResult> {

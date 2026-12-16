@@ -170,8 +170,21 @@ describe("MCP", () => {
     const second = fakeSource("second", join(home, ".second"), [mcpEntry("srv", { command: "b" })]);
     await apply(first, itemOf(first, "srv"));
     const result = await run(second, itemOf(second, "srv"));
-    expect(result).toMatchObject({ ok: false });
+    expect(result).toEqual({ ok: false, reason: '같은 이름의 MCP 서버을 이미 "first"에서 가져왔습니다' });
     expect((await store.readMcp()).mcpServers.srv).toEqual({ command: "a" });
+  });
+
+  it("같은 이름의 사용자 항목(source app)이 있으면 앱에 이미 있다고 알리고 실패한다", async () => {
+    await store.writeSources({
+      items: {
+        "app:mcp:srv": {
+          kind: "mcp", name: "srv", source: "app", sourcePath: "", importedFingerprint: "f", appFingerprint: "f",
+        },
+      },
+    });
+    const source = fakeSource("fake", sourceDir, [mcpEntry("srv", { command: "srv" })]);
+    const result = await run(source, itemOf(source, "srv"));
+    expect(result).toEqual({ ok: false, reason: "같은 이름의 MCP 서버이 앱에 이미 있습니다" });
   });
 
   it("mcp.json이 깨져 있으면 덮어쓰지 않고 실패한다", async () => {
