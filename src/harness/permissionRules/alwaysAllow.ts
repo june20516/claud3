@@ -6,7 +6,10 @@ import { parseRule, type ParsedRule } from "./parse.js";
 
 export type AllowScope = "global" | "project";
 
-/** 상대 경로는 cwd가 아니라 projectRoot 기준으로 푼다(게이트의 acceptEdits 판단과 같은 기준). */
+/**
+ * 도구 입력의 상대 경로는 규칙 맞춰 보기(`match.ts`)와 같이 cwd 기준으로 절대 경로를 만들고,
+ * 저장하는 규칙은 projectRoot 기준 상대 경로로 쓴다.
+ */
 export interface AlwaysAllowContext extends RuleContext {
   scope: AllowScope;
   existingAllow: ParsedRule[];
@@ -96,11 +99,11 @@ function bashSuggestion(call: ToolCallView, existingAllow: ParsedRule[], ruleCtx
 }
 
 /** 프로젝트 안이면 그 폴더 아래, 루트 바로 밑 파일이면 그 파일, 밖이면 절대 경로 하나. */
-function editSuggestion(call: ToolCallView, projectRoot: string): Suggestion | undefined {
+function editSuggestion(call: ToolCallView, ctx: RuleContext): Suggestion | undefined {
   const value = call.input.file_path ?? call.input.notebook_path;
   if (typeof value !== "string" || value === "") return undefined;
-  const target = path.posix.resolve(projectRoot, value);
-  const relative = path.posix.relative(projectRoot, target);
+  const target = path.posix.resolve(ctx.cwd, value);
+  const relative = path.posix.relative(ctx.projectRoot, target);
   const outside = relative === "" || relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative);
   if (outside) return { rules: [`Edit(/${target})`], label: "이 파일 편집" };
 
@@ -125,7 +128,7 @@ function webFetchSuggestion(call: ToolCallView): Suggestion | undefined {
 
 function suggestionFor(call: ToolCallView, ctx: AlwaysAllowContext): Suggestion | undefined {
   if (call.toolName === "Bash") return bashSuggestion(call, ctx.existingAllow, ctx);
-  if (EDIT_TOOLS.includes(call.toolName)) return editSuggestion(call, ctx.projectRoot);
+  if (EDIT_TOOLS.includes(call.toolName)) return editSuggestion(call, ctx);
   if (call.toolName === "WebFetch") return webFetchSuggestion(call);
   return { rules: [call.toolName], label: "이 도구 전부" };
 }

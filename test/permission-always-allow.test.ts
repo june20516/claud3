@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildAlwaysAllow } from "../src/harness/permissionRules/alwaysAllow.js";
 import { parseRule, type ParsedRule } from "../src/harness/permissionRules/parse.js";
-import { ruleMatches, type RuleContext, type ToolCallView } from "../src/harness/permissionRules/match.js";
+import { ruleMatches, rulesMatch, type RuleContext, type ToolCallView } from "../src/harness/permissionRules/match.js";
 
 const ruleCtx: RuleContext = { projectRoot: "/p", homeDir: "/h", cwd: "/p/sub" };
 
@@ -52,7 +52,9 @@ describe("buildAlwaysAllow", () => {
       call: bash("git add . && npm"),
       expected: { rules: ["Bash(git add *)", "Bash(npm)"], label: "이 프로젝트에서 `git add`로 시작하는 명령, `npm` 명령" },
     },
-    { name: "상대 경로는 프로젝트 루트 기준", call: { toolName: "Edit", input: { file_path: "src/x.ts" } }, expected: { rules: ["Edit(src/**)"], label: "이 프로젝트에서 `src/` 아래 파일 편집" } },
+    { name: "상대 경로는 cwd 기준으로 풀고 규칙은 루트 기준", call: { toolName: "Edit", input: { file_path: "src/x.ts" } }, expected: { rules: ["Edit(sub/src/**)"], label: "이 프로젝트에서 `sub/src/` 아래 파일 편집" } },
+    { name: "cwd 바로 밑 상대 경로도 cwd 기준", call: { toolName: "Edit", input: { file_path: "a.ts" } }, expected: { rules: ["Edit(sub/**)"], label: "이 프로젝트에서 `sub/` 아래 파일 편집" } },
+    { name: "cwd 위로 올라간 상대 경로가 루트 바로 밑 파일이면 그 파일만", call: { toolName: "Edit", input: { file_path: "../a.ts" } }, expected: { rules: ["Edit(/a.ts)"], label: "이 프로젝트에서 이 파일 편집" } },
     { name: "나눌 수 없는 명령은 보이지 않는다", call: bash("npm test &&"), expected: undefined },
     { name: "명령 치환이 있으면 보이지 않는다", call: bash("echo $(whoami)"), expected: undefined },
     { name: "명령이 없으면 보이지 않는다", call: { toolName: "Bash", input: {} }, expected: undefined },
@@ -88,5 +90,11 @@ describe("buildAlwaysAllow", () => {
     const result = buildAlwaysAllow(bash("npm test -- x"), { ...ruleCtx, scope: "project", existingAllow: [] });
     const rule = parsed(result?.rules ?? [])[0];
     expect(ruleMatches(rule, bash("npm test -- x"), "allow", ruleCtx)).toBe(true);
+  });
+
+  it.each(["a.ts", "src/b.ts", "../a.ts", "/p/c/d.ts", "../../x"])("상대 경로 %s로 저장한 규칙은 같은 호출과 맞는다", (filePath) => {
+    const call: ToolCallView = { toolName: "Edit", input: { file_path: filePath } };
+    const result = buildAlwaysAllow(call, { ...ruleCtx, scope: "project", existingAllow: [] });
+    expect(rulesMatch(parsed(result?.rules ?? []), call, "allow", ruleCtx)).toBe(true);
   });
 });

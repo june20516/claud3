@@ -34,12 +34,12 @@ export interface PermissionGateDeps {
 
 /**
  * 편집 도구의 대상 파일이 프로젝트 안인지. 경로가 없으면 아니라고 본다.
- * 상대 경로는 "항상 허용" 규칙(`buildAlwaysAllow`)과 같은 기준인 projectRoot로 푼다.
+ * 상대 경로는 규칙 맞춰 보기(`match.ts`)와 같이 cwd 기준으로 절대 경로를 만들고, 그 경로가 projectRoot 안인지 본다.
  */
 function isEditInsideProject(call: ToolCallView, ctx: RuleContext): boolean {
   const value = call.input.file_path ?? call.input.notebook_path;
   if (typeof value !== "string" || value === "") return false;
-  const relative = path.posix.relative(ctx.projectRoot, path.posix.resolve(ctx.projectRoot, value));
+  const relative = path.posix.relative(ctx.projectRoot, path.posix.resolve(ctx.cwd, value));
   return relative !== "" && relative !== ".." && !relative.startsWith("../") && !path.posix.isAbsolute(relative);
 }
 
