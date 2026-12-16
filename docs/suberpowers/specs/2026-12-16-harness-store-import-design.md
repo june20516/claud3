@@ -119,7 +119,7 @@ interface SourceItem {
 
 | 소스 | 감지 | 룰북 | 스킬 | MCP | 훅 | 권한 규칙 |
 |---|---|---|---|---|---|---|
-| Claude Code | `~/.claude` | `CLAUDE.md` | `skills/`, 켜진 플러그인 | 사용자 MCP, 켜진 플러그인 | `settings.json`, 켜진 플러그인 | `settings.json`의 `permissions` |
+| Claude Code | `~/.claude` | `CLAUDE.md` | `skills/`, 켜진 플러그인 | 사용자 MCP(`~/.claude.json` 최상위 `mcpServers`), 켜진 플러그인 | `settings.json`, 켜진 플러그인 | `settings.json`의 `permissions` |
 | 그 밖 | 아래 표 | 가져옴 | 가져옴 | 감지만 | 감지만 | 감지만 |
 
 CLI별 경로(공식 문서로 확인, 2026-12-16):
@@ -152,7 +152,7 @@ CLI별 경로(공식 문서로 확인, 2026-12-16):
 - 사용자 훅의 명령은 바꾸지 않는다(명령 안의 파일 경로를 안전하게 알아낼 수 없다). 복사하는 것은 플러그인 폴더뿐이다.
 - `command` 밖의 훅 종류(`http`·`mcp_tool`·`prompt`·`agent`)와 `shell: "powershell"` 항목은 `importable: false`, "지원하지 않는 훅 종류"로 둔다.
 - `permissions.defaultMode`는 앱 설정의 기본 권한 모드로 옮긴다(`bypassPermissions` → `bypass`). `additionalDirectories`는 가져오지 않는다.
-- 프로젝트별 `.claude/settings.local.json`·`.claude/settings.json`은 가져오지 않는다. 신뢰한 프로젝트에서 3절대로 읽는다.
+- 프로젝트별 `.claude/settings.local.json`·`.claude/settings.json`은 가져오지 않는다. 신뢰한 프로젝트에서 3절대로 읽는다. `~/.claude.json`의 `projects.<경로>.mcpServers`(Claude Code local 범위 MCP)도 가져오지 않는다.
 
 ### 항목 상태
 
@@ -188,7 +188,7 @@ CLI별 경로(공식 문서로 확인, 2026-12-16):
 5. 끝나면 결과 한 줄("가져옴 14 · 건너뜀 2 · 실패 1: <이유>"). 다음 연결부터 적용된다는 안내. 지금 세션은 `/clear`로 다시 연결할 때 적용된다.
 
 - `/import sessions`: 4절 끝의 세션 가져오기.
-- 언제 확인하는가: 첫 실행(하네스의 룰북·스킬·MCP·훅이 모두 비었고 `sources.json`이 없음)이고 stdin·stdout이 TTY면 첫 연결 전에 `/import` 흐름을 연다. 그래서 첫 대화부터 가져온 설정이 적용된다. 시작 순서는 `/import`(첫 실행만) → 처음 여는 프로젝트 질문(5절) → `--resume` 고르기 → 연결이다. 건너뛰면 안내 줄 "하네스가 비어 있습니다 — `/import`로 가져올 수 있습니다"를 한 번. 그 밖의 시작에서는 백그라운드로 확인하고 바뀐 것이 있으면 안내 줄 "가져올 설정 N개가 바뀌었습니다 — `/import`". 파일 감시는 하지 않는다.
+- 언제 확인하는가: 첫 실행(하네스의 룰북·스킬·MCP·훅이 모두 비었고 `sources.json`이 없음)이고 stdin·stdout이 TTY면 첫 연결 전에 `/import` 흐름을 연다. 그래서 첫 대화부터 가져온 설정이 적용된다. 시작 순서는 `/import`(첫 실행만) → 처음 여는 프로젝트 질문(5절) → 연결이다. 값 없는 `--resume`의 세션 고르기는 지금처럼 연결 뒤 시작 명령으로 돈다. 건너뛰면 안내 줄 "하네스가 비어 있습니다 — `/import`로 가져올 수 있습니다"를 한 번. 그 밖의 시작에서는 백그라운드로 확인하고 바뀐 것이 있으면 안내 줄 "가져올 설정 N개가 바뀌었습니다 — `/import`". 파일 감시는 하지 않는다.
 
 ### CLI 세션 가져오기
 
