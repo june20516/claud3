@@ -28,7 +28,7 @@ export interface PermissionGateDeps {
   /** 7단계 `PermissionRequest` 훅. 결정이 없으면 undefined */
   permissionRequestHook: (call: ToolCallView) => Promise<"allow" | "deny" | undefined>;
   /** 권한 카드를 띄우기 직전에 부른다 */
-  notify: () => void;
+  notify: (call: ToolCallView) => void;
   onWarning: (message: string) => void;
 }
 
@@ -68,7 +68,7 @@ export function createPermissionGate(deps: PermissionGateDeps) {
     const card: PermissionRequest = { toolName: request.toolName, summary: request.summary, signal: request.signal };
     if (alwaysAllow) card.alwaysAllow = { label: alwaysAllow.label };
 
-    deps.notify();
+    deps.notify(call);
     const answer = await deps.prompter(card);
     if (answer === "deny") return { behavior: "deny", message: DENIED_MESSAGE };
     if (answer === "always" && alwaysAllow) {

@@ -10,6 +10,7 @@ const input: HookInput = {
   point: "UserPromptSubmit",
   sessionId: "s1",
   cwd: "/tmp",
+  permissionMode: "default",
   prompt: "안녕",
   source: "human",
 };
@@ -90,5 +91,84 @@ describe("createHookDispatcher", () => {
     expect(dispatcher.timeoutMs("UserPromptSubmit")).toBe(5000);
     expect(dispatcher.timeoutMs("Stop")).toBe(7);
     expect(dispatcher.timeoutMs("PreCompact")).toBeUndefined();
+  });
+
+  it("timeoutMs가 getter면 부를 때마다 다시 읽습니다", () => {
+    const dispatcher = createHookDispatcher(() => {});
+    let current = 1000;
+    dispatcher.add({
+      Stop: {
+        run: async () => ({}),
+        get timeoutMs() {
+          return current;
+        },
+      },
+    });
+    expect(dispatcher.timeoutMs("Stop")).toBe(1000);
+    current = 3000;
+    expect(dispatcher.timeoutMs("Stop")).toBe(3000);
+  });
+});
+
+describe("createHookDispatcher 결과 합치기", () => {
+  const preToolUse: HookInput = {
+    point: "PreToolUse",
+    sessionId: "s1",
+    cwd: "/tmp",
+    permissionMode: "default",
+    toolName: "Bash",
+    toolInput: { command: "ls" },
+    toolUseId: "t1",
+  };
+
+  async function merged(input: HookInput, outcomes: HookOutcome[]): Promise<HookOutcome> {
+    const dispatcher = createHookDispatcher(() => {});
+    for (const outcome of outcomes) dispatcher.add({ [input.point]: handler(outcome) });
+    return dispatcher.run(input, signal);
+  }
+
+  it.each<[string, HookOutcome[], HookOutcome["permissionDecision"]]>([
+    ["deny가 하나라도 있으면 deny", [{ permissionDecision: "allow" }, { permissionDecision: "deny" }, { permissionDecision: "ask" }], "deny"],
+    ["block이 있으면 deny", [{ permissionDecision: "allow" }, { block: { reason: "막음" } }], "deny"],
+    ["deny가 없으면 ask", [{ permissionDecision: "allow" }, { permissionDecision: "ask" }], "ask"],
+    ["allow만 있으면 allow", [{ permissionDecision: "allow" }, {}], "allow"],
+    ["결정이 없으면 없음", [{}, { additionalContext: "맥락" }], undefined],
+  ])("PreToolUse 권한 결정: %s", async (_name, outcomes, expected) => {
+    expect((await merged(preToolUse, outcomes)).permissionDecision).toBe(expected);
+  });
+
+  it("PreToolUse가 아닌 지점의 block은 권한 결정을 만들지 않습니다", async () => {
+    expect(await merged(input, [{ block: { reason: "막음" } }])).toEqual({ block: { reason: "막음" } });
+  });
+
+  it("updatedInput·permissionRequest는 마지막 것을 남깁니다", async () => {
+    const result = await merged(preToolUse, [
+      { updatedInput: { command: "a" }, permissionRequest: { behavior: "deny", message: "첫째" } },
+      { updatedInput: { command: "b" }, permissionRequest: { behavior: "allow" } },
+      {},
+    ]);
+    expect(result.updatedInput).toEqual({ command: "b" });
+    expect(result.permissionRequest).toEqual({ behavior: "allow" });
+  });
+
+  it("systemMessage·compactInstructions는 줄바꿈으로 잇고 stop은 첫 것을 남깁니다", async () => {
+    const preCompact: HookInput = {
+      point: "PreCompact",
+      sessionId: "s1",
+      cwd: "/tmp",
+      permissionMode: "default",
+      trigger: "manual",
+      customInstructions: null,
+    };
+    const result = await merged(preCompact, [
+      { systemMessage: "안내1", compactInstructions: "지시1", stop: { reason: "첫째" } },
+      { systemMessage: "", compactInstructions: "지시2", stop: { reason: "둘째" } },
+      { systemMessage: "안내2" },
+    ]);
+    expect(result).toEqual({
+      systemMessage: "안내1\n안내2",
+      compactInstructions: "지시1\n지시2",
+      stop: { reason: "첫째" },
+    });
   });
 });

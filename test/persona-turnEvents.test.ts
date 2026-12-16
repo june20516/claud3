@@ -9,7 +9,7 @@ import {
   turnDurationEvents,
 } from "../src/persona/turnEvents.js";
 
-const BASE = { sessionId: "s", cwd: "/tmp" };
+const BASE = { sessionId: "s", cwd: "/tmp", permissionMode: "default" } as const;
 
 function success(toolName: string, toolInput: Record<string, unknown>): ToolHookInput {
   return { ...BASE, point: "PostToolUse", toolName, toolInput, toolUseId: "u", toolResult: "" };

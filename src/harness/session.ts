@@ -5,7 +5,14 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import type { HarnessEvent, PermissionMode, RunnerEvent } from "./events.js";
-import { createHookDispatcher, type HookDispatcher, type HookHandlers } from "./hooks.js";
+import {
+  createHookDispatcher,
+  type HookCommon,
+  type HookDispatcher,
+  type HookHandlers,
+  type HookInput,
+  type HookOutcome,
+} from "./hooks.js";
 import { collectRules } from "./permissionRules/match.js";
 import { createPermissionGate, PLAN_BLOCKED_TOOLS, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "./permissions.js";
 import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
@@ -43,6 +50,16 @@ export const OTHER_RUNNER_MESSAGE = "이 대화는 다른 실행기에서 만들
 export const RECORD_NOT_FOUND_MESSAGE = "이전 대화를 찾지 못했어요";
 export const PENDING_CANCELLED_MESSAGE = "재연결로 대기 중 입력이 취소되었습니다";
 export const QUESTION_UNSUPPORTED_MESSAGE = "이 화면에서는 질문에 답할 수 없습니다";
+/** `Notification` 훅 message */
+export const QUESTION_PROMPT_MESSAGE = "질문에 대한 답을 기다리고 있어요";
+export const PLAN_PROMPT_MESSAGE = "계획 승인을 기다리고 있어요";
+export const IDLE_PROMPT_MESSAGE = "입력을 기다리고 있어요";
+/** StopFailure `error`. 실행기가 오류 종류를 알려 주지 않으므로 Claude Code 값 중 `unknown`을 쓴다 */
+const STOP_FAILURE_ERROR = "unknown";
+
+export function permissionPromptMessage(toolName: string): string {
+  return `${toolName} 사용 권한을 기다리고 있어요`;
+}
 
 /** 하네스 도구가 대신하는 실행기 내장 도구 */
 const REPLACED_BUILTIN_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite"];
@@ -110,6 +127,8 @@ export class HarnessSession {
   private readonly pendingInputs: string[] = [];
   /** 소속(agentId, 본 대화는 "")별로 모으는 중인 글 */
   private readonly textBuffers = new Map<string, string>();
+  /** 마지막으로 기록한 본 대화 글. Stop 훅 입력에 실행기 값이 없을 때 쓴다 */
+  private lastMainText: string | undefined;
 
   constructor(private readonly deps: HarnessSessionDeps) {
     this.newSessionId = deps.newSessionId ?? randomUUID;
@@ -133,8 +152,14 @@ export class HarnessSession {
       ctx: () => ({ projectRoot: deps.cwd, homeDir: homedir(), cwd: deps.cwd }),
       scope: () => "project",
       saveAllow: async () => undefined,
-      permissionRequestHook: async () => undefined,
-      notify: () => undefined,
+      permissionRequestHook: async (call) => {
+        const outcome = await this.runHook(
+          { ...this.hookCommon(), point: "PermissionRequest", toolName: call.toolName, toolInput: call.input },
+          this.hookSignal(),
+        );
+        return outcome.permissionRequest?.behavior;
+      },
+      notify: (call) => this.notifyPermissionPrompt(permissionPromptMessage(call.toolName)),
       onWarning: deps.onWarning,
     });
   }
@@ -266,6 +291,7 @@ export class HarnessSession {
       this.recordTarget = { header: this.newHeader(this.currentSessionId), reopen: false };
       this.recordExists = false;
       this.hasTitle = false;
+      this.lastMainText = undefined;
       this.connect(undefined);
     } else {
       this.connectResumed(record);
@@ -338,6 +364,7 @@ export class HarnessSession {
     this.recordTarget = { header: record.header, reopen: true };
     this.recordExists = true;
     this.hasTitle = record.title !== undefined || record.entries.some((entry) => entry.type === "user");
+    this.lastMainText = lastMainTextOf(record.entries);
     this.emit({ type: "history", entries: record.entries });
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState });
   }
@@ -373,9 +400,10 @@ export class HarnessSession {
       callbacks: {
         canUseTool: (request) => this.permissionGate.decide(request),
         hook: async (point, input) => {
+          const isCurrent = this.connection?.hooksAbort === hooksAbort;
           // 교체된 옛 연결의 Stop이면 지금 세션의 글을 건드리지 않는다.
-          if (point === "Stop" && this.connection?.hooksAbort === hooksAbort) await this.recordMainTextBeforeStop();
-          return this.hooks.run(input, hooksAbort.signal);
+          if (point === "Stop" && isCurrent) await this.recordMainTextBeforeStop();
+          return this.runHook(this.withSessionFields(input, isCurrent), hooksAbort.signal);
         },
         hookTimeoutMs: (point) => this.hooks.timeoutMs(point),
       },
@@ -414,7 +442,10 @@ export class HarnessSession {
       tools: [
         this.askUserTool(),
         createSubmitPlanTool({
-          prompter: this.deps.prompter,
+          prompter: (request) => {
+            this.notifyPermissionPrompt(PLAN_PROMPT_MESSAGE);
+            return this.deps.prompter(request);
+          },
           setMode: (mode) => this.setPermissionMode(mode),
           currentMode: () => this.mode,
         }),
@@ -430,7 +461,12 @@ export class HarnessSession {
   /** askUser가 없으면(질문 창이 없는 화면) 같은 정의로 두고 답할 수 없다고 돌려준다 */
   private askUserTool(): HarnessTool {
     const { askUser } = this.deps;
-    if (askUser !== undefined) return createAskUserTool(askUser);
+    if (askUser !== undefined) {
+      return createAskUserTool((request) => {
+        this.notifyPermissionPrompt(QUESTION_PROMPT_MESSAGE);
+        return askUser(request);
+      });
+    }
     return {
       ...createAskUserTool(async () => undefined),
       handler: async () => ({ text: QUESTION_UNSUPPORTED_MESSAGE, isError: true }),
@@ -585,12 +621,70 @@ export class HarnessSession {
       isError: event.isError,
       ...(event.errorMessage === undefined ? {} : { errorMessage: event.errorMessage }),
     });
+    if (event.isError) {
+      this.fireHook({
+        ...this.hookCommon(),
+        point: "StopFailure",
+        error: STOP_FAILURE_ERROR,
+        ...(event.errorMessage === undefined ? {} : { errorDetails: event.errorMessage }),
+      });
+    }
     if (event.disconnected === true && this.pendingInputs.length > 0) {
       this.pendingInputs.length = 0;
       this.emit({ type: "error", message: PENDING_CANCELLED_MESSAGE });
-      return;
+    } else {
+      this.deliverNextPending();
     }
-    this.deliverNextPending();
+    if (!this.busy && !this.closed) {
+      this.fireHook({ ...this.hookCommon(), point: "Notification", message: IDLE_PROMPT_MESSAGE, notificationType: "idle_prompt" });
+    }
+  }
+
+  /** 분배기를 부르고 systemMessage를 화면 안내 줄로 낸다 */
+  private async runHook(input: HookInput, signal: AbortSignal): Promise<HookOutcome> {
+    const outcome = await this.hooks.run(input, signal);
+    if (outcome.systemMessage !== undefined) this.emit({ type: "notice", text: outcome.systemMessage });
+    return outcome;
+  }
+
+  /** 결과를 쓰지 않고 기다리지도 않는 지점(Notification·StopFailure). 처리기 예외는 분배기가 격리한다 */
+  private fireHook(input: HookInput): void {
+    void this.runHook(input, this.hookSignal());
+  }
+
+  private notifyPermissionPrompt(message: string): void {
+    this.fireHook({ ...this.hookCommon(), point: "Notification", message, notificationType: "permission_prompt" });
+  }
+
+  /** 하네스가 직접 부르는 지점의 공통 입력 */
+  private hookCommon(): HookCommon {
+    const transcriptPath = this.connection?.runnerSession.transcriptPath();
+    return {
+      sessionId: this.currentSessionId,
+      cwd: this.deps.cwd,
+      permissionMode: this.mode,
+      ...(transcriptPath === undefined ? {} : { transcriptPath }),
+      harnessTranscriptPath: this.deps.records.pathOf(this.currentSessionId, this.deps.cwd),
+    };
+  }
+
+  /** 지금 연결의 훅 signal. 연결이 없으면 abort되지 않는 signal */
+  private hookSignal(): AbortSignal {
+    return this.connection?.hooksAbort.signal ?? new AbortController().signal;
+  }
+
+  /**
+   * 실행기가 만든 훅 입력에 하네스 기록 경로를 더한다. 지금 연결의 Stop에 마지막 응답 글이 없으면
+   * 하네스가 기록한 마지막 본 대화 글을 넣는다.
+   */
+  private withSessionFields(input: HookInput, isCurrent: boolean): HookInput {
+    const withPath: HookInput = {
+      ...input,
+      harnessTranscriptPath: this.deps.records.pathOf(input.sessionId, this.deps.cwd),
+    };
+    if (withPath.point !== "Stop" || withPath.lastAssistantMessage !== undefined) return withPath;
+    if (!isCurrent || this.lastMainText === undefined) return withPath;
+    return { ...withPath, lastAssistantMessage: this.lastMainText };
   }
 
   /**
@@ -618,6 +712,7 @@ export class HarnessSession {
     const text = this.textBuffers.get(key);
     this.textBuffers.delete(key);
     if (text === undefined || text === "") return;
+    if (agentId === undefined) this.lastMainText = text;
     this.record(withAgent({ type: "assistant", id: randomUUID(), at: now(), text }, agentId));
   }
 
@@ -659,6 +754,12 @@ export class HarnessSession {
       }
     }
   }
+}
+
+/** 기록에서 마지막 본 대화(agentId 없는) assistant 글 */
+function lastMainTextOf(entries: RecordEntry[]): string | undefined {
+  const entry = entries.findLast((item) => item.type === "assistant" && item.agentId === undefined);
+  return entry?.type === "assistant" ? entry.text : undefined;
 }
 
 function now(): string {

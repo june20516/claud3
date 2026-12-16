@@ -70,6 +70,8 @@ export interface RecordStore {
   findBySdkSessionId(previous?: OwnerCache): Promise<OwnerScan>;
   /** 기록 파일이 있는지 (내용은 읽지 않는다) */
   has(sessionId: string, cwd: string): Promise<boolean>;
+  /** 그 세션의 기록 파일 경로. 파일이 있는지는 보지 않는다(훅 입력 `harnessTranscriptPath`용) */
+  pathOf(sessionId: string, cwd: string): string;
 }
 
 interface ParsedFile {
@@ -339,5 +341,7 @@ export function createRecordStore(deps: RecordStoreDeps): RecordStore {
         return false;
       }
     },
+
+    pathOf: filePathOf,
   };
 }

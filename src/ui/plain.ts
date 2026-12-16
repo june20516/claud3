@@ -340,6 +340,9 @@ export function formatEvent(event: HarnessEvent, { width, depth = 0, label = "" 
       return `${styleText("red", formatCompactFailed(event.message))}\n`;
     case "error":
       return `\n${styleText("red", `오류: ${event.message}`)}\n`;
+    case "notice":
+      // main 알림 통로(notices)와 같은 노란 한 줄
+      return `\n${styleText("yellow", event.text)}\n`;
     case "session_closed":
       return `\n${formatSessionClosed(event)}\n`;
   }

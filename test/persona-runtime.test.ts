@@ -31,7 +31,7 @@ const PROFILE = JSON.parse(
   readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),
 ) as PersonaProfile;
 const START = new Date(2026, 10, 4, 10, 0);
-const BASE = { sessionId: "s", cwd: "/tmp" };
+const BASE = { sessionId: "s", cwd: "/tmp", permissionMode: "default" } as const;
 
 /** 모든 칭찬·욕 후보가 인격을 향한 말이라고 판단하는 가짜 대상 판단기. */
 const towardPersona: ToneJudge = async () => ({ praise: "persona", insult: "persona" });
@@ -92,7 +92,7 @@ function toolSuccess(): HookInput {
 }
 
 function stop(): HookInput {
-  return { ...BASE, point: "Stop" };
+  return { ...BASE, point: "Stop", stopHookActive: false };
 }
 
 function contextOf(output: HookOutcome): string | undefined {
@@ -301,7 +301,7 @@ describe("기억 연결", () => {
     return { ...setup({ memory }), recorder };
   }
 
-  const preCompact = (): HookInput => ({ ...BASE, point: "PreCompact", trigger: "manual" });
+  const preCompact = (): HookInput => ({ ...BASE, point: "PreCompact", trigger: "manual", customInstructions: null });
   const sessionEnd = (): HookInput => ({ ...BASE, point: "SessionEnd", reason: "clear" });
 
   it("기억이 없으면 훅과 append가 지금과 같다", () => {

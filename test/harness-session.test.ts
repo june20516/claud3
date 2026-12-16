@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { AsyncQueue } from "../src/asyncQueue.js";
 import type { HarnessEvent, RunnerEvent, TokenUsage } from "../src/harness/events.js";
-import type { HookHandlers, HookInput } from "../src/harness/hooks.js";
-import { PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "../src/harness/permissions.js";
+import type { HookHandlers, HookInput, HookPoint } from "../src/harness/hooks.js";
+import { HOOK_DENIED_MESSAGE, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "../src/harness/permissions.js";
 import { estimateCostUsd } from "../src/harness/pricing.js";
 import type { PermissionPrompter } from "../src/harness/prompts.js";
 import type { RecordEntry, RecordHeader } from "../src/harness/record/types.js";
@@ -15,7 +15,14 @@ import type {
   RunnerState,
   UserInput,
 } from "../src/harness/runner.js";
-import { HarnessSession, type HarnessSessionDeps } from "../src/harness/session.js";
+import {
+  HarnessSession,
+  IDLE_PROMPT_MESSAGE,
+  PLAN_PROMPT_MESSAGE,
+  QUESTION_PROMPT_MESSAGE,
+  permissionPromptMessage,
+  type HarnessSessionDeps,
+} from "../src/harness/session.js";
 import type { HarnessTool } from "../src/harness/tools.js";
 
 const CWD = "/work/app";
@@ -36,8 +43,13 @@ class FakeRunnerSession implements RunnerSession {
     this.queue.close();
   });
   stateValue: RunnerState | undefined;
+  transcriptPathValue: string | undefined = "/sdk/h.jsonl";
 
   constructor(readonly params: RunnerOpenParams) {}
+
+  transcriptPath(): string | undefined {
+    return this.transcriptPathValue;
+  }
 
   send(input: UserInput): void {
     this.sent.push(input);
@@ -120,6 +132,10 @@ class FakeRecordStore implements RecordStore {
     return this.saved.has(sessionId);
   }
 
+  pathOf(sessionId: string, cwd: string): string {
+    return `/records${cwd}/${sessionId}.jsonl`;
+  }
+
   get last(): WrittenRecord {
     const record = this.written.at(-1);
     if (!record) throw new Error("기록이 만들어지지 않았습니다");
@@ -183,7 +199,23 @@ function turnEnd(model = "claude-opus-5-5", usage: TokenUsage = USAGE): RunnerEv
 }
 
 function hookInput(partial: Partial<HookInput> & Pick<HookInput, "point">): HookInput {
-  return { sessionId: "h1", cwd: CWD, ...partial } as HookInput;
+  return { sessionId: "h1", cwd: CWD, permissionMode: "default", ...partial } as HookInput;
+}
+
+/** 지점의 입력을 모으는 처리기. order에 지점 이름을 남긴다 */
+function recordingHandlers(points: HookPoint[], order: string[] = []) {
+  const inputs: HookInput[] = [];
+  const handlers: HookHandlers = {};
+  for (const point of points) {
+    handlers[point] = {
+      run: async (input) => {
+        inputs.push(input);
+        order.push(input.point === "Notification" ? `${input.point}:${input.notificationType}` : input.point);
+        return {};
+      },
+    };
+  }
+  return { inputs, handlers, order };
 }
 
 function toolNamed(tools: HarnessTool[], name: string): HarnessTool {
@@ -632,7 +664,10 @@ describe("권한 모드와 훅", () => {
 
     expect(await callbacks.hook("PreToolUse", bash)).toEqual({});
     await session.setPermissionMode("plan");
-    expect(await callbacks.hook("PreToolUse", bash)).toEqual({ block: { reason: PLAN_MODE_DENIED_MESSAGE } });
+    expect(await callbacks.hook("PreToolUse", bash)).toEqual({
+      block: { reason: PLAN_MODE_DENIED_MESSAGE },
+      permissionDecision: "deny",
+    });
     expect(await callbacks.hook("PreToolUse", read)).toEqual({});
   });
 
@@ -1120,5 +1155,167 @@ describe("교체와 닫기", () => {
       { type: "session_closed", sessionId: "h1", totalCostUsd: 0.5, resumable: false },
     ]);
     expect(runner.last.sent).toEqual([]);
+  });
+});
+
+describe("하네스가 부르는 훅 지점", () => {
+  const QUESTIONS = [
+    { question: "어느 쪽?", header: "방향", options: [{ label: "왼쪽", description: "" }, { label: "오른쪽", description: "" }], multiSelect: false },
+  ];
+
+  it("권한 카드를 띄우기 직전 Notification(permission_prompt)을 부른다. 공통 필드도 채운다", async () => {
+    const order: string[] = [];
+    const { inputs, handlers } = recordingHandlers(["Notification"], order);
+    const prompter = vi.fn<PermissionPrompter>(async () => {
+      order.push("card");
+      return "allow";
+    });
+    const { runner, session } = setup({ hookHandlers: [handlers], prompter });
+    await session.start();
+    await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: { command: "ls" }, summary: "ls" });
+
+    expect(order).toEqual(["Notification:permission_prompt", "card"]);
+    expect(inputs[0]).toEqual({
+      point: "Notification",
+      sessionId: "h1",
+      cwd: CWD,
+      permissionMode: "default",
+      transcriptPath: "/sdk/h.jsonl",
+      harnessTranscriptPath: `/records${CWD}/h1.jsonl`,
+      message: permissionPromptMessage("Bash"),
+      notificationType: "permission_prompt",
+    });
+  });
+
+  it("ask_user 질문 창과 submit_plan 승인 카드 직전에도 Notification(permission_prompt)을 부른다", async () => {
+    const order: string[] = [];
+    const { inputs, handlers } = recordingHandlers(["Notification"], order);
+    const askUser = vi.fn(async () => {
+      order.push("question");
+      return { "어느 쪽?": "왼쪽" };
+    });
+    const prompter = vi.fn<PermissionPrompter>(async () => {
+      order.push("card");
+      return "deny";
+    });
+    const { runner, session } = setup({ hookHandlers: [handlers], askUser, prompter, initialMode: "plan" });
+    await session.start();
+    const { tools } = runner.last.params.config;
+    await toolNamed(tools, "ask_user").handler({ questions: QUESTIONS }, new AbortController().signal);
+    await toolNamed(tools, "submit_plan").handler({ plan: "1. 고친다" }, new AbortController().signal);
+
+    expect(order).toEqual(["Notification:permission_prompt", "question", "Notification:permission_prompt", "card"]);
+    expect(inputs.map((input) => (input.point === "Notification" ? input.message : ""))).toEqual([
+      QUESTION_PROMPT_MESSAGE,
+      PLAN_PROMPT_MESSAGE,
+    ]);
+  });
+
+  it("Notification 처리기를 기다리지 않고 카드를 띄운다", async () => {
+    const never: HookHandlers = { Notification: { run: () => new Promise(() => {}) } };
+    const { runner, prompter, session } = setup({ hookHandlers: [never] });
+    await session.start();
+    const decision = await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" });
+    expect(decision).toEqual({ behavior: "allow" });
+    expect(prompter).toHaveBeenCalledTimes(1);
+  });
+
+  it("턴이 끝나 입력을 기다리면 Notification(idle_prompt), 보관한 입력을 보내면 부르지 않는다", async () => {
+    const { inputs, handlers } = recordingHandlers(["Notification"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    session.send("첫째");
+    session.send("둘째");
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(inputs).toEqual([]);
+
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(inputs).toEqual([
+      expect.objectContaining({ point: "Notification", notificationType: "idle_prompt", message: IDLE_PROMPT_MESSAGE }),
+    ]);
+  });
+
+  it("오류로 끝난 턴이면 StopFailure(error unknown, errorDetails 오류 문구)를 부른 뒤 idle_prompt", async () => {
+    const order: string[] = [];
+    const { inputs, handlers } = recordingHandlers(["Notification", "StopFailure"], order);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    session.send("질문");
+    runner.last.emit({ type: "turn_end", usage: ZERO, model: "opus", isError: true, errorMessage: "API 오류" });
+    await tick();
+
+    expect(order).toEqual(["StopFailure", "Notification:idle_prompt"]);
+    expect(inputs[0]).toMatchObject({ point: "StopFailure", error: "unknown", errorDetails: "API 오류" });
+  });
+
+  it("PermissionRequest 처리기 결과가 allow·deny면 카드 없이 그대로, 없으면 카드로 묻는다", async () => {
+    let behavior: "allow" | "deny" | undefined = "allow";
+    const inputs: HookInput[] = [];
+    const permissionRequest: HookHandlers = {
+      PermissionRequest: {
+        run: async (input) => {
+          inputs.push(input);
+          return behavior === undefined ? {} : { permissionRequest: { behavior } };
+        },
+      },
+    };
+    const { runner, prompter, session } = setup({ hookHandlers: [permissionRequest] });
+    await session.start();
+    const { callbacks } = runner.last.params;
+    const request = { toolName: "Bash", toolUseId: "t1", input: { command: "ls" }, summary: "ls" };
+
+    expect(await callbacks.canUseTool(request)).toEqual({ behavior: "allow" });
+    behavior = "deny";
+    expect(await callbacks.canUseTool(request)).toEqual({ behavior: "deny", message: HOOK_DENIED_MESSAGE });
+    expect(prompter).not.toHaveBeenCalled();
+    behavior = undefined;
+    expect(await callbacks.canUseTool(request)).toEqual({ behavior: "allow" });
+    expect(prompter).toHaveBeenCalledTimes(1);
+    expect(inputs[0]).toMatchObject({ point: "PermissionRequest", toolName: "Bash", toolInput: { command: "ls" } });
+  });
+
+  it("실행기 훅 입력에 harnessTranscriptPath를 더해 처리기에 넘긴다", async () => {
+    const { inputs, handlers } = recordingHandlers(["UserPromptSubmit"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    await runner.last.params.callbacks.hook(
+      "UserPromptSubmit",
+      hookInput({ point: "UserPromptSubmit", prompt: "x", source: "human", transcriptPath: "/sdk/x.jsonl" }),
+    );
+    expect(inputs[0]).toMatchObject({ transcriptPath: "/sdk/x.jsonl", harnessTranscriptPath: `/records${CWD}/h1.jsonl` });
+  });
+
+  it("Stop 입력에 lastAssistantMessage가 없으면 하네스가 기록한 마지막 본 대화 글을 넣는다", async () => {
+    const { inputs, handlers } = recordingHandlers(["Stop"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    session.send("질문");
+    runner.last.emit({ type: "text_delta", text: "본 대화 답" }, { type: "text_delta", text: "서브 글", agentId: "a1" });
+    await tick();
+    const { callbacks } = runner.last.params;
+    await callbacks.hook("Stop", hookInput({ point: "Stop", stopHookActive: false }));
+    await callbacks.hook("Stop", hookInput({ point: "Stop", stopHookActive: true, lastAssistantMessage: "SDK 값" }));
+
+    expect(inputs[0]).toMatchObject({ point: "Stop", stopHookActive: false, lastAssistantMessage: "본 대화 답" });
+    expect(inputs[1]).toMatchObject({ point: "Stop", stopHookActive: true, lastAssistantMessage: "SDK 값" });
+  });
+
+  it("처리기 결과의 systemMessage는 notice 이벤트로 화면에 낸다", async () => {
+    const handlers: HookHandlers = {
+      SessionStart: { run: async () => ({ systemMessage: "훅 안내" }) },
+      StopFailure: { run: async () => ({ systemMessage: "실패 안내" }) },
+    };
+    const { runner, events, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    await runner.last.params.callbacks.hook("SessionStart", hookInput({ point: "SessionStart", source: "startup" }));
+    session.send("질문");
+    runner.last.emit({ type: "turn_end", usage: ZERO, model: "opus", isError: true });
+    await tick();
+    expect(ofType(events, "notice")).toEqual([
+      { type: "notice", text: "훅 안내" },
+      { type: "notice", text: "실패 안내" },
+    ]);
   });
 });

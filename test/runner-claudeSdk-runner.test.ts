@@ -660,9 +660,20 @@ describe("createClaudeSdkRunner", () => {
         point: "UserPromptSubmit",
         sessionId: "h-1",
         cwd: "/work",
+        permissionMode: "default",
+        transcriptPath: "/t",
         prompt: "보고",
         source: "injected",
       });
+    });
+
+    it("transcriptPath()는 SDK 훅 입력에서 본 마지막 transcript_path, 보기 전에는 undefined", async () => {
+      const { sdk, session } = setup();
+      expect(session.transcriptPath()).toBeUndefined();
+      const callback = firstHook(sdk.last, "Stop").hooks[0]!;
+      const input = { session_id: "s1", transcript_path: "/p/s1.jsonl", cwd: "/work", hook_event_name: "Stop", stop_hook_active: false };
+      await callback(input as Parameters<typeof callback>[0], undefined, { signal: new AbortController().signal });
+      expect(session.transcriptPath()).toBe("/p/s1.jsonl");
     });
 
     it("보내지 않은 글(SDK가 넣은 입력)은 injected", async () => {

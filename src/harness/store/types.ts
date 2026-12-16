@@ -1,20 +1,10 @@
 import { isRecord } from "../guards.js";
+import type { HookPoint } from "../hooks.js";
 import type { McpServerSpec } from "../runner.js";
 import type { Validated } from "./jsonFile.js";
 
-export type HookEventName =
-  | "UserPromptSubmit"
-  | "PreToolUse"
-  | "PostToolUse"
-  | "PostToolUseFailure"
-  | "Stop"
-  | "SubagentStop"
-  | "PreCompact"
-  | "SessionStart"
-  | "SessionEnd"
-  | "Notification"
-  | "PermissionRequest"
-  | "StopFailure";
+/** 사용자 훅 이벤트 이름은 하네스 훅 지점과 같은 집합이다 */
+export type HookEventName = HookPoint;
 
 const HOOK_EVENT_NAMES: readonly HookEventName[] = [
   "UserPromptSubmit",

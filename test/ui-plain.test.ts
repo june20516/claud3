@@ -170,6 +170,10 @@ describe("formatEvent", () => {
     expect(formatEvent({ type: "token_usage", input: 1, cacheRead: 0, cacheWrite: 0, output: 1 })).toBe("");
   });
 
+  it("notice(훅 안내)는 한 줄", () => {
+    expect(stripVTControlCharacters(formatEvent({ type: "notice", text: "훅 안내" }))).toBe("\n훅 안내\n");
+  });
+
   it("permission_mode는 '권한 모드: <설명>' 한 줄", () => {
     expect(stripVTControlCharacters(formatEvent({ type: "permission_mode", mode: "plan" }))).toBe(
       "\n권한 모드: plan — 계획만 세우고 도구 실행 안 함\n",

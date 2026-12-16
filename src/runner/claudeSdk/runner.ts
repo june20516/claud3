@@ -118,6 +118,8 @@ class ClaudeSdkSession implements RunnerSession {
   private sdkMode: SdkPermissionMode = "default";
   /** 마지막으로 보낸 입력. UserPromptSubmit 훅이 사람 입력인지 가린다 */
   private lastSent: UserInput | undefined;
+  /** SDK 훅 입력에서 본 마지막 SDK 세션 JSONL 경로 */
+  private lastTranscriptPath: string | undefined;
   /** 모드 변경과 입력 전달을 순서대로 처리하는 대기 사슬. 앞 입력이 모드 변경을 기다리면 뒤 입력도 기다린다 */
   private pending: Promise<void> = Promise.resolve();
 
@@ -182,6 +184,10 @@ class ClaudeSdkSession implements RunnerSession {
       runnerId: CLAUDE_SDK_RUNNER_ID,
       value: { sdkSessionId: this.sdkSessionId, ...(hasBaseline ? { modelUsage: baseline } : {}) },
     };
+  }
+
+  transcriptPath(): string | undefined {
+    return this.lastTranscriptPath;
   }
 
   async close(): Promise<void> {
@@ -285,6 +291,10 @@ class ClaudeSdkSession implements RunnerSession {
       sessionId: this.params.sessionId,
       callbacks: this.params.callbacks,
       promptSource: (prompt, sdkSource) => this.promptSource(prompt, sdkSource),
+      permissionMode: this.params.permissionMode,
+      onTranscriptPath: (path) => {
+        this.lastTranscriptPath = path;
+      },
     });
     return {
       ...base,

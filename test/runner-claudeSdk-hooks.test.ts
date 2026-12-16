@@ -1,5 +1,6 @@
 import type { HookCallbackMatcher, HookInput as SdkHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
+import type { PermissionMode } from "../src/harness/events.js";
 import type { HookInput, HookOutcome, HookPoint } from "../src/harness/hooks.js";
 import type { RunnerCallbacks } from "../src/harness/runner.js";
 import { HOOK_POINTS, createSdkHooks } from "../src/runner/claudeSdk/hooks.js";
@@ -15,8 +16,10 @@ function setup(
     outcome?: HookOutcome;
     hookTimeoutMs?: RunnerCallbacks["hookTimeoutMs"];
     promptSource?: (prompt: string, sdkSource: string | undefined) => "human" | "injected";
+    permissionMode?: () => PermissionMode;
   } = {},
 ) {
+  const transcriptPaths: string[] = [];
   const hook = vi.fn(async (_point: HookPoint, _input: HookInput): Promise<HookOutcome> => options.outcome ?? {});
   const callbacks: RunnerCallbacks = {
     canUseTool: async () => ({ behavior: "allow" }),
@@ -27,20 +30,32 @@ function setup(
     sessionId: "h-1",
     callbacks,
     promptSource: options.promptSource ?? (() => "human"),
+    permissionMode: options.permissionMode ?? (() => "default"),
+    onTranscriptPath: (path) => transcriptPaths.push(path),
   });
   async function fire(point: HookPoint, input: SdkHookInput) {
     const matcher: HookCallbackMatcher | undefined = hooks[point]?.[0];
     if (!matcher) throw new Error(`${point} 훅이 없습니다`);
     return matcher.hooks[0]!(input, undefined, { signal: new AbortController().signal });
   }
-  return { hooks, hook, fire };
+  return { hooks, hook, fire, transcriptPaths };
 }
 
 describe("createSdkHooks", () => {
-  it("9개 지점 모두에 훅을 하나씩 건다", () => {
+  it("실행기가 잇는 9개 지점에 훅을 하나씩 건다(Notification·PermissionRequest·StopFailure는 하네스 세션이 부른다)", () => {
     const { hooks } = setup();
     expect(Object.keys(hooks).sort()).toEqual([...HOOK_POINTS].sort());
     expect(HOOK_POINTS).toHaveLength(9);
+    expect(HOOK_POINTS).not.toContain("Notification");
+    expect(HOOK_POINTS).not.toContain("PermissionRequest");
+    expect(HOOK_POINTS).not.toContain("StopFailure");
+  });
+
+  it("공통 필드: 하네스 권한 모드와 SDK transcript_path를 넣고, 경로를 실행기에 알린다", async () => {
+    const { hook, fire, transcriptPaths } = setup({ permissionMode: () => "bypass" });
+    await fire("UserPromptSubmit", sdkInput({ hook_event_name: "UserPromptSubmit", prompt: "x" }));
+    expect(hook.mock.calls[0]?.[1]).toMatchObject({ permissionMode: "bypass", transcriptPath: "/t.jsonl" });
+    expect(transcriptPaths).toEqual(["/t.jsonl"]);
   });
 
   it("UserPromptSubmit: 하네스 세션 id·cwd·prompt·source로 바꿔 부른다(SDK 세션 id는 넘기지 않음)", async () => {
@@ -52,6 +67,8 @@ describe("createSdkHooks", () => {
       point: "UserPromptSubmit",
       sessionId: "h-1",
       cwd: "/work",
+      permissionMode: "default",
+      transcriptPath: "/t.jsonl",
       prompt: "안녕",
       source: "injected",
     });
@@ -101,7 +118,7 @@ describe("createSdkHooks", () => {
     await fire("PostToolUse", sdkInput({ hook_event_name: "PostToolUse", ...common, tool_response: "글" }));
     await fire("PostToolUseFailure", sdkInput({ hook_event_name: "PostToolUseFailure", ...common, error: "실패" }));
 
-    const toolCall = { sessionId: "h-1", cwd: "/work", toolName: "ask_user", toolInput: { questions: [] }, toolUseId: "t1" };
+    const toolCall = { sessionId: "h-1", cwd: "/work", permissionMode: "default", transcriptPath: "/t.jsonl", toolName: "ask_user", toolInput: { questions: [] }, toolUseId: "t1" };
     expect(hook.mock.calls.map(([, input]) => input)).toEqual([
       { point: "PreToolUse", ...toolCall },
       { point: "PostToolUse", ...toolCall, toolResult: '{"ok":1}' },
@@ -127,24 +144,35 @@ describe("createSdkHooks", () => {
 
   it("그 밖의 지점 입력", async () => {
     const { hook, fire } = setup();
-    await fire("SessionStart", sdkInput({ hook_event_name: "SessionStart", source: "resume" }));
+    await fire("SessionStart", sdkInput({ hook_event_name: "SessionStart", source: "resume", model: "claude-opus-5-5" }));
     await fire("SessionStart", sdkInput({ hook_event_name: "SessionStart", source: "fork" }));
     await fire("SessionEnd", sdkInput({ hook_event_name: "SessionEnd", reason: "clear" }));
     await fire("Stop", sdkInput({ hook_event_name: "Stop", stop_hook_active: false }));
+    await fire("Stop", sdkInput({ hook_event_name: "Stop", stop_hook_active: true, last_assistant_message: "끝" }));
     await fire("PreCompact", sdkInput({ hook_event_name: "PreCompact", trigger: "manual", custom_instructions: "짧게" }));
+    await fire("PreCompact", sdkInput({ hook_event_name: "PreCompact", trigger: "auto", custom_instructions: null }));
     await fire(
       "SubagentStop",
-      sdkInput({ hook_event_name: "SubagentStop", stop_hook_active: false, agent_id: "ag", agent_transcript_path: "/a", agent_type: "Explore" }),
+      sdkInput({
+        hook_event_name: "SubagentStop",
+        stop_hook_active: false,
+        agent_id: "ag",
+        agent_transcript_path: "/a",
+        agent_type: "Explore",
+        last_assistant_message: "보고",
+      }),
     );
 
-    const common = { sessionId: "h-1", cwd: "/work" };
+    const common = { sessionId: "h-1", cwd: "/work", permissionMode: "default", transcriptPath: "/t.jsonl" };
     expect(hook.mock.calls.map(([, input]) => input)).toEqual([
-      { point: "SessionStart", ...common, source: "resume" },
+      { point: "SessionStart", ...common, source: "resume", model: "claude-opus-5-5" },
       { point: "SessionStart", ...common, source: "startup" },
       { point: "SessionEnd", ...common, reason: "clear" },
-      { point: "Stop", ...common },
-      { point: "PreCompact", ...common, trigger: "manual" },
-      { point: "SubagentStop", ...common, agentId: "ag" },
+      { point: "Stop", ...common, stopHookActive: false },
+      { point: "Stop", ...common, stopHookActive: true, lastAssistantMessage: "끝" },
+      { point: "PreCompact", ...common, trigger: "manual", customInstructions: "짧게" },
+      { point: "PreCompact", ...common, trigger: "auto", customInstructions: null },
+      { point: "SubagentStop", ...common, agentId: "ag", agentType: "Explore", stopHookActive: false, lastAssistantMessage: "보고" },
     ]);
   });
 
@@ -164,5 +192,40 @@ describe("createSdkHooks", () => {
     const { hooks } = setup({ hookTimeoutMs: (point) => (point === "PreCompact" ? 25_500 : undefined) });
     expect(hooks.PreCompact?.[0]?.timeout).toBe(26);
     expect(hooks.Stop?.[0]).not.toHaveProperty("timeout");
+  });
+
+  const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "t1" };
+
+  it.each(["allow", "ask", "deny"] as const)("PreToolUse permissionDecision %s → hookSpecificOutput", async (decision) => {
+    const { fire } = setup({ outcome: { permissionDecision: decision } });
+    expect(await fire("PreToolUse", sdkInput(bash))).toEqual({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision },
+    });
+  });
+
+  it("PreToolUse updatedInput → hookSpecificOutput.updatedInput", async () => {
+    const { fire } = setup({ outcome: { permissionDecision: "ask", updatedInput: { command: "pwd" } } });
+    expect(await fire("PreToolUse", sdkInput(bash))).toEqual({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", updatedInput: { command: "pwd" } },
+    });
+  });
+
+  it("stop → continue: false와 stopReason, systemMessage → 최상위 systemMessage", async () => {
+    const { fire } = setup({ outcome: { stop: { reason: "그만" }, systemMessage: "안내" } });
+    expect(await fire("Stop", sdkInput({ hook_event_name: "Stop", stop_hook_active: false }))).toEqual({
+      continue: false,
+      stopReason: "그만",
+      systemMessage: "안내",
+    });
+  });
+
+  it("PreCompact compactInstructions → 최상위 systemMessage, 일반 systemMessage와 함께면 줄바꿈으로 잇는다", async () => {
+    const preCompact = sdkInput({ hook_event_name: "PreCompact", trigger: "manual", custom_instructions: null });
+    expect(await setup({ outcome: { compactInstructions: "짧게" } }).fire("PreCompact", preCompact)).toEqual({
+      systemMessage: "짧게",
+    });
+    expect(
+      await setup({ outcome: { compactInstructions: "짧게", systemMessage: "안내" } }).fire("PreCompact", preCompact),
+    ).toEqual({ systemMessage: "짧게\n안내" });
   });
 });

@@ -188,14 +188,14 @@ class TurnRunner implements Runner {
     this.opened.push(params);
     const events = new AsyncQueue<RunnerEvent>();
     const hook = (input: HookInput) => params.callbacks.hook(input.point, input);
-    const common = { sessionId: params.sessionId, cwd: params.cwd };
+    const common = { sessionId: params.sessionId, cwd: params.cwd, permissionMode: params.permissionMode() };
     return {
       events,
       send: (input: UserInput) => {
         void (async () => {
           await hook({ ...common, point: "UserPromptSubmit", prompt: input.text, source: input.source });
           events.push({ type: "text_delta", text: `답: ${input.text}` });
-          await hook({ ...common, point: "Stop" });
+          await hook({ ...common, point: "Stop", stopHookActive: false });
           events.push({ type: "turn_end", usage: ZERO_USAGE, model: "opus", isError: false });
         })();
       },
@@ -205,6 +205,7 @@ class TurnRunner implements Runner {
       setModel: async () => undefined,
       listModels: async () => [],
       state: () => undefined,
+      transcriptPath: () => undefined,
       close: async () => events.close(),
     };
   }

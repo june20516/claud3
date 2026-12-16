@@ -322,6 +322,8 @@ export function reduceTranscript(state: TranscriptState, event: HarnessEvent): T
         "dim",
         `권한 모드: ${describePermissionMode(event.mode)}`,
       );
+    case "notice":
+      return appendNotice(committed, "info", event.text);
     case "error":
       // 연결이 끊기면 turn_result 없이 턴이 끝난다.
       return appendNotice({ ...committed, turn: undefined }, "error", `오류: ${event.message}`);

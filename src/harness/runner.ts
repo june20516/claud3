@@ -71,6 +71,8 @@ export interface RunnerSession {
   setModel(model: string): Promise<void>;
   listModels(): Promise<ModelOption[]>;
   state(): RunnerState | undefined;
+  /** 실행기 자신의 기록 파일 경로(훅 입력 `transcriptPath`). 없거나 아직 모르면 undefined */
+  transcriptPath(): string | undefined;
   close(): Promise<void>;
 }
 

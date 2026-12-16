@@ -27,7 +27,7 @@ async function submitPrompt(runtime: Pick<PersonaRuntime, "hookHandlers">, promp
   const handler = runtime.hookHandlers.UserPromptSubmit;
   if (handler === undefined) throw new Error("UserPromptSubmit 처리기 없음");
   await handler.run(
-    { point: "UserPromptSubmit", sessionId: "s", cwd: "/tmp", prompt, source: "human" },
+    { point: "UserPromptSubmit", sessionId: "s", cwd: "/tmp", permissionMode: "default", prompt, source: "human" },
     new AbortController().signal,
   );
 }
