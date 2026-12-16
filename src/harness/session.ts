@@ -4,6 +4,10 @@
  */
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { emptyHarnessConfig, type ResolvedHarnessConfig } from "./config/resolve.js";
+import { DEFAULT_RULEBOOK_NAMES } from "./config/rulebook.js";
+import { skillsSection } from "./config/skills.js";
+import { createSubdirRulebookHandler, type SubdirRulebookHandler } from "./config/subdirRulebook.js";
 import type { HarnessEvent, PermissionMode, RunnerEvent } from "./events.js";
 import {
   createHookDispatcher,
@@ -13,14 +17,23 @@ import {
   type HookInput,
   type HookOutcome,
 } from "./hooks.js";
-import { collectRules } from "./permissionRules/match.js";
+import type { AllowScope } from "./permissionRules/alwaysAllow.js";
+import { preToolUseDecision } from "./permissionRules/decide.js";
+import { collectRules, type RuleContext } from "./permissionRules/match.js";
 import { createPermissionGate, PLAN_BLOCKED_TOOLS, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "./permissions.js";
 import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
 import type { RecordStore, RecordWriter, SessionRecord } from "./record/store.js";
 import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./record/types.js";
 import type { ModelOption, Runner, RunnerConfig, RunnerSession, RunnerState } from "./runner.js";
-import { createAskUserTool, createSubmitPlanTool, createUpdateTodosTool, type HarnessTool } from "./tools.js";
+import {
+  createAskUserTool,
+  createSubmitPlanTool,
+  createUpdateTodosTool,
+  createUseSkillTool,
+  type HarnessTool,
+} from "./tools.js";
+import { createUserHookHandlers, type UserHookHandlers } from "./userHooks/handlers.js";
 
 export interface HarnessSessionDeps {
   runner: Runner;
@@ -29,11 +42,20 @@ export interface HarnessSessionDeps {
   prompter: PermissionPrompter;
   /** 없으면 `ask_user`는 답하지 않음으로 돌려준다 */
   askUser?: UserQuestionPrompter;
-  /** 등록 순서대로 부른다. 하네스 자체 처리기(계획 모드)가 맨 앞이다 */
+  /** 등록 순서대로 부른다. 하네스 처리기(계획 모드·권한 규칙·사용자 훅·하위 디렉터리 룰북) 뒤에 둔다 */
   hookHandlers: HookHandlers[];
   /** 연결마다 불러 하네스 도구 뒤에 붙인다(성장 도구 등) */
   extraTools: () => HarnessTool[];
-  systemAppend: string;
+  /** 시스템 append 맨 뒤(룰북·스킬 목록 다음)에 넣는 인격 소개. 없으면 빈 문자열 */
+  personaAppend: string;
+  /** 연결(시작·교체·실행기 재연결)마다 불러 하네스 구성을 다시 읽는다. 던지면 경고하고 빈 구성으로 연결한다 */
+  resolveConfig: () => Promise<ResolvedHarnessConfig>;
+  /** "항상 허용" allow 규칙 저장 */
+  saveAllowRules: (rules: string[], scope: AllowScope) => Promise<void>;
+  /** 하위 디렉터리 룰북 파일 이름. 없으면 하네스 기본값 */
+  rulebookNames?: readonly string[];
+  /** 테스트용. 없으면 `os.homedir()` */
+  homeDir?: string;
   /** 기록 머리에 남길 인격 이름 */
   persona?: string;
   model?: string;
@@ -61,8 +83,8 @@ export function permissionPromptMessage(toolName: string): string {
   return `${toolName} 사용 권한을 기다리고 있어요`;
 }
 
-/** 하네스 도구가 대신하는 실행기 내장 도구 */
-const REPLACED_BUILTIN_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite"];
+/** 하네스 도구가 대신하는 실행기 내장 도구. Skill은 `use_skill`이 대신한다 */
+const REPLACED_BUILTIN_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite", "Skill"];
 const TITLE_MAX_CHARS = 50;
 /** 소속 없는(본 대화) 글을 모으는 열쇠 */
 const MAIN_AGENT = "";
@@ -77,6 +99,11 @@ function titleOf(text: string): string {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 해석하지 못한 권한 규칙 경고. collectRules는 이유를 따로 주지 않아 형식 문제로 알린다 */
+export function invalidRuleWarning(rule: string): string {
+  return `권한 규칙 ${rule}을 읽지 못해 무시했습니다: 형식이 맞지 않습니다`;
 }
 
 function withAgent<T extends object>(entry: T, agentId: string | undefined): T & { agentId?: string } {
@@ -110,6 +137,17 @@ export class HarnessSession {
   private readonly hooks: HookDispatcher;
   private readonly permissionGate: ReturnType<typeof createPermissionGate>;
   private readonly newSessionId: () => string;
+  private readonly homeDir: string;
+  private readonly userHooks: UserHookHandlers;
+
+  /** 지금 연결의 하네스 구성. 연결마다 다시 읽고, "항상 허용"으로 저장한 규칙은 바로 더한다 */
+  private config: ResolvedHarnessConfig;
+  /** 지금 연결의 하위 디렉터리 룰북 처리기. 구성을 새로 넣을 때 새로 만들고 압축 뒤 비운다 */
+  private subdirRulebook: SubdirRulebookHandler;
+  /** 지금 연결의 하네스 도구 이름. 권한 규칙 PreToolUse 처리기가 묻지 않고 허용한다 */
+  private harnessToolNames: string[] = [];
+  /** 이미 경고한 잘못된 권한 규칙 */
+  private readonly warnedInvalidRules = new Set<string>();
 
   private currentSessionId: string;
   private mode: PermissionMode;
@@ -147,21 +185,27 @@ export class HarnessSession {
     this.model = deps.model;
     this.accumulatedCostUsd = deps.initialTotalUsd;
     this.recordTarget = { header: this.newHeader(this.currentSessionId), reopen: false };
+    this.homeDir = deps.homeDir ?? homedir();
+    this.config = emptyHarnessConfig(deps.cwd);
+    this.subdirRulebook = this.newSubdirRulebook();
+    this.userHooks = createUserHookHandlers(() => this.config.hooks, { onWarning: deps.onWarning });
 
     // 실행기는 open 때 시간 제한을 한 번 읽으므로 처리기 등록은 여기서 끝낸다.
+    // 처리기는 연결마다 바뀌는 구성(this.config 등)을 부를 때마다 읽는다.
     this.hooks = createHookDispatcher(deps.onWarning);
     this.hooks.add(this.planModeHooks());
+    this.hooks.add(this.permissionRuleHooks());
+    this.hooks.add(this.userHooks.handlers);
+    this.hooks.add(this.subdirRulebookHooks());
     for (const handlers of deps.hookHandlers) this.hooks.add(handlers);
 
-    // 규칙·저장·PermissionRequest 훅은 아직 잇지 않아 규칙 없이 카드로 묻는다.
-    const noRules = collectRules([]);
     this.permissionGate = createPermissionGate({
       mode: () => this.mode,
       prompter: deps.prompter,
-      rules: () => noRules,
-      ctx: () => ({ projectRoot: deps.cwd, homeDir: homedir(), cwd: deps.cwd }),
-      scope: () => "project",
-      saveAllow: async () => undefined,
+      rules: () => this.config.rules.collected,
+      ctx: () => this.ruleContext(),
+      scope: () => this.config.scope,
+      saveAllow: (rules, scope) => this.saveAllowRules(rules, scope),
       permissionRequestHook: async (call, toolUseId) => {
         const seen = this.preToolUses.get(toolUseId);
         const outcome = await this.runHook(
@@ -226,15 +270,16 @@ export class HarnessSession {
   async start(resume?: string): Promise<void> {
     if (this.closed || this.connection !== undefined) return;
     const generation = ++this.generation;
+    const superseded = (): boolean => this.closed || generation !== this.generation;
+    let record: SessionRecord | undefined;
     if (resume !== undefined) {
-      const record = await this.openResumable(resume);
-      if (this.closed || generation !== this.generation) return;
-      if (record !== undefined) {
-        this.connectResumed(record);
-        return;
-      }
+      record = await this.openResumable(resume);
+      if (superseded()) return;
     }
-    this.connect(undefined);
+    const config = await this.loadConfig();
+    if (superseded()) return;
+    if (record !== undefined) this.connectResumed(record, config);
+    else this.connect(undefined, config);
   }
 
   /** 턴 중이거나 연결이 아직 없으면(시작 전·교체 중) 보관했다가 보낸다 */
@@ -308,6 +353,9 @@ export class HarnessSession {
     await this.disconnect();
     // 옛 연결을 닫는 동안 close되었거나 다른 교체가 시작되었으면 새 연결을 열지 않는다(실행기 하위 프로세스가 남지 않게).
     if (superseded()) return false;
+    // 연결이 없는 동안 읽으므로, 그사이 보낸 입력은 보관했다가 새 연결로 보낸다.
+    const config = await this.loadConfig();
+    if (superseded()) return false;
     this.accumulatedCostUsd = 0;
     if (record === undefined) {
       this.currentSessionId = this.newSessionId();
@@ -315,9 +363,9 @@ export class HarnessSession {
       this.recordExists = false;
       this.hasTitle = false;
       this.lastMainText = undefined;
-      this.connect(undefined);
+      this.connect(undefined, config);
     } else {
-      this.connectResumed(record);
+      this.connectResumed(record, config);
     }
     return true;
   }
@@ -329,6 +377,8 @@ export class HarnessSession {
     this.preToolUses.clear();
     this.busy = false;
     await this.disconnect();
+    // 실행기를 닫으며 SessionEnd 훅까지 처리한 뒤, 남은 사용자 훅 프로세스(async 포함)를 끝낸다.
+    await this.userHooks.close();
     this.emit({
       type: "session_closed",
       sessionId: this.currentSessionId,
@@ -382,19 +432,63 @@ export class HarnessSession {
     return record;
   }
 
-  private connectResumed(record: SessionRecord): void {
+  private connectResumed(record: SessionRecord, config: ResolvedHarnessConfig): void {
     if (this.closed) return;
     this.currentSessionId = record.header.sessionId;
     this.recordTarget = { header: record.header, reopen: true };
     this.recordExists = true;
     this.hasTitle = record.title !== undefined || record.entries.some((entry) => entry.type === "user");
     this.emit({ type: "history", entries: record.entries });
-    this.connect({ runnerId: this.deps.runner.id, value: record.runnerState });
+    this.connect({ runnerId: this.deps.runner.id, value: record.runnerState }, config);
+  }
+
+  /** 하네스 구성을 읽는다. 실패하면 경고하고 빈 구성 */
+  private async loadConfig(): Promise<ResolvedHarnessConfig> {
+    try {
+      return await this.deps.resolveConfig();
+    } catch (error) {
+      this.deps.onWarning(`하네스 구성을 읽지 못해 빈 구성으로 연결합니다: ${errorText(error)}`);
+      return emptyHarnessConfig(this.deps.cwd);
+    }
+  }
+
+  /** 새 구성을 넣는다. 하위 디렉터리 룰북 기억을 비우고, 잘못된 권한 규칙은 규칙마다 한 번 경고한다 */
+  private applyConfig(config: ResolvedHarnessConfig): void {
+    this.config = config;
+    this.subdirRulebook = this.newSubdirRulebook();
+    for (const rule of config.rules.collected.invalid) {
+      if (this.warnedInvalidRules.has(rule)) continue;
+      this.warnedInvalidRules.add(rule);
+      this.deps.onWarning(invalidRuleWarning(rule));
+    }
+  }
+
+  private newSubdirRulebook(): SubdirRulebookHandler {
+    return createSubdirRulebookHandler({
+      projectRoot: this.config.projectRoot,
+      cwd: this.deps.cwd,
+      names: this.deps.rulebookNames ?? DEFAULT_RULEBOOK_NAMES,
+      homeDir: this.homeDir,
+      onWarning: this.deps.onWarning,
+    });
+  }
+
+  /** 권한 규칙 맞춰 보기의 기준. 규칙 패턴은 projectRoot, 도구 입력 경로는 cwd 기준이다 */
+  private ruleContext(): RuleContext {
+    return { projectRoot: this.config.projectRoot, cwd: this.deps.cwd, homeDir: this.homeDir };
+  }
+
+  /** 저장한 규칙을 지금 구성에도 더해 다음 호출부터 묻지 않는다. 저장이 실패해도 이 세션 동안은 기억한다 */
+  private async saveAllowRules(rules: string[], scope: AllowScope): Promise<void> {
+    const lists = [...this.config.rules.lists, { allow: rules, ask: [], deny: [] }];
+    this.config = { ...this.config, rules: { lists, collected: collectRules(lists) } };
+    await this.deps.saveAllowRules(rules, scope);
   }
 
   /** 닫힌 세션에는 실행기 연결을 열지 않는다 */
-  private connect(resume: RunnerState | undefined): void {
+  private connect(resume: RunnerState | undefined, config: ResolvedHarnessConfig): void {
     if (this.closed) return;
+    this.applyConfig(config);
     // 옛 연결의 호출 기억이 같은 toolUseId로 새 연결에 새지 않게 한다(turn_end 없이 교체된 경우).
     this.preToolUses.clear();
     // 교체 세대가 막지 못한 경우에도 옛 연결이 남지 않게 닫는다.
@@ -433,6 +527,12 @@ export class HarnessSession {
           return outcome;
         },
         hookTimeoutMs: (point) => this.hooks.timeoutMs(point),
+        reconnectConfig: async () => {
+          const next = await this.loadConfig();
+          // 교체된 옛 연결의 재연결이면 지금 세션의 구성을 바꾸지 않는다.
+          if (this.connection?.hooksAbort === hooksAbort) this.applyConfig(next);
+          return this.buildConfig();
+        },
       },
     });
     const connection: Connection = { runnerSession, hooksAbort };
@@ -463,25 +563,31 @@ export class HarnessSession {
     await writer?.flush();
   }
 
+  /** 지금 구성으로 실행기 구성을 만든다. 시스템 append는 룰북 → 스킬 목록 → 인격 소개(빈 것은 뺌) */
   private buildConfig(): RunnerConfig {
+    const systemAppend = [this.config.rulebook.text, skillsSection(this.config.skills), this.deps.personaAppend]
+      .filter((part) => part.trim() !== "")
+      .join("\n\n");
+    const tools = [
+      this.askUserTool(),
+      createSubmitPlanTool({
+        prompter: (request) => {
+          this.notifyPermissionPrompt(PLAN_PROMPT_MESSAGE);
+          return this.deps.prompter(request);
+        },
+        setMode: (mode) => this.setPermissionMode(mode),
+        currentMode: () => this.mode,
+      }),
+      createUpdateTodosTool((items) => this.emit({ type: "todo_update", items })),
+      createUseSkillTool(() => this.config.skills),
+      ...this.deps.extraTools(),
+    ];
+    this.harnessToolNames = tools.map((tool) => tool.name);
     return {
-      systemAppend: this.deps.systemAppend,
-      tools: [
-        this.askUserTool(),
-        createSubmitPlanTool({
-          prompter: (request) => {
-            this.notifyPermissionPrompt(PLAN_PROMPT_MESSAGE);
-            return this.deps.prompter(request);
-          },
-          setMode: (mode) => this.setPermissionMode(mode),
-          currentMode: () => this.mode,
-        }),
-        createUpdateTodosTool((items) => this.emit({ type: "todo_update", items })),
-        ...this.deps.extraTools(),
-      ],
-      mcpServers: {},
+      systemAppend,
+      tools,
+      mcpServers: this.config.mcpServers,
       disabledBuiltinTools: [...REPLACED_BUILTIN_TOOLS],
-      loadExternalSettings: true,
     };
   }
 
@@ -514,6 +620,35 @@ export class HarnessSession {
           if (this.mode !== "plan" || input.point !== "PreToolUse") return {};
           return PLAN_BLOCKED_TOOLS.includes(input.toolName) ? { block: { reason: PLAN_MODE_DENIED_MESSAGE } } : {};
         },
+      },
+    };
+  }
+
+  /** 권한 규칙 처리기(spec 2 5절 1·3~5단계, bypass의 6단계). 결과는 같은 분배기에서 다른 PreToolUse 처리기와 합쳐진다 */
+  private permissionRuleHooks(): HookHandlers {
+    return {
+      PreToolUse: {
+        run: async (input) => {
+          if (input.point !== "PreToolUse") return {};
+          return preToolUseDecision(
+            { toolName: input.toolName, input: input.toolInput },
+            {
+              mode: this.mode,
+              rules: this.config.rules.collected,
+              ctx: this.ruleContext(),
+              harnessToolNames: this.harnessToolNames,
+            },
+          );
+        },
+      },
+    };
+  }
+
+  /** 지금 연결의 하위 디렉터리 룰북 처리기로 넘긴다(처리기는 연결마다 바뀐다) */
+  private subdirRulebookHooks(): HookHandlers {
+    return {
+      PostToolUse: {
+        run: async (input, signal) => (await this.subdirRulebook.handlers.PostToolUse?.run(input, signal)) ?? {},
       },
     };
   }
@@ -591,6 +726,8 @@ export class HarnessSession {
         this.emit(event);
         return;
       case "compact_done":
+        // 압축으로 앞서 넣은 하위 디렉터리 지침이 맥락에서 빠졌을 수 있다.
+        this.subdirRulebook.reset();
         this.record({
           type: "compact",
           id: randomUUID(),

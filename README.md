@@ -138,7 +138,7 @@ Claude가 선택지를 주고 물으면 질문 창이 뜹니다. 질문이 여�
      ```json
      { "permissionMode": "acceptEdits" }
      ```
-  3. Claude Code 설정의 `permissions.defaultMode`, 그것도 없으면 `default`
+  3. 둘 다 없으면 `default` (Claude Code 설정의 `permissions.defaultMode`는 읽지 않습니다)
 - 설정 파일의 JSON이 깨졌거나 모드 이름이 틀리면 시작할 때 `설정 무시: ...`를 출력하고 그 값을 쓰지 않습니다.
 - 세션 안에서는 `/mode <이름>` 또는 Shift+Tab으로 바꿉니다. 턴이 실행 중일 때도 바꿀 수 있습니다. `/clear`·`/resume` 후에도 모드가 유지됩니다.
 - 현재 모드는 상태 줄에 표시됩니다.
@@ -150,7 +150,6 @@ Claude가 선택지를 주고 물으면 질문 창이 뜹니다. 질문이 여�
 ## 세션 기록
 
 - 세션 기록은 앱 설정 폴더의 `sessions/`에 저장됩니다. 예전에 Claude Code 형식으로 쌓인 세션은 시작할 때마다 백그라운드로 옮깁니다(이미 옮긴 것은 건너뛰고, 예전 안정판으로 이어 쓴 새 줄만 덧붙임). 옮기는 동안 `/resume` 목록에 "이전 대화를 옮기는 중이에요" 줄이 나오고, `/resume <id>`와 종료는 옮기기가 끝날 때까지 기다립니다. `--persona`의 기억 따라잡기도 옮기기가 끝난 뒤에 합니다.
-- 시작 권한 모드는 `--permission-mode`나 앱 설정으로 정해지면 Claude Code 설정을 읽지 않고, 그 두 곳에 없을 때만 읽습니다.
 
 ## 인격
 
@@ -212,7 +211,7 @@ Claude가 선택지를 주고 물으면 질문 창이 뜹니다. 질문이 여�
 
 ## 기존 Claude Code 설정
 
-`~/.claude`의 CLAUDE.md, 플러그인, 훅, MCP 설정을 그대로 사용합니다.
+SDK가 `~/.claude`나 프로젝트 `.claude` 설정을 직접 읽지 않습니다. 연결할 때마다 앱 설정 폴더의 `harness/`(룰북 `AGENTS.md`, `skills/`, `mcp.json`, `hooks.json`, `permissions.json`)와 프로젝트의 룰북(`AGENTS.md`·`CLAUDE.md`)을 읽고, 신뢰한 프로젝트면 `.mcp.json`·`.claude/settings.json`의 훅·권한 규칙·스킬도 읽습니다. 연결하지 못한 MCP 서버와 해석하지 못한 권한 규칙은 한 줄로 알립니다.
 
 주의: API 키는 SDK 하위 프로세스의 환경 변수로 전달되므로, Claude가 실행하는 Bash 명령과 훅에서도 보입니다. 신뢰하지 않는 훅이나 명령을 실행하지 않도록 주의하세요.
 

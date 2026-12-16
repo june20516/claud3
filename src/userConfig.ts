@@ -130,24 +130,10 @@ function readRulebookNames(value: unknown, filePath: string, warnings: string[])
   return [...names];
 }
 
-export interface StartupModeResult {
-  mode: SelectablePermissionMode;
-  warnings: string[];
-}
-
-/**
- * 시작 권한 모드: 실행 옵션 → 앱 설정 → Claude Code 설정의 defaultMode → default.
- * Claude Code 설정은 앞 단계에서 정해지지 않았을 때만 읽는다(그래서 경고도 그때만 나온다).
- */
-export async function resolvePermissionMode(
+/** 시작 권한 모드: 실행 옵션 → 앱 설정 → default. Claude Code 설정은 읽지 않는다 */
+export function resolvePermissionMode(
   cliMode: SelectablePermissionMode | undefined,
   config: UserConfig,
-  readClaudeCodeMode: () => Promise<{ mode?: SelectablePermissionMode; warnings: string[] }>,
-): Promise<StartupModeResult> {
-  const decided = cliMode ?? config.permissionMode;
-  if (decided !== undefined) {
-    return { mode: decided, warnings: [] };
-  }
-  const claudeCode = await readClaudeCodeMode();
-  return { mode: claudeCode.mode ?? "default", warnings: claudeCode.warnings };
+): SelectablePermissionMode {
+  return cliMode ?? config.permissionMode ?? "default";
 }

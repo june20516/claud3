@@ -326,7 +326,6 @@ export async function researchPersona(
       mcpServers: {},
       disabledBuiltinTools: [],
       builtinTools: RESEARCH_TOOLS,
-      loadExternalSettings: false,
     },
     permissionMode: () => "default",
     callbacks: { canUseTool: decideResearchTool, hook: async () => ({}) },

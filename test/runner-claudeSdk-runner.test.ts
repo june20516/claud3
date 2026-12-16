@@ -157,7 +157,6 @@ function baseConfig(overrides: Partial<RunnerConfig> = {}): RunnerConfig {
     tools: [ASK_TOOL],
     mcpServers: {},
     disabledBuiltinTools: ["WebSearch"],
-    loadExternalSettings: true,
     ...overrides,
   };
 }
@@ -248,7 +247,7 @@ describe("createClaudeSdkRunner", () => {
         model: "opus",
         env: { KEY: "v" },
         includePartialMessages: true,
-        settingSources: ["user", "project", "local"],
+        settingSources: [],
         permissionMode: "default",
         systemPrompt: { type: "preset", preset: "claude_code", append: "# 인격" },
         allowedTools: ["mcp__harness__ask_user"],
@@ -274,9 +273,26 @@ describe("createClaudeSdkRunner", () => {
       expect(setup({ mode: "acceptEdits" }).sdk.last.options.permissionMode).toBe("default");
     });
 
-    it("loadExternalSettings가 false면 settingSources는 빈 목록", () => {
-      const { sdk } = setup({ config: { loadExternalSettings: false } });
+    it("baseOptions에 settingSources가 있어도 SDK에는 항상 빈 목록을 넘긴다(Claude Code 설정을 읽지 않는다)", () => {
+      const { sdk } = setup({ baseOptions: { settingSources: ["user", "project", "local"] } });
       expect(sdk.last.options.settingSources).toEqual([]);
+    });
+
+    it("구성 MCP와 harness 서버를 함께 넘기고, Skill을 끄면 disallowedTools에 들어간다", () => {
+      const srv = { type: "stdio" as const, command: "srv" };
+      const { sdk } = setup({ config: { mcpServers: { srv }, disabledBuiltinTools: ["Skill"] } });
+      expect(sdk.last.options.mcpServers?.srv).toEqual(srv);
+      expect(sdk.last.options.mcpServers?.harness).toMatchObject({ type: "sdk", name: "harness" });
+      expect(sdk.last.options.disallowedTools).toContain("Skill");
+    });
+
+    it("구성 MCP 서버 이름이 harness면 하네스 도구 서버가 쓰고 안내 한 줄을 낸다", async () => {
+      const { sdk, events } = setup({ config: { mcpServers: { harness: { command: "x" } } } });
+      expect(sdk.last.options.mcpServers?.harness).toMatchObject({ type: "sdk", name: "harness" });
+      await vi.waitFor(() => expect(ofType(events, "notice")).toHaveLength(1));
+      expect(ofType(events, "notice").map((event) => event.text)).toEqual([
+        "MCP 서버 harness는 하네스 도구 서버와 이름이 겹쳐 쓰지 않습니다",
+      ]);
     });
 
     it("builtinTools가 있으면 SDK tools로 넘긴다", () => {
@@ -801,12 +817,95 @@ describe("createClaudeSdkRunner", () => {
       expect(ofType(events, "error").map((event) => event.message)).toEqual(["first", "second"]);
     });
 
+    it("reconnectConfig가 있으면 다시 열기 전에 불러 그 구성으로 연다", async () => {
+      const reconnectConfig = vi.fn(async () => baseConfig({ systemAppend: "다시 읽은 룰북" }));
+      const { sdk, session, events } = setup({ callbacks: { reconnectConfig } });
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      sdk.failOnNextInput(new Error("died"));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      expect(reconnectConfig).toHaveBeenCalledTimes(1);
+      expect(sdk.last.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "다시 읽은 룰북" });
+      expect(sdk.last.options.resume).toBe("s1");
+    });
+
+    it("구성을 기다리는 동안 보낸 입력은 새 연결로 간다", async () => {
+      let release: () => void = () => {};
+      const reconnectConfig = vi.fn(
+        () =>
+          new Promise<RunnerConfig>((resolve) => {
+            release = () => resolve(baseConfig());
+          }),
+      );
+      const { sdk, session, events } = setup({ callbacks: { reconnectConfig } });
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      sdk.failOnNextInput(new Error("died"));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(reconnectConfig).toHaveBeenCalled());
+      session.send({ text: "c", source: "human" });
+      release();
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(3));
+      expect(sdk.calls[1]?.prompts).toEqual(["c"]);
+    });
+
+    it("reconnectConfig가 던지면 error를 내고 앞 구성으로 다시 연다", async () => {
+      const reconnectConfig = vi.fn(async (): Promise<RunnerConfig> => {
+        throw new Error("구성 실패");
+      });
+      const { sdk, session, events } = setup({ callbacks: { reconnectConfig } });
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      sdk.failOnNextInput(new Error("died"));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      expect(ofType(events, "error").map((event) => event.message)).toContain("다시 연결할 구성을 읽지 못했습니다: 구성 실패");
+      expect(sdk.last.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "# 인격" });
+    });
+
     it("SDK 세션 id를 모르면 다시 열지 않고 이벤트를 끝낸다", async () => {
       const { sdk, session, isEnded } = setup();
       sdk.failOnNextInput(new Error("boom"));
       session.send({ text: "a", source: "human" });
       await vi.waitFor(() => expect(isEnded()).toBe(true));
       expect(sdk.calls).toHaveLength(1);
+    });
+  });
+
+  describe("MCP 연결 실패", () => {
+    function initWithServers(servers: { name: string; status: string }[]): SDKMessage {
+      return sdkMessage({ type: "system", subtype: "init", session_id: "s1", model: "m", mcp_servers: servers });
+    }
+
+    it("init의 mcp_servers 중 failed마다 안내 한 줄을 연결마다 한 번 낸다(error가 아님)", async () => {
+      const { sdk, session, events } = setup();
+      sdk.extraMessages = [
+        initWithServers([
+          { name: "a", status: "failed" },
+          { name: "b", status: "connected" },
+        ]),
+      ];
+      session.send({ text: "x", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      session.send({ text: "y", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+
+      expect(ofType(events, "notice").map((event) => event.text)).toEqual(["MCP 서버 a에 연결하지 못했습니다"]);
+      expect(ofType(events, "error")).toEqual([]);
+    });
+
+    it("다시 연결하면 다시 알린다", async () => {
+      const { sdk, session, events } = setup();
+      sdk.extraMessages = [initWithServers([{ name: "a", status: "failed" }])];
+      session.send({ text: "x", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      sdk.failOnNextInput(new Error("died"));
+      session.send({ text: "y", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      session.send({ text: "z", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(3));
+      expect(ofType(events, "notice")).toHaveLength(2);
     });
   });
 

@@ -37,6 +37,8 @@ export type RunnerEvent =
   | { type: "compact_done"; trigger: "manual" | "auto"; preTokens: number; postTokens?: number }
   | { type: "compact_failed"; message: string }
   | { type: "error"; message: string }
+  /** 화면 안내 한 줄(오류가 아닌 경고). 실행기(MCP 연결 실패 등)와 훅 처리기(systemMessage)가 낸다 */
+  | { type: "notice"; text: string }
   /**
    * usage: 본 대화(메인 루프)의 토큰. 화면 표시용이다.
    * usageByModel: 이번 턴의 모델별 사용량(서브에이전트·압축 등 포함). 있으면 하네스는 비용을 이것으로 낸다.
@@ -73,7 +75,5 @@ export type HarnessEvent =
     }
   | { type: "permission_mode"; mode: PermissionMode }
   | { type: "history"; entries: RecordEntry[] }
-  /** 훅 처리기의 안내 줄(systemMessage) */
-  | { type: "notice"; text: string }
   /** resumable: 기록 파일이 만들어져 `--resume`으로 이어갈 수 있는 세션인지 */
   | { type: "session_closed"; sessionId: string; totalCostUsd: number; resumable: boolean };

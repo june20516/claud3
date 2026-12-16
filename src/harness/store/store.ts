@@ -37,6 +37,8 @@ export interface HarnessStore {
   writeHooks(file: HooksFile): Promise<void>;
   readPermissions(): Promise<PermissionsFile>;
   writePermissions(file: PermissionsFile): Promise<void>;
+  /** 잠금 안에서 디스크를 다시 읽고 바꿔 쓴다. 파일이 깨져 있으면 덮어쓰지 않고 던진다 */
+  updatePermissions(update: (previous: PermissionsFile) => PermissionsFile): Promise<PermissionsFile>;
   readSources(): Promise<SourcesFile>;
   writeSources(file: SourcesFile): Promise<void>;
   /** 잠금 안에서 디스크를 다시 읽고 바꿔 쓴다 */
@@ -149,6 +151,7 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
     writeHooks: (file) => write(paths.hooks, file),
     readPermissions: () => read(paths.permissions, validatePermissionsFile, EMPTY_PERMISSIONS),
     writePermissions: (file) => write(paths.permissions, file),
+    updatePermissions: (change) => update(paths.permissions, validatePermissionsFile, EMPTY_PERMISSIONS, change),
     readSources: () => read(paths.sources, validateSourcesFile, EMPTY_SOURCES),
     writeSources: (file) => write(paths.sources, file),
     updateSources: (change) => update(paths.sources, validateSourcesFile, EMPTY_SOURCES, change),

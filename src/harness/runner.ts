@@ -37,8 +37,6 @@ export interface RunnerConfig {
   disabledBuiltinTools: string[];
   /** 있으면 이 내장 도구만 쓴다 */
   builtinTools?: string[];
-  /** spec 1 동안만. 본 대화는 true, 조사 세션은 false */
-  loadExternalSettings: boolean;
 }
 
 export interface RunnerCallbacks {
@@ -46,6 +44,11 @@ export interface RunnerCallbacks {
   hook(point: HookPoint, input: HookInput): Promise<HookOutcome>;
   /** 그 지점 처리기들의 시간 제한(ms). 실행기가 자기 훅 시간 제한에 넣는다. 분배기 `timeoutMs`를 잇는다 */
   hookTimeoutMs?(point: HookPoint): number | undefined;
+  /**
+   * 실행기가 끊긴 연결을 스스로 다시 열기 전에 부른다. 돌려준 구성으로 다시 연다(spec 2 3절: 재연결 때도 구성을 다시 읽는다).
+   * 없으면 open 때의 구성을 그대로 쓴다
+   */
+  reconnectConfig?(): Promise<RunnerConfig>;
 }
 
 export interface RunnerOpenParams {

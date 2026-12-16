@@ -277,6 +277,21 @@ function addHookGroups(
   }
 }
 
+/** 읽은 것이 없는 구성. 구성을 읽지 못했을 때 이것으로 연결한다(질문 전 기본값과 같이 전역 규칙 적용·신뢰하지 않음) */
+export function emptyHarnessConfig(projectRoot: string): ResolvedHarnessConfig {
+  return {
+    projectRoot,
+    rulebook: { text: "", files: [] },
+    skills: [],
+    mcpServers: {},
+    hooks: { groups: {}, env: (group) => buildHookEnv(projectRoot, group) },
+    rules: { lists: [], collected: collectRules([]) },
+    trusted: false,
+    applyGlobal: true,
+    scope: "global",
+  };
+}
+
 export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): Promise<ResolvedHarnessConfig> {
   const { store, cwd, homeDir, onWarning } = params;
   const projectRoot = await findProjectRoot(cwd);

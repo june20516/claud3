@@ -7,6 +7,7 @@ import { AsyncQueue } from "../src/asyncQueue.js";
 import type { HarnessEvent, RunnerEvent } from "../src/harness/events.js";
 import type { HookInput } from "../src/harness/hooks.js";
 import type { UserQuestionPrompter } from "../src/harness/prompts.js";
+import { emptyHarnessConfig } from "../src/harness/config/resolve.js";
 import { createRecordStore } from "../src/harness/record/store.js";
 import type { Runner, RunnerOpenParams, RunnerSession, UserInput } from "../src/harness/runner.js";
 import type { HarnessTool } from "../src/harness/tools.js";
@@ -124,10 +125,10 @@ describe("claud3 --version", () => {
 });
 
 describe("claud3 --permission-mode", () => {
-  it("--help는 시작 모드 순서(앱 설정 → Claude Code 설정 → default)를 알린다", () => {
+  it("--help는 시작 모드 순서(앱 설정 → default)를 알리고 Claude Code 설정은 말하지 않는다", () => {
     const result = spawnSync("node_modules/.bin/tsx", ["src/main.ts", "--help"], { encoding: "utf8" });
-    expect(result.stdout).toContain("Claude Code 설정(~/.claude/settings.json");
-    expect(result.stdout).toContain("permissions.defaultMode, 없으면 default");
+    expect(result.stdout).toContain("config.json의 permissionMode, 없으면 default");
+    expect(result.stdout).not.toContain("Claude Code 설정");
   });
 
   it("잘못된 값이면 종료 코드 1과 잘못된 이름 문구를 stderr에 출력한다", () => {
@@ -247,6 +248,8 @@ describe("createChatSession", () => {
       cwd: CWD,
       prompter: async () => "allow",
       askUser: async () => undefined,
+      resolveConfig: async () => emptyHarnessConfig(CWD),
+      saveAllowRules: async () => undefined,
       initialMode: "default",
       onWarning: () => undefined,
       ...extra,
@@ -261,7 +264,17 @@ describe("createChatSession", () => {
     await session.start();
     const config = runner.opened[0]?.config;
     expect(config?.systemAppend).toBe("");
-    expect(config?.tools.map((tool) => tool.name)).toEqual(["ask_user", "submit_plan", "update_todos"]);
+    expect(config?.tools.map((tool) => tool.name)).toEqual(["ask_user", "submit_plan", "update_todos", "use_skill"]);
+  });
+
+  it("구성의 룰북 뒤에 인격 시스템 append를 붙인다", async () => {
+    const persona = personaRuntime();
+    const { runner, session } = setup({
+      persona,
+      resolveConfig: async () => ({ ...emptyHarnessConfig(CWD), rulebook: { text: "룰북", files: [] } }),
+    });
+    await session.start();
+    expect(runner.opened[0]?.config.systemAppend).toBe(`룰북\n\n${persona.systemAppend}`);
   });
 
   it("인격이 있으면 시스템 append와 성장 도구(하네스 도구)가 실행기에 들어가고 기록 머리에 인격 이름이 남는다", async () => {
@@ -276,6 +289,7 @@ describe("createChatSession", () => {
       "ask_user",
       "submit_plan",
       "update_todos",
+      "use_skill",
       "propose_profile_change",
       "withdraw_profile_change",
     ]);

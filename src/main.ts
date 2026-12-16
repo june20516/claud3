@@ -6,7 +6,11 @@ import { pathToFileURL } from "node:url";
 import { parseArgs as parseNodeArgs } from "node:util";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
 import type { PermissionMode } from "./harness/events.js";
+import { resolveHarnessConfig, type ResolvedHarnessConfig } from "./harness/config/resolve.js";
+import { findProjectRoot } from "./harness/config/rulebook.js";
 import { createAnthropicModelClient } from "./harness/model/anthropic.js";
+import type { AllowScope } from "./harness/permissionRules/alwaysAllow.js";
+import { saveAllowRules } from "./harness/permissionRules/save.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./harness/prompts.js";
 import { MIGRATE_FAILED_PREFIX, migrateSdkSessions } from "./harness/record/migrate.js";
 import type { MigrateResult } from "./harness/record/migrate.js";
@@ -14,6 +18,7 @@ import { createRecordStore } from "./harness/record/store.js";
 import type { RecordStore } from "./harness/record/store.js";
 import type { Runner } from "./harness/runner.js";
 import { HarnessSession } from "./harness/session.js";
+import { createHarnessStore } from "./harness/store/store.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import { setActionLineStyling } from "./markdown.js";
 import { openPersona } from "./persona/bootstrap.js";
@@ -35,7 +40,6 @@ import { createPlainUi } from "./ui/plain.js";
 import type { ChatUi } from "./ui/runOptions.js";
 import { addUsage, configDir, readUsage, recordUsageInBackground } from "./usageStore.js";
 import { readUserConfig, resolvePermissionMode } from "./userConfig.js";
-import { readClaudeCodeDefaultMode } from "./claudeCodeSettings.js";
 import { readWorkspaceInfo } from "./workspaceInfo.js";
 
 export interface CliArgs {
@@ -61,9 +65,7 @@ Claude Agent SDK로 실행하는 터미널 코딩 CLI입니다. API 키는 macOS
   --resume [id]   이전 세션을 이어서 실행 (id를 생략하면 세션 목록에서 고름)
   --model <name>  사용할 모델 (예: claude-sonnet-5-5)
   --permission-mode <mode>  권한 모드 (default, acceptEdits, plan, auto, bypass)
-                  생략하면 ~/.config/claud3/config.json의 permissionMode,
-                  없으면 Claude Code 설정(~/.claude/settings.json, .claude/settings.json,
-                  .claude/settings.local.json)의 permissions.defaultMode, 없으면 default
+                  생략하면 ~/.config/claud3/config.json의 permissionMode, 없으면 default
   --persona <이름>  인격을 켜고 시작 (세션에서 /persona-create <이름>으로 만듦)
   --validate-persona <파일>  인격 파일 검사 (유효 0, 형식·이름 문제 1, 파일·JSON 오류 2)
   --plain         readline 화면으로 시작 (기본은 Ink 화면)
@@ -163,6 +165,12 @@ export interface ChatSessionParams {
   persona?: Pick<PersonaRuntime, "systemAppend" | "hookHandlers" | "snapshot">;
   /** 성장이 켜졌을 때만. 같은 처리기를 하네스 도구로 연결마다 실행기에 넣는다. */
   growthTools?: Pick<GrowthTools, "harnessTools">;
+  /** 연결마다 하네스 구성(룰북·스킬·MCP·사용자 훅·권한 규칙)을 다시 읽는다. */
+  resolveConfig: () => Promise<ResolvedHarnessConfig>;
+  /** "항상 허용" 규칙 저장 */
+  saveAllowRules: (rules: string[], scope: AllowScope) => Promise<void>;
+  /** 하위 디렉터리 룰북 파일 이름(앱 설정 rulebookNames) */
+  rulebookNames?: readonly string[];
   model?: string;
   initialMode: PermissionMode;
   onWarning: (message: string) => void;
@@ -179,7 +187,10 @@ export function createChatSession(params: ChatSessionParams): HarnessSession {
     askUser: params.askUser,
     hookHandlers: persona === undefined ? [] : [persona.hookHandlers],
     extraTools: () => growthTools?.harnessTools() ?? [],
-    systemAppend: persona?.systemAppend ?? "",
+    personaAppend: persona?.systemAppend ?? "",
+    resolveConfig: params.resolveConfig,
+    saveAllowRules: params.saveAllowRules,
+    ...(params.rulebookNames === undefined ? {} : { rulebookNames: params.rulebookNames }),
     ...(persona === undefined ? {} : { persona: persona.snapshot().profile.name }),
     ...(params.model === undefined ? {} : { model: params.model }),
     initialMode: params.initialMode,
@@ -277,13 +288,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   const cwd = process.cwd();
-  const startupMode = await resolvePermissionMode(args.permissionMode, userConfig, () =>
-    readClaudeCodeDefaultMode({ homeDir: homedir(), cwd }),
-  );
-  for (const warning of startupMode.warnings) {
-    console.error(`설정 무시: ${warning}`);
-  }
+  const startupMode = resolvePermissionMode(args.permissionMode, userConfig);
   const warn = (message: string): void => console.error(message);
+  // 하네스 공통 저장소. 연결마다 구성을 다시 읽고(캐시하지 않음), "항상 허용" 규칙을 저장한다.
+  const harnessStore = createHarnessStore({ configDir: configDir(), onWarning: warn });
+  const resolveConfig = (): Promise<ResolvedHarnessConfig> =>
+    resolveHarnessConfig({
+      store: harnessStore,
+      cwd,
+      homeDir: homedir(),
+      userConfig: userConfig.rulebookNames === undefined ? {} : { rulebookNames: userConfig.rulebookNames },
+      onWarning: warn,
+    });
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
   const modelClient = createAnthropicModelClient({ apiKey });
   const records = createRecordStore({ configDir: configDir(), onWarning: warn });
@@ -349,7 +365,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     ...(persona === undefined ? {} : { persona }),
     ...(growthTools === undefined ? {} : { growthTools }),
     ...(args.model === undefined ? {} : { model: args.model }),
-    initialMode: startupMode.mode,
+    resolveConfig,
+    saveAllowRules: async (rules, scope) => saveAllowRules(harnessStore, await findProjectRoot(cwd), rules, scope),
+    ...(userConfig.rulebookNames === undefined ? {} : { rulebookNames: userConfig.rulebookNames }),
+    initialMode: startupMode,
     onWarning: warn,
   });
   const startupCommand = chooseStartupCommand({

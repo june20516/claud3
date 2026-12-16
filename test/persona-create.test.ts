@@ -287,7 +287,7 @@ describe("createPersona", () => {
     const call = queries.research[0]!;
     const { config } = call.params;
     expect(config.builtinTools).toEqual(["WebSearch", "WebFetch"]);
-    expect(config.loadExternalSettings).toBe(false);
+    expect(config).not.toHaveProperty("loadExternalSettings");
     expect(config.disabledBuiltinTools).toEqual([]);
     expect(config.mcpServers).toEqual({});
     expect(config.tools.map((tool) => tool.name)).toEqual(["submit_research"]);
