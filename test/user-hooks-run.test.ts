@@ -8,19 +8,44 @@ import {
   buildHookEnv,
   createUserHookHandlers,
   type ResolvedHookGroup,
+  type UserHookHandlers,
   type UserHookSet,
 } from "../src/harness/userHooks/handlers.js";
 import { runHookCommand } from "../src/harness/userHooks/spawn.js";
 
 let dir: string;
+/** 테스트가 만든 처리기. afterEach에서 close로 남은 훅 프로세스를 정리한다 */
+let created: UserHookHandlers[] = [];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "user-hooks-"));
+  created = [];
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(created.map((handlers) => handlers.close()));
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** 조건이 참이 될 때까지 짧은 간격으로 확인한다 */
+async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) throw new Error("기다리는 조건이 시간 안에 참이 되지 않았습니다");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+/** 파일에 적힌 pid의 프로세스가 살아 있는지 */
+function alive(pidFile: string): boolean {
+  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** 임시 폴더에 실행 가능한 셸 스크립트를 쓰고 경로를 돌려준다 */
 function script(name: string, body: string): string {
@@ -55,12 +80,17 @@ function group(hooks: HookCommandSpec[], extra: Partial<ResolvedHookGroup> = {})
   return { hooks, origin: "app", ...extra };
 }
 
-function handlersFor(set: UserHookSet, warnings: string[] = []) {
-  return createUserHookHandlers(() => set, { onWarning: (message) => warnings.push(message) });
+function track(handlers: UserHookHandlers): UserHookHandlers {
+  created.push(handlers);
+  return handlers;
+}
+
+function handlersFor(set: UserHookSet, warnings: string[] = []): UserHookHandlers {
+  return track(createUserHookHandlers(() => set, { onWarning: (message) => warnings.push(message) }));
 }
 
 async function runPoint(set: UserHookSet, input: HookInput, warnings: string[] = []) {
-  const handler = handlersFor(set, warnings)[input.point];
+  const handler = handlersFor(set, warnings).handlers[input.point];
   if (!handler) throw new Error(`${input.point} 처리기 없음`);
   return handler.run(input, signal);
 }
@@ -112,6 +142,23 @@ describe("runHookCommand", () => {
     expect(result.stdout).toBe("a b|$HOME");
   });
 
+  it("SIGTERM을 무시하는 손자 프로세스도 1초 뒤 SIGKILL로 끝냅니다", async () => {
+    const path = script("stubborn.sh", `(trap '' TERM; exec sleep 30) & echo $! > "${dir}/pid"; wait`);
+    const result = await runHookCommand(command(path), "{}", { ...runOpts(), timeoutMs: 1000 });
+    expect(result.timedOut).toBe(true);
+    expect(existsSync(join(dir, "pid"))).toBe(true);
+    await waitFor(() => !alive(join(dir, "pid")), 3000);
+  });
+
+  it("리더가 끝난 뒤 손자가 출력 파이프를 쥐고 있어도 1초 뒤 모은 출력으로 끝내고 그룹을 정리합니다", async () => {
+    const path = script("background.sh", `sleep 30 & echo $! > "${dir}/pid"; echo 끝`);
+    const started = Date.now();
+    const result = await runHookCommand(command(path), "{}", runOpts());
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(result).toEqual({ exitCode: 0, stdout: "끝\n", stderr: "", timedOut: false });
+    await waitFor(() => !alive(join(dir, "pid")), 3000);
+  });
+
   it("실행 파일이 없으면 종료 코드 없이 오류를 stderr로 돌려줍니다", async () => {
     const result = await runHookCommand(command(join(dir, "없음"), { args: [] }), "{}", runOpts());
     expect(result.exitCode).toBeNull();
@@ -136,7 +183,7 @@ describe("createUserHookHandlers", () => {
       "PermissionRequest",
       "StopFailure",
     ];
-    expect(Object.keys(handlersFor(hookSet({}))).sort()).toEqual([...points].sort());
+    expect(Object.keys(handlersFor(hookSet({})).handlers).sort()).toEqual([...points].sort());
   });
 
   it("훅에 stdin JSON을 넘깁니다", async () => {
@@ -239,45 +286,81 @@ describe("createUserHookHandlers", () => {
   });
 
   it("async 훅은 기다리지 않고 결과를 버립니다", async () => {
-    const path = script("bg.sh", `sleep 0.5; touch "${dir}/done"; echo 버림`);
+    // 테스트가 gate 파일을 만들어야 끝나는 훅. 기다렸다면 run이 돌아오지 않는다
+    const path = script("bg.sh", `while [ ! -f "${dir}/gate" ]; do sleep 0.02; done; touch "${dir}/done"; echo 버림`);
     const outcome = await runPoint(
       hookSet({ UserPromptSubmit: [group([command(path, { async: true })])] }),
       promptInput(),
     );
     expect(outcome).toEqual({});
     expect(existsSync(join(dir, "done"))).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    expect(existsSync(join(dir, "done"))).toBe(true);
+    writeFileSync(join(dir, "gate"), "");
+    await waitFor(() => existsSync(join(dir, "done")));
+  });
+
+  it("close는 실행 중인 async 훅의 프로세스 그룹을 끝냅니다", async () => {
+    const path = script("long.sh", `sleep 30 & echo $! > "${dir}/pid"; wait`);
+    const userHooks = handlersFor(hookSet({ UserPromptSubmit: [group([command(path, { async: true })])] }));
+    await userHooks.handlers.UserPromptSubmit?.run(promptInput(), signal);
+    await waitFor(() => existsSync(join(dir, "pid")) && readFileSync(join(dir, "pid"), "utf8").trim() !== "");
+    expect(alive(join(dir, "pid"))).toBe(true);
+    await userHooks.close();
+    await waitFor(() => !alive(join(dir, "pid")), 3000);
+  });
+
+  it("close는 기다리는 중인 훅도 끝내고, SIGTERM을 무시하면 1초 뒤 SIGKILL을 보냅니다", async () => {
+    const path = script("stubborn.sh", `(trap '' TERM; exec sleep 30) & echo $! > "${dir}/pid"; trap '' TERM; wait`);
+    const userHooks = handlersFor(hookSet({ Stop: [group([command(path)])] }));
+    const pending = userHooks.handlers.Stop?.run({ ...common, cwd: dir, point: "Stop", stopHookActive: false }, signal);
+    await waitFor(() => existsSync(join(dir, "pid")) && readFileSync(join(dir, "pid"), "utf8").trim() !== "");
+    const started = Date.now();
+    await userHooks.close();
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(await pending).toEqual({});
+    await waitFor(() => !alive(join(dir, "pid")), 1000);
+  });
+
+  it("같은 명령(command·args)이 여러 그룹에 있으면 처음 그룹의 환경으로 한 번만 실행합니다", async () => {
+    const path = script("count.sh", `echo x >> "${dir}/count"; echo "$CLAUDE_PLUGIN_ROOT"`);
+    const other = script("other.sh", `echo y >> "${dir}/count"`);
+    const first = group([command(path)], { origin: "plugin", pluginRoot: "/first" });
+    const second = group([command(path), command(path, { args: ["다름"] }), command(other)], {
+      origin: "plugin",
+      pluginRoot: "/second",
+    });
+    const set = hookSet({ SessionStart: [first, second] }, (g) => buildHookEnv("/proj", g, {}));
+    const outcome = await runPoint(set, { ...common, cwd: dir, point: "SessionStart", source: "startup" });
+    // 병렬 실행이라 줄 순서는 정해지지 않는다
+    expect(readFileSync(join(dir, "count"), "utf8").trim().split("\n").sort()).toEqual(["x", "x", "y"]);
+    // 같은 명령은 첫 그룹(/first)의 환경으로 한 번, args가 다른 것은 두 번째 그룹의 환경으로 실행된다
+    expect(outcome.additionalContext).toBe("/first\n\n/second");
   });
 
   it("모르는 출력 필드 경고는 필드마다 한 번만 냅니다", async () => {
     const path = script("unknown.sh", `echo '{"sessionTitle":"t"}'`);
     const warnings: string[] = [];
-    const handlers = createUserHookHandlers(
-      () => hookSet({ UserPromptSubmit: [group([command(path)])] }),
-      { onWarning: (message) => warnings.push(message) },
-    );
-    await handlers.UserPromptSubmit?.run(promptInput(), signal);
-    await handlers.UserPromptSubmit?.run(promptInput(), signal);
+    const userHooks = handlersFor(hookSet({ UserPromptSubmit: [group([command(path)])] }), warnings);
+    await userHooks.handlers.UserPromptSubmit?.run(promptInput(), signal);
+    await userHooks.handlers.UserPromptSubmit?.run(promptInput(), signal);
     expect(warnings).toEqual(["훅 출력의 sessionTitle는 아직 지원하지 않아 무시했습니다"]);
   });
 
   it("timeoutMs는 실행 때마다 source()를 읽어 지점 최대값에 1초를 더합니다", () => {
     let set = hookSet({});
-    const handlers = createUserHookHandlers(() => set, { onWarning: () => {} });
-    expect(handlers.PreToolUse?.timeoutMs).toBeUndefined();
+    const userHooks = track(createUserHookHandlers(() => set, { onWarning: () => {} }));
+    expect(userHooks.handlers.PreToolUse?.timeoutMs).toBeUndefined();
     set = hookSet({
       PreToolUse: [group([command("a")]), group([command("b", { timeout: 5 })])],
       UserPromptSubmit: [group([command("a")])],
       SessionEnd: [group([command("a")])],
       Stop: [group([command("a", { timeout: 2 }), command("b", { timeout: 99, async: true })])],
     });
-    expect(handlers.PreToolUse?.timeoutMs).toBe(601_000);
-    expect(handlers.UserPromptSubmit?.timeoutMs).toBe(31_000);
-    expect(handlers.SessionEnd?.timeoutMs).toBe(2_500);
-    expect(handlers.Stop?.timeoutMs).toBe(3_000);
+    expect(userHooks.handlers.PreToolUse?.timeoutMs).toBe(601_000);
+    expect(userHooks.handlers.UserPromptSubmit?.timeoutMs).toBe(31_000);
+    expect(userHooks.handlers.SessionEnd?.timeoutMs).toBe(2_500);
+    expect(userHooks.handlers.Stop?.timeoutMs).toBe(3_000);
     set = hookSet({ SessionEnd: [group([command("a", { timeout: 100 })])] });
-    expect(handlers.SessionEnd?.timeoutMs).toBe(61_000);
+    expect(userHooks.handlers.SessionEnd?.timeoutMs).toBe(61_000);
   });
 
   it("잘못된 matcher 정규식은 경고하고 맞지 않는 것으로 봅니다", async () => {

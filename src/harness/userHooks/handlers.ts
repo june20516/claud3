@@ -1,9 +1,9 @@
 /** 사용자 훅을 하네스 훅 처리기로 만든다(spec 2 6절). */
 
 import { mergeOutcomes, type HookHandler, type HookHandlers, type HookInput, type HookOutcome, type HookPoint } from "../hooks.js";
-import type { HookCommandSpec } from "../store/types.js";
-import { interpretHookResult, toHookStdin, unsupportedFieldWarning } from "./output.js";
-import { runHookCommand } from "./spawn.js";
+import { HOOK_EVENT_NAMES, type HookCommandSpec } from "../store/types.js";
+import { interpretHookResult, toHookStdin, unsupportedFieldWarning, type HookRunResult } from "./output.js";
+import { KILL_GRACE_MS, runHookCommand, signalProcessGroup, type RunHookOptions } from "./spawn.js";
 
 export interface ResolvedHookGroup {
   matcher?: string;
@@ -23,20 +23,12 @@ export interface UserHookDeps {
   onWarning: (message: string) => void;
 }
 
-const HOOK_POINTS: readonly HookPoint[] = [
-  "SessionStart",
-  "SessionEnd",
-  "UserPromptSubmit",
-  "PreToolUse",
-  "PostToolUse",
-  "PostToolUseFailure",
-  "Stop",
-  "PreCompact",
-  "SubagentStop",
-  "Notification",
-  "PermissionRequest",
-  "StopFailure",
-];
+export interface UserHookHandlers {
+  /** 분배기에 넘길 12개 지점 처리기 */
+  handlers: HookHandlers;
+  /** 실행 중인 훅(async 포함)의 프로세스 그룹에 SIGTERM, 1초 뒤에도 남았으면 SIGKILL을 보낸다 */
+  close(): Promise<void>;
+}
 
 /** Claude Code 기본 시간 제한 */
 const DEFAULT_TIMEOUT_MS = 600_000;
@@ -90,9 +82,46 @@ function matchTarget(input: HookInput): string | undefined {
   }
 }
 
-export function createUserHookHandlers(source: () => UserHookSet, deps: UserHookDeps): HookHandlers {
+/** 같은 명령인지 가르는 키(command와 args) */
+function commandKey(spec: HookCommandSpec): string {
+  return JSON.stringify([spec.command, spec.args ?? null]);
+}
+
+function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createUserHookHandlers(source: () => UserHookSet, deps: UserHookDeps): UserHookHandlers {
   const warnedFields = new Set<string>();
   const warnedMatchers = new Set<string>();
+  /** close가 abort한다. 모든 훅 실행이 이 signal에도 묶인다 */
+  const closing = new AbortController();
+  /** 실행 중인 훅의 프로세스 그룹 id와 실행 */
+  const liveGroups = new Set<number>();
+  const running = new Set<Promise<HookRunResult>>();
+
+  /** 실행을 추적하며 훅 명령을 돌린다. signal은 close와 묶은 것으로 바꿔 넘긴다 */
+  function runTracked(spec: HookCommandSpec, stdin: string, opts: RunHookOptions): Promise<HookRunResult> {
+    let pgid: number | undefined;
+    const pending = runHookCommand(spec, stdin, {
+      ...opts,
+      onSpawn: (id) => {
+        pgid = id;
+        liveGroups.add(id);
+      },
+    });
+    running.add(pending);
+    void pending.then(() => {
+      running.delete(pending);
+      if (pgid !== undefined) liveGroups.delete(pgid);
+    });
+    return pending;
+  }
 
   /** 정규식 전체 일치. 빈 값·`*`는 전부, 잘못된 정규식은 한 번 경고하고 맞지 않는 것으로 본다 */
   function matches(matcher: string | undefined, target: string | undefined): boolean {
@@ -115,14 +144,15 @@ export function createUserHookHandlers(source: () => UserHookSet, deps: UserHook
     env: Record<string, string | undefined>,
     signal: AbortSignal,
   ): Promise<HookOutcome> {
-    const result = await runHookCommand(spec, stdin, {
+    const combined = AbortSignal.any([signal, closing.signal]);
+    const result = await runTracked(spec, stdin, {
       cwd: input.cwd,
       env,
       timeoutMs: commandTimeoutMs(input.point, spec),
-      signal,
+      signal: combined,
     });
-    // 분배기가 이미 기다림을 그만둔 결과는 쓰지도 경고하지도 않는다
-    if (signal.aborted) return {};
+    // 분배기가 기다림을 그만뒀거나 닫는 중이면 결과를 쓰지도 경고하지도 않는다
+    if (combined.aborted) return {};
     const interpreted = interpretHookResult(input.point, result, spec);
     if (interpreted.warning !== undefined) deps.onWarning(interpreted.warning);
     for (const field of interpreted.unsupportedFields ?? []) {
@@ -133,13 +163,13 @@ export function createUserHookHandlers(source: () => UserHookSet, deps: UserHook
     return interpreted.outcome;
   }
 
-  /** async 훅: 기다리지 않고 결과를 버린다. 턴의 abort와는 묶지 않고 시간 제한만 둔다 */
+  /** async 훅: 기다리지 않고 결과를 버린다. 턴의 abort와는 묶지 않고 시간 제한과 close만 둔다 */
   function runDetached(input: HookInput, spec: HookCommandSpec, stdin: string, env: Record<string, string | undefined>): void {
-    void runHookCommand(spec, stdin, {
+    void runTracked(spec, stdin, {
       cwd: input.cwd,
       env,
       timeoutMs: commandTimeoutMs(input.point, spec),
-      signal: new AbortController().signal,
+      signal: closing.signal,
     });
   }
 
@@ -161,9 +191,14 @@ export function createUserHookHandlers(source: () => UserHookSet, deps: UserHook
 
         const stdin = JSON.stringify(toHookStdin(input));
         const pending: Promise<HookOutcome>[] = [];
+        // 같은 명령이 여러 그룹에 있으면 처음 것(그 그룹의 환경)만 실행한다
+        const seen = new Set<string>();
         for (const group of groups) {
           const env = set.env(group);
           for (const spec of group.hooks) {
+            const key = commandKey(spec);
+            if (seen.has(key)) continue;
+            seen.add(key);
             if (spec.async === true) runDetached(input, spec, stdin, env);
             else pending.push(runOne(input, spec, stdin, env, signal));
           }
@@ -174,6 +209,20 @@ export function createUserHookHandlers(source: () => UserHookSet, deps: UserHook
   }
 
   const handlers: HookHandlers = {};
-  for (const point of HOOK_POINTS) handlers[point] = handlerFor(point);
-  return handlers;
+  for (const point of HOOK_EVENT_NAMES) handlers[point] = handlerFor(point);
+
+  return {
+    handlers,
+    async close() {
+      const groups = [...liveGroups];
+      // 각 실행이 abort를 받아 그룹에 SIGTERM을 보낸다
+      closing.abort();
+      await Promise.all(running);
+      // SIGKILL 타이머는 앱 종료를 붙잡지 않으므로, 남은 그룹이 있으면 여기서 기다렸다가 직접 보낸다
+      const remaining = groups.filter(groupAlive);
+      if (remaining.length === 0) return;
+      await new Promise((resolve) => setTimeout(resolve, KILL_GRACE_MS));
+      for (const pgid of remaining) signalProcessGroup(pgid, "SIGKILL");
+    },
+  };
 }

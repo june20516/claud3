@@ -9,10 +9,33 @@ export interface RunHookOptions {
   env: Record<string, string | undefined>;
   timeoutMs: number;
   signal: AbortSignal;
+  /** 띄운 프로세스 그룹 id(리더 pid). 처리기가 닫을 때 끝낼 그룹을 추적한다 */
+  onSpawn?: (pgid: number) => void;
 }
 
 /** SIGTERM 뒤 SIGKILL까지 기다리는 시간 */
-const KILL_GRACE_MS = 1000;
+export const KILL_GRACE_MS = 1000;
+
+/**
+ * 리더가 끝난 뒤 출력 파이프가 닫히기를 기다리는 시간. 백그라운드 손자(`cmd &`)가 파이프를 쥐고 있으면
+ * 이 시간 뒤 모은 출력으로 결과를 정하고 그룹을 정리한다
+ */
+const PIPE_CLOSE_GRACE_MS = 1000;
+
+/** 프로세스 그룹에 신호를 보낸다. 이미 끝난 그룹이면 아무 일도 하지 않는다 */
+export function signalProcessGroup(pgid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pgid, signal);
+  } catch {
+    // 이미 끝난 그룹
+  }
+}
+
+/** 그룹에 SIGTERM을 보내고 KILL_GRACE_MS 뒤 SIGKILL을 보낸다. 타이머는 앱 종료를 붙잡지 않는다 */
+export function terminateProcessGroup(pgid: number): void {
+  signalProcessGroup(pgid, "SIGTERM");
+  setTimeout(() => signalProcessGroup(pgid, "SIGKILL"), KILL_GRACE_MS).unref();
+}
 
 /**
  * 출력은 이만큼만 모으고 나머지는 읽어서 버린다. 해석은 10,000자에서 자르지만
@@ -34,34 +57,29 @@ export function runHookCommand(spec: HookCommandSpec, stdin: string, opts: RunHo
   return new Promise((resolve) => {
     const [file, args] = spec.args ? [spec.command, spec.args] : ["sh", ["-c", spec.command]];
     const child = spawn(file, args, { cwd: opts.cwd, env: opts.env, stdio: "pipe", detached: true });
+    if (child.pid !== undefined) opts.onSpawn?.(child.pid);
 
     let stdout = "";
     let stderr = "";
     let timedOut = false;
     let settled = false;
-    let killTimer: NodeJS.Timeout | undefined;
+    let terminated = false;
+    let pipeTimer: NodeJS.Timeout | undefined;
 
     function finish(exitCode: number | null): void {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutTimer);
+      clearTimeout(pipeTimer);
       opts.signal.removeEventListener("abort", onAbort);
       resolve({ exitCode, stdout, stderr, timedOut });
     }
 
-    function killGroup(signal: NodeJS.Signals): void {
-      if (child.pid === undefined) return;
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        // 이미 끝난 그룹
-      }
-    }
-
+    /** 그룹 전체를 끝낸다. 리더가 먼저 끝나도 SIGKILL은 그대로 보내 SIGTERM을 무시한 손자까지 정리한다 */
     function terminate(): void {
-      killGroup("SIGTERM");
-      killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
-      killTimer.unref();
+      if (terminated || child.pid === undefined) return;
+      terminated = true;
+      terminateProcessGroup(child.pid);
     }
 
     function onAbort(): void {
@@ -94,13 +112,23 @@ export function runHookCommand(spec: HookCommandSpec, stdin: string, opts: RunHo
       finish(null);
     });
 
-    child.on("exit", () => {
-      if (killTimer) clearTimeout(killTimer);
-      // 끝낸 경우 그룹 밖으로 나간 손자 프로세스가 파이프를 잡고 있어도 기다리지 않는다
-      if (timedOut || opts.signal.aborted) {
-        child.stdout.destroy();
-        child.stderr.destroy();
+    function closePipes(): void {
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }
+
+    child.on("exit", (code) => {
+      // 끝낸 경우 손자 프로세스가 파이프를 잡고 있어도 기다리지 않는다
+      if (terminated) {
+        closePipes();
+        return;
       }
+      // 정상 종료인데 손자가 파이프를 쥐고 있으면 잠깐만 기다리고, 모은 출력으로 끝낸 뒤 그룹을 정리한다
+      pipeTimer = setTimeout(() => {
+        finish(code);
+        terminate();
+        closePipes();
+      }, PIPE_CLOSE_GRACE_MS);
     });
 
     child.on("close", (code) => finish(code));

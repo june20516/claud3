@@ -21,7 +21,7 @@ const HOOK_EVENT_NAME_FLAGS: Record<HookEventName, true> = {
   PermissionRequest: true,
   StopFailure: true,
 };
-const HOOK_EVENT_NAMES = Object.keys(HOOK_EVENT_NAME_FLAGS) as HookEventName[];
+export const HOOK_EVENT_NAMES: readonly HookEventName[] = Object.keys(HOOK_EVENT_NAME_FLAGS) as HookEventName[];
 
 export type ItemKind = "rulebook" | "skill" | "mcp" | "hook" | "permission" | "plugin";
 const ITEM_KINDS: readonly ItemKind[] = ["rulebook", "skill", "mcp", "hook", "permission", "plugin"];
