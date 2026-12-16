@@ -1,5 +1,6 @@
 import type { UserQuestionPrompter } from "./harness/prompts.js";
 import type { HarnessSession } from "./harness/session.js";
+import { runPermissionsCommand, runTrustCommand, type HarnessSettingsDeps } from "./harnessSettingsCommands.js";
 import { runImportFlow, runImportSessionsFlow, type ImportFlowDeps } from "./importFlow.js";
 import {
   PERMISSION_MODES,
@@ -15,7 +16,7 @@ import type { SessionListItem } from "./sessionList.js";
 import { remainingCreditUsd } from "./usageStore.js";
 import type { UsageSnapshot } from "./usageStore.js";
 
-const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship", "growth", "import"] as const;
+const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship", "growth", "import", "permissions", "trust"] as const;
 type CommandName = (typeof COMMAND_NAMES)[number];
 
 export type ParsedInput =
@@ -63,6 +64,8 @@ export interface CommandContext {
   growth?: Pick<PersonaGrowth, "report" | "undo">;
   /** /import 가져오기 흐름의 의존성. main이 하네스 저장소·소스 목록·앱 설정을 묶어 제공한다. */
   importFlow?: ImportFlowDeps;
+  /** /permissions·/trust가 보고 바꾸는 하네스 저장소와 프로젝트. main이 제공한다. */
+  harnessSettings?: HarnessSettingsDeps;
   /** 이 명령의 중단 신호. 화면이 명령마다 만들고 Esc로 abort한다. */
   commandSignal?: AbortSignal;
 }
@@ -131,6 +134,11 @@ export const HELP_TEXT = [
   "  /help            이 도움말",
   "  /import          Claude Code 등 다른 도구의 설정 가져오기",
   "  /import sessions 이 프로젝트의 Claude Code 대화 들여오기",
+  "  /permissions     지금 적용되는 권한 규칙(전역·이 프로젝트·저장소) 번호 목록",
+  "  /permissions rm <번호>  규칙 지우기 (저장소 규칙은 그 파일에서)",
+  "  /permissions global on|off  이 프로젝트에 전역 규칙 적용 여부",
+  "  /permissions new-projects ask|apply  새 프로젝트에 전역 규칙을 묻을지 바로 적용할지",
+  "  /trust [on|off]  이 프로젝트의 설정(MCP·훅·스킬·권한 규칙) 읽기 여부 보기·바꾸기",
   "  /mode            현재 권한 모드와 선택지",
   "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto, bypass)",
   "  /persona-create <이름>  인격 만들기 (캐릭터 이름·링크로 조사 가능, 조사 중 Esc로 취소(Ink 화면))",
@@ -390,6 +398,13 @@ async function runImport(context: CommandContext, argument: string): Promise<voi
   }
 }
 
+async function runHarnessSettings(context: CommandContext, name: "permissions" | "trust", argument: string): Promise<string> {
+  if (context.harnessSettings === undefined) return "이 화면에서는 권한·신뢰 설정을 쓸 수 없습니다";
+  return name === "permissions"
+    ? runPermissionsCommand(context.harnessSettings, argument)
+    : runTrustCommand(context.harnessSettings, argument);
+}
+
 /** 인자 없는 /resume. 지금 세션을 뺀 목록에서 골라 이동한다. 화면이 고르기를 지원하지 않으면 사용법을 보인다. */
 async function pickAndResume(context: CommandContext): Promise<void> {
   const { session, print, listSessions, pickSession } = context;
@@ -506,6 +521,10 @@ export async function runCommand(
       return;
     case "import":
       await runImport(context, argument);
+      return;
+    case "permissions":
+    case "trust":
+      print(await runHarnessSettings(context, command.name, argument));
       return;
   }
 }

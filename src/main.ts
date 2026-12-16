@@ -413,6 +413,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       ...(relationship === undefined ? {} : { relationship }),
       ...(growth === undefined ? {} : { growth }),
       importFlow: importDeps,
+      harnessSettings: { store: harnessStore, cwd, homeDir: homedir(), onWarning: warn },
       createConditionSheet: (name, io) =>
         createConditionSheet(name, io, {
           modelClient,
