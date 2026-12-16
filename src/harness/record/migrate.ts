@@ -38,6 +38,9 @@ export interface MigrateDeps {
   lockWaitMs?: number;
 }
 
+/** 옮기기 본체가 쓰는 의존성(어느 SDK 파일을 볼지는 따로 정한다) */
+type CoreDeps = Omit<MigrateDeps, "claudeProjectsDir">;
+
 export interface MigrateResult {
   /** 새로 옮겼거나 새 줄을 이어 붙인 세션 수 */
   migrated: number;
@@ -59,6 +62,8 @@ interface Mark {
   sdkMtimeMs?: number;
   /** 하네스가 이어 쓰기 시작한 기록. 더는 옮기지 않으므로 SDK 파일을 읽지 않는다 */
   harnessOwned?: true;
+  /** `sdk-ts`가 아닌 세션(가져오기로 고른 CLI 세션)의 entrypoint. 시작 때 옮기기는 이 세션을 건드리지 않는다 */
+  entrypoint?: string;
 }
 
 /** 표시 파일 `<configDir>/sessions/.migrated.json`의 모양 */
@@ -573,6 +578,8 @@ function parseMark(value: unknown): Mark | undefined {
   if (sdkSize !== undefined) mark.sdkSize = sdkSize;
   if (sdkMtimeMs !== undefined) mark.sdkMtimeMs = sdkMtimeMs;
   if (value.harnessOwned === true) mark.harnessOwned = true;
+  const entrypoint = stringField(value, "entrypoint");
+  if (entrypoint !== undefined) mark.entrypoint = entrypoint;
   return mark;
 }
 
@@ -644,7 +651,7 @@ function harnessOwns(record: SessionRecord, mark: Mark): boolean {
   return last === undefined || !idsOfEntry(last).includes(mark.lastEntryId);
 }
 
-function warnBrokenLines(deps: MigrateDeps, file: SdkFile, lines: (SdkLine | null)[]): void {
+function warnBrokenLines(deps: CoreDeps, file: SdkFile, lines: (SdkLine | null)[]): void {
   if (lines.includes(null)) {
     deps.onWarning(`이전 대화의 읽지 못한 줄을 건너뛰었어요 (${file.sessionId})`);
   }
@@ -655,7 +662,7 @@ function warnBrokenLines(deps: MigrateDeps, file: SdkFile, lines: (SdkLine | nul
  * 새 기록은 임시 파일에 다 쓴 뒤 rename하고, 이어 붙이기는 쓰기 한 번으로 붙인다. 실패하면 던진다.
  */
 async function writeEntries(
-  deps: MigrateDeps,
+  deps: CoreDeps,
   header: RecordHeader,
   entries: ContentEntry[],
   title: string | undefined,
@@ -689,7 +696,7 @@ function markOf(lastUuid: string, lastEntryId: string | undefined, cwd: string, 
  * 표시 뒤로 SDK 파일을 다시 읽을 필요가 없는지: 하네스가 주인이 되었거나 크기·수정 시각이 그대로이고,
  * 하네스 기록 파일도 그대로 있다(없어졌으면 처음부터 다시 옮긴다).
  */
-async function unchangedSinceMark(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<boolean> {
+async function unchangedSinceMark(deps: CoreDeps, file: SdkFile, mark: Mark): Promise<boolean> {
   if (mark.cwd === undefined) {
     return false;
   }
@@ -702,7 +709,7 @@ async function unchangedSinceMark(deps: MigrateDeps, file: SdkFile, mark: Mark):
   return deps.records.has(file.sessionId, mark.cwd);
 }
 
-async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
+async function migrateNew(deps: CoreDeps, file: SdkFile): Promise<Outcome> {
   const stamp = await stampOf(file.path);
   const allLines = await readSdkLines(file.path);
   const lines = readable(allLines);
@@ -731,7 +738,7 @@ async function migrateNew(deps: MigrateDeps, file: SdkFile): Promise<Outcome> {
 }
 
 /** 이미 옮긴 세션: 표시한 마지막 uuid 다음 줄부터 이어 붙인다 */
-async function appendNew(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<Outcome> {
+async function appendNew(deps: CoreDeps, file: SdkFile, mark: Mark): Promise<Outcome> {
   const stamp = await stampOf(file.path);
   const allLines = await readSdkLines(file.path);
   const lines = readable(allLines);
@@ -761,12 +768,13 @@ async function appendNew(deps: MigrateDeps, file: SdkFile, mark: Mark): Promise<
   return { kind: "migrated", mark: markOf(lastUuid, lastEntryOf(entries)?.id ?? mark.lastEntryId, cwd, stamp) };
 }
 
-/** 옮길 대상이 아니면(CLI 세션 등) undefined */
+/** 옮길 대상이 아니면(entrypoint가 다른 세션) undefined */
 async function migrateOne(
-  deps: MigrateDeps,
+  deps: CoreDeps,
   file: SdkFile,
   mark: Mark | undefined,
   owned: Set<string>,
+  entrypoint: string,
 ): Promise<Outcome | undefined> {
   if (mark !== undefined) {
     if (await unchangedSinceMark(deps, file, mark)) {
@@ -782,13 +790,26 @@ async function migrateOne(
   if (owned.has(file.sessionId)) {
     return { kind: "skipped" };
   }
-  if ((await firstEntrypoint(file.path)) !== SDK_ENTRYPOINT) {
+  if ((await firstEntrypoint(file.path)) !== entrypoint) {
     return undefined;
   }
   return migrateNew(deps, file);
 }
 
-async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock): Promise<MigrateResult> {
+/** 옮길 파일과 방식. 시작 때 옮기기는 앱이 만든 SDK 세션 전부, 가져오기는 사용자가 고른 CLI 세션 */
+interface MigratePlan {
+  files: SdkFile[];
+  entrypoint: string;
+  /** 고른 세션이 그 entrypoint가 아니면 실패로 센다(시작 때 옮기기는 조용히 건너뜀) */
+  selected: boolean;
+}
+
+/** 표시에 entrypoint를 남긴다(`sdk-ts`는 적지 않아 예전 표시와 같다) */
+function withEntrypoint(mark: Mark, entrypoint: string): Mark {
+  return entrypoint === SDK_ENTRYPOINT ? mark : { ...mark, entrypoint };
+}
+
+async function migrateAll(deps: CoreDeps, sessionsDir: string, lock: HeldLock, plan: MigratePlan): Promise<MigrateResult> {
   const marksPath = join(sessionsDir, MARKS_FILE);
   const marks = await readMarks(marksPath, deps.onWarning);
   const scan = await deps.records.findBySdkSessionId(marks.owners);
@@ -811,28 +832,38 @@ async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock
     }
   };
 
-  for (const file of await listSdkFiles(deps.claudeProjectsDir)) {
+  for (const file of plan.files) {
     // 처음 실행은 오래 걸릴 수 있어 세션마다 잠금을 갱신한다(다른 앱이 낡은 잠금으로 보고 치우지 않게)
     await lock.refresh();
+    const mark = marks.files.get(file.sessionId);
+    // 가져오기로 들여온 세션은 다시 고를 때만 새 줄을 잇는다(spec 2 4절)
+    if (mark !== undefined && (mark.entrypoint ?? SDK_ENTRYPOINT) !== plan.entrypoint) {
+      continue;
+    }
     let outcome: Outcome | undefined;
     try {
-      outcome = await migrateOne(deps, file, marks.files.get(file.sessionId), owned);
+      outcome = await migrateOne(deps, file, mark, owned, plan.entrypoint);
     } catch (error) {
       outcome = { kind: "failed", reason: errorText(error) };
+    }
+    if (outcome === undefined && plan.selected) {
+      outcome = { kind: "failed", reason: `${plan.entrypoint} 세션이 아니에요` };
     }
     switch (outcome?.kind) {
       case "migrated":
         result.migrated++;
-        marks.files.set(file.sessionId, outcome.mark);
+        marks.files.set(file.sessionId, withEntrypoint(outcome.mark, plan.entrypoint));
         await saveMarks();
         break;
-      case "skipped":
+      case "skipped": {
         result.skipped++;
-        if (outcome.mark !== undefined && JSON.stringify(outcome.mark) !== JSON.stringify(marks.files.get(file.sessionId))) {
-          marks.files.set(file.sessionId, outcome.mark);
+        const next = outcome.mark === undefined ? undefined : withEntrypoint(outcome.mark, plan.entrypoint);
+        if (next !== undefined && JSON.stringify(next) !== JSON.stringify(marks.files.get(file.sessionId))) {
+          marks.files.set(file.sessionId, next);
           await saveMarks();
         }
         break;
+      }
       case "failed":
         result.failed++;
         deps.onWarning(`${MIGRATE_FAILED_PREFIX} (${file.sessionId}): ${outcome.reason}`);
@@ -855,13 +886,48 @@ async function migrateAll(deps: MigrateDeps, sessionsDir: string, lock: HeldLock
  * 다른 프로세스가 옮기는 중이면(잠금) 이번에는 옮기지 않는다.
  */
 export async function migrateSdkSessions(deps: MigrateDeps): Promise<MigrateResult> {
+  return runLocked(deps, async () => ({
+    files: await listSdkFiles(deps.claudeProjectsDir),
+    entrypoint: SDK_ENTRYPOINT,
+    selected: false,
+  }));
+}
+
+async function runLocked(deps: CoreDeps, planOf: () => Promise<MigratePlan>): Promise<MigrateResult> {
   const sessionsDir = join(deps.configDir, "sessions");
   try {
     // withFileLock이 잠금 폴더의 부모(sessionsDir)를 만든다
     const lockOptions = deps.lockWaitMs === undefined ? {} : { waitMs: deps.lockWaitMs };
-    return await withFileLock(join(sessionsDir, LOCK_BASE), (lock) => migrateAll(deps, sessionsDir, lock), "이전 대화 옮기기", lockOptions);
+    return await withFileLock(
+      join(sessionsDir, LOCK_BASE),
+      async (lock) => migrateAll(deps, sessionsDir, lock, await planOf()),
+      "이전 대화 옮기기",
+      lockOptions,
+    );
   } catch (error) {
     deps.onWarning(`이번에는 이전 대화를 옮기지 않았어요: ${errorText(error)}`);
     return { migrated: 0, skipped: 0, failed: 0 };
   }
+}
+
+export interface MigrateSelectedParams extends CoreDeps {
+  /** 고른 세션 파일(`~/.claude/projects/<키>/<세션 id>.jsonl`) */
+  files: { sessionId: string; path: string }[];
+  /** 고른 세션의 entrypoint(`cli`). 다르면 그 세션은 실패로 센다 */
+  entrypoint: string;
+}
+
+/**
+ * 고른 세션만 하네스 기록으로 옮긴다(spec 2 4절 "CLI 세션 가져오기"). 시작 때 옮기기와 같은 잠금·표시 파일을 쓰고,
+ * 이미 들여온 세션은 표시한 마지막 줄 뒤에 생긴 줄만 이어 붙인다.
+ */
+export async function migrateSelectedSessions(params: MigrateSelectedParams): Promise<MigrateResult> {
+  const { files, entrypoint, ...deps } = params;
+  return runLocked(deps, async () => ({ files, entrypoint, selected: true }));
+}
+
+/** 가져오기로 들여온 세션 id(표시 파일 기준). 목록의 "이미 들여옴" 표시에 쓴다 */
+export async function importedSessionIds(configDir: string, entrypoint: string): Promise<Set<string>> {
+  const marks = await readMarks(join(configDir, "sessions", MARKS_FILE), () => undefined);
+  return new Set([...marks.files].filter(([, mark]) => mark.entrypoint === entrypoint).map(([sessionId]) => sessionId));
 }

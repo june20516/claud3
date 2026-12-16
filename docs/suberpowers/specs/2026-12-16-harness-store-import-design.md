@@ -51,6 +51,7 @@ harness/
   AGENTS.md                    전역 룰북
   rules/                       전역 룰북이 `@경로`로 부르는 파일(가져온 것)
   imports/<소스 id>.md          소스별 마지막으로 가져온 룰북 원문(합치기 기준)
+  imports/<소스 id>.permissions.json  소스별 마지막으로 가져온 권한 규칙·모드(앱 지문·빠진 규칙 정리 기준)
   skills/<이름>/SKILL.md         스킬(가져온 것, 직접 만든 것)
   mcp.json                     { "mcpServers": { "<이름>": { … } } }
   hooks.json                   { "hooks": { "<이벤트>": [ { "matcher": "…", "hooks": [ { "type": "command", "command": "…", "timeout": 60 } ] } ] } }

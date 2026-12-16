@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { withFileLock } from "./harness/fileLock.js";
+import { writeFileAtomic } from "./harness/store/jsonFile.js";
 import { isDateKey } from "./persona/condition/dates.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
@@ -128,6 +130,37 @@ function readRulebookNames(value: unknown, filePath: string, warnings: string[])
     }
   }
   return [...names];
+}
+
+/**
+ * `<설정 디렉터리>/config.json`의 키를 바꾼다. 다른 키는 그대로 두고, 값이 undefined인 키는 지운다.
+ * 파일이 없으면 만들고, JSON이 깨졌거나 객체가 아니면 손으로 고칠 수 있게 덮어쓰지 않고 던진다.
+ */
+export async function writeUserConfig(patch: Partial<UserConfig>, dir: string = configDir()): Promise<void> {
+  const filePath = join(dir, CONFIG_FILE_NAME);
+  await withFileLock(
+    filePath,
+    async () => {
+      let current: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(await readFile(filePath, "utf8"));
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          throw new Error(`${filePath}이 JSON 객체가 아니라 저장하지 않았습니다`);
+        }
+        current = { ...(parsed as Record<string, unknown>) };
+      } catch (error) {
+        if (!isErrorWithCode(error, "ENOENT")) {
+          throw error instanceof SyntaxError ? new Error(`${filePath}이 깨져 있어 저장하지 않았습니다: ${error.message}`) : error;
+        }
+      }
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete current[key];
+        else current[key] = value;
+      }
+      await writeFileAtomic(filePath, `${JSON.stringify(current, null, 2)}\n`);
+    },
+    filePath,
+  );
 }
 
 /** 시작 권한 모드: 실행 옵션 → 앱 설정 → default. Claude Code 설정은 읽지 않는다 */

@@ -199,6 +199,38 @@ export function findImportSpecs(text: string): string[] {
 }
 
 /**
+ * 글에 적힌 `@경로`의 경로 부분을 `replace`가 돌려준 글로 바꾼다(undefined면 그대로).
+ * `findImportSpecs`와 같이 코드 블록과 인라인 코드 안은 건드리지 않는다. 가져오기가 참조 경로를 옮길 때 쓴다.
+ */
+export function mapImportSpecs(text: string, replace: (spec: string) => string | undefined): string {
+  let openFence: string | undefined;
+  const result: string[] = [];
+  for (const line of text.split("\n")) {
+    const fence = fenceOf(line);
+    if (openFence !== undefined) {
+      if (fence !== undefined && fence[0] === openFence[0] && fence.length >= openFence.length) openFence = undefined;
+      result.push(line);
+      continue;
+    }
+    if (fence !== undefined) {
+      openFence = fence;
+      result.push(line);
+      continue;
+    }
+    const codeRanges = inlineCodeRanges(line);
+    result.push(
+      line.replace(IMPORT_PATTERN, (whole: string, lead: string, spec: string, offset: number) => {
+        const start = offset + lead.length;
+        if (codeRanges.some(([from, to]) => start >= from && start < to)) return whole;
+        const next = replace(spec);
+        return next === undefined ? whole : `${lead}@${next}`;
+      }),
+    );
+  }
+  return result.join("\n");
+}
+
+/**
  * 룰북 글의 `@경로`를 그 파일 내용으로 바꾼다. 경로는 baseDir 기준(`~/`·절대 경로 포함).
  * 코드 블록과 인라인 코드 안은 펼치지 않고, 없는 파일은 그대로 둔다(읽기 오류는 경고). 깊이 5까지 펼친다.
  */

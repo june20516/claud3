@@ -33,8 +33,12 @@ export interface HarnessStore {
   writeRulebook(text: string): Promise<void>;
   readMcp(): Promise<McpFile>;
   writeMcp(file: McpFile): Promise<void>;
+  /** 잠금 안에서 디스크를 다시 읽고 바꿔 쓴다. 파일이 깨져 있으면 덮어쓰지 않고 던진다 */
+  updateMcp(update: (previous: McpFile) => McpFile): Promise<McpFile>;
   readHooks(): Promise<HooksFile>;
   writeHooks(file: HooksFile): Promise<void>;
+  /** 잠금 안에서 디스크를 다시 읽고 바꿔 쓴다. 파일이 깨져 있으면 덮어쓰지 않고 던진다 */
+  updateHooks(update: (previous: HooksFile) => HooksFile): Promise<HooksFile>;
   readPermissions(): Promise<PermissionsFile>;
   writePermissions(file: PermissionsFile): Promise<void>;
   /** 잠금 안에서 디스크를 다시 읽고 바꿔 쓴다. 파일이 깨져 있으면 덮어쓰지 않고 던진다 */
@@ -79,7 +83,8 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
       warned.add(path);
       for (const message of result.warnings) onWarning(message);
     }
-    return result;
+    // 파일이 없으면 `empty` 상수 자체가 오므로, 부르는 쪽이 고쳐도 상수가 바뀌지 않게 복사해 준다
+    return { ...result, value: structuredClone(result.value) };
   }
 
   async function read<T>(
@@ -147,8 +152,10 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
     },
     readMcp: () => read(paths.mcp, validateMcpFile, EMPTY_MCP),
     writeMcp: (file) => write(paths.mcp, file),
+    updateMcp: (change) => update(paths.mcp, validateMcpFile, EMPTY_MCP, change),
     readHooks: () => read(paths.hooks, validateHooksFile, EMPTY_HOOKS),
     writeHooks: (file) => write(paths.hooks, file),
+    updateHooks: (change) => update(paths.hooks, validateHooksFile, EMPTY_HOOKS, change),
     readPermissions: () => read(paths.permissions, validatePermissionsFile, EMPTY_PERMISSIONS),
     writePermissions: (file) => write(paths.permissions, file),
     updatePermissions: (change) => update(paths.permissions, validatePermissionsFile, EMPTY_PERMISSIONS, change),

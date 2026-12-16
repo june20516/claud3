@@ -1,0 +1,305 @@
+/**
+ * 가져오기 항목 상태 (spec 2 4절 "항목 상태"): `sources.json`의 기록과 소스·앱의 지금 지문으로 정한다.
+ * 앱 지문은 가져올 때 쓴 모양 그대로 다시 내므로, 가져온 직후에는 소스 지문과 같아 `same`이 된다.
+ */
+import { readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
+import type { SelectablePermissionMode } from "../../permissionModes.js";
+import { hookItemName } from "../config/resolve.js";
+import { isRecord } from "../guards.js";
+import { isMissingFile } from "../store/jsonFile.js";
+import type { HarnessStore } from "../store/store.js";
+import {
+  HOOK_EVENT_NAMES,
+  parseRuleLists,
+  type HookEventName,
+  type HookMatcherGroup,
+  type HooksFile,
+  type McpFile,
+  type PermissionsFile,
+  type RuleLists,
+  type SourceRecord,
+  type SourcesFile,
+} from "../store/types.js";
+import { fingerprintDir, fingerprintJson } from "./fingerprint.js";
+import type { DetectResult, ImportSource, SourceItem } from "./types.js";
+
+export type ItemStatus = "new" | "sourceChanged" | "appChanged" | "bothChanged" | "sourceGone" | "same";
+
+export interface ScannedItemStatus {
+  item: SourceItem;
+  status: ItemStatus;
+  /** 다시 묻지 않기: 기록한 소스 지문이 지금과 같은 동안만 참 */
+  ignored: boolean;
+  /** 이 항목의 기록(있으면) */
+  record?: SourceRecord;
+}
+
+export interface SourceScan {
+  source: ImportSource;
+  detect: DetectResult;
+  items: ScannedItemStatus[];
+  /** 기록은 있는데 소스 목록에 없는 항목(소스에서 사라짐) */
+  gone: SourceRecord[];
+  /** 어댑터가 던졌으면 그 이유. 이때 items·gone은 비어 있다(사라짐으로 보지 않는다) */
+  error?: string;
+}
+
+/**
+ * 앱 설정의 기본 권한 모드 읽기·쓰기. 하네스는 `src/userConfig.ts`(persona를 import함)를 import하지 않으므로
+ * 조립하는 쪽이 넣어 준다.
+ */
+export interface AppSettingsAccess {
+  readPermissionMode(): Promise<SelectablePermissionMode | undefined>;
+  writePermissionMode(mode: SelectablePermissionMode): Promise<void>;
+}
+
+export interface ScanSourcesParams {
+  sources: ImportSource[];
+  store: HarnessStore;
+  appSettings: AppSettingsAccess;
+}
+
+/** 가져온 적 없는 기록(다시 묻지 않기만 고른 항목)의 지문 */
+export const NEVER_IMPORTED = "";
+/** 사라진 항목을 "그대로 두기"로 고른 기록의 `ignored` 지문. 실제 소스 지문은 비지 않으므로 겹치지 않는다 */
+export const KEPT_AFTER_GONE = "";
+
+export function recordKey(sourceId: string, itemId: string): string {
+  return `${sourceId}:${itemId}`;
+}
+
+/** 플러그인 하위 항목(스킬·MCP·훅) 기록. 소스 목록의 항목이 아니라 플러그인 기록을 따라간다 */
+export function isPluginSubRecord(record: SourceRecord): boolean {
+  return record.kind !== "plugin" && record.name.startsWith("plugin:");
+}
+
+/** 소스 항목 하나의 기록: 같은 출처·종류·이름(R57·R62: name은 소스 안에서 유일하고 안정됨) */
+export function findRecord(
+  file: SourcesFile,
+  sourceId: string,
+  kind: SourceItem["kind"],
+  name: string,
+): { key: string; record: SourceRecord } | undefined {
+  for (const [key, record] of Object.entries(file.items)) {
+    if (record.source === sourceId && record.kind === kind && record.name === name && !isPluginSubRecord(record)) {
+      return { key, record };
+    }
+  }
+  return undefined;
+}
+
+/** 소스별 마지막으로 가져온 룰북 원문(합치기 기준) */
+export function rulebookImportPath(store: HarnessStore, sourceId: string): string {
+  return join(store.paths.importsDir, `${sourceId}.md`);
+}
+
+/** 소스별 마지막으로 가져온 권한 규칙. 권한 파일은 여러 출처를 합친 것이라 가져온 몫을 따로 둔다 */
+export function permissionImportPath(store: HarnessStore, sourceId: string): string {
+  return join(store.paths.importsDir, `${sourceId}.permissions.json`);
+}
+
+export interface PermissionSnapshot {
+  lists: RuleLists;
+  defaultMode?: SelectablePermissionMode;
+}
+
+export async function readPermissionSnapshot(store: HarnessStore, sourceId: string): Promise<PermissionSnapshot | undefined> {
+  let text: string;
+  try {
+    text = await readFile(permissionImportPath(store, sourceId), "utf8");
+  } catch (error) {
+    if (isMissingFile(error)) return undefined;
+    throw error;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(value) || !isRecord(value.lists)) return undefined;
+  const lists = parseRuleLists(value.lists, "가져온 권한 규칙", []);
+  const mode = value.defaultMode;
+  const snapshot: PermissionSnapshot = { lists };
+  if (mode === "default" || mode === "acceptEdits" || mode === "plan" || mode === "auto" || mode === "bypass") {
+    snapshot.defaultMode = mode;
+  }
+  return snapshot;
+}
+
+/** 가져온 권한 규칙 중 앱에 남은 것과 앱 모드로 낸 지문. 그대로면 가져올 때의 소스 지문과 같다 */
+export function permissionAppFingerprint(
+  snapshot: PermissionSnapshot,
+  app: RuleLists,
+  mode: SelectablePermissionMode | undefined,
+): string {
+  const kept: RuleLists = {
+    allow: snapshot.lists.allow.filter((rule) => app.allow.includes(rule)),
+    ask: snapshot.lists.ask.filter((rule) => app.ask.includes(rule)),
+    deny: snapshot.lists.deny.filter((rule) => app.deny.includes(rule)),
+  };
+  const defaultMode = snapshot.defaultMode === undefined ? null : (mode ?? null);
+  return fingerprintJson({ lists: kept, defaultMode });
+}
+
+/** 훅 항목 이름(`<이벤트>/<matcher>/<명령 앞 40자>`, 겹치면 `#n`) → 이벤트 */
+export function hookEventOf(name: string): HookEventName | undefined {
+  const event = name.slice(0, name.indexOf("/"));
+  return HOOK_EVENT_NAMES.find((candidate) => candidate === event);
+}
+
+/**
+ * 기록 이름으로 앱 `hooks.json`의 그룹을 찾는다. 지문이 기록과 같은 그룹이 먼저이고,
+ * 없으면 이름이 같은 그룹 중 `#n`번째(어댑터가 같은 이름에 붙인 순번)다.
+ */
+export function locateHookGroup(
+  file: HooksFile,
+  name: string,
+  fingerprint: string,
+): { event: HookEventName; index: number } | undefined {
+  const event = hookEventOf(name);
+  if (!event) return undefined;
+  const groups = file.hooks[event] ?? [];
+  const suffix = /#(\d+)$/.exec(name);
+  const base = suffix ? name.slice(0, suffix.index) : name;
+  const nth = suffix ? Number(suffix[1]) : 1;
+  const named = (group: HookMatcherGroup) => {
+    const groupName = hookItemName(event, group);
+    return groupName === name || groupName === base;
+  };
+  const exact = groups.findIndex((group) => named(group) && fingerprintJson({ event, group }) === fingerprint);
+  if (exact >= 0) return { event, index: exact };
+  const sameBase = groups.flatMap((group, index) => (hookItemName(event, group) === base ? [index] : []));
+  const index = sameBase[nth - 1];
+  return index === undefined ? undefined : { event, index };
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** 한 번 훑는 동안 앱 파일을 한 번씩만 읽는다 */
+export function createAppReader(store: HarnessStore, appSettings: AppSettingsAccess) {
+  let mcp: Promise<McpFile> | undefined;
+  let hooks: Promise<HooksFile> | undefined;
+  let permissions: Promise<PermissionsFile> | undefined;
+  let mode: Promise<SelectablePermissionMode | undefined> | undefined;
+
+  /** 기록이 가리키는 앱 항목의 지금 지문. 앱에 없으면 빈 글 */
+  async function appFingerprint(record: SourceRecord): Promise<string> {
+    switch (record.kind) {
+      case "skill": {
+        const dir = join(store.paths.skillsDir, record.name);
+        return (await isDirectory(dir)) ? fingerprintDir(dir) : "";
+      }
+      case "mcp": {
+        const server = (await (mcp ??= store.readMcp())).mcpServers[record.name];
+        return server ? fingerprintJson(server) : "";
+      }
+      case "hook": {
+        const file = await (hooks ??= store.readHooks());
+        const found = locateHookGroup(file, record.name, record.appFingerprint);
+        const group = found ? file.hooks[found.event]?.[found.index] : undefined;
+        return found && group ? fingerprintJson({ event: found.event, group }) : "";
+      }
+      case "permission": {
+        const snapshot = await readPermissionSnapshot(store, record.source);
+        if (!snapshot) return "";
+        const app = await (permissions ??= store.readPermissions());
+        return permissionAppFingerprint(snapshot, app, await (mode ??= appSettings.readPermissionMode()));
+      }
+      case "plugin":
+        return (await isDirectory(join(store.paths.vendorDir, record.appFingerprint))) ? record.appFingerprint : "";
+      case "rulebook":
+        // 룰북은 여러 소스를 합친 파일이라 앱 지문으로 판정하지 않는다
+        return record.appFingerprint;
+    }
+  }
+
+  return { appFingerprint };
+}
+
+type AppReader = ReturnType<typeof createAppReader>;
+
+async function statusOf(item: SourceItem, record: SourceRecord | undefined, reader: AppReader): Promise<ItemStatus> {
+  if (!record || record.importedFingerprint === NEVER_IMPORTED) return "new";
+  const sourceChanged = item.fingerprint !== record.importedFingerprint;
+  // 룰북은 소스 원문(+참조 파일)과 마지막으로 가져온 것만 비교한다
+  if (record.kind === "rulebook") return sourceChanged ? "sourceChanged" : "same";
+  const appChanged = (await reader.appFingerprint(record)) !== record.importedFingerprint;
+  if (sourceChanged && appChanged) return "bothChanged";
+  if (sourceChanged) return "sourceChanged";
+  if (appChanged) return "appChanged";
+  return "same";
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function scanOne(source: ImportSource, file: SourcesFile, reader: AppReader): Promise<SourceScan> {
+  let detect: DetectResult = { installed: false };
+  let listed: SourceItem[];
+  try {
+    detect = await source.detect();
+    listed = await source.listItems();
+  } catch (error) {
+    // 그 소스만 읽지 못함. 항목을 사라짐으로 보면 앱 항목을 지우라고 묻게 된다
+    return { source, detect, items: [], gone: [], error: errorText(error) };
+  }
+
+  const items: ScannedItemStatus[] = [];
+  const matched = new Set<string>();
+  for (const item of listed) {
+    if (item.kind === "session") continue;
+    const found = findRecord(file, source.id, item.kind, item.name);
+    if (found) matched.add(found.key);
+    const record = found?.record;
+    const status = await statusOf(item, record, reader);
+    const ignored = record?.ignored !== undefined && record.ignored.fingerprint === item.fingerprint;
+    items.push(record ? { item, status, ignored, record } : { item, status, ignored });
+  }
+
+  const gone = Object.entries(file.items)
+    .filter(
+      ([key, record]) =>
+        record.source === source.id &&
+        !matched.has(key) &&
+        !isPluginSubRecord(record) &&
+        record.importedFingerprint !== NEVER_IMPORTED,
+    )
+    .map(([, record]) => record);
+  return { source, detect, items, gone };
+}
+
+/** 소스마다 항목 상태를 정한다. 어댑터 예외는 그 소스만 `error`로 둔다 */
+export async function scanSources({ sources, store, appSettings }: ScanSourcesParams): Promise<SourceScan[]> {
+  const file = await store.readSources();
+  const reader = createAppReader(store, appSettings);
+  const scans: SourceScan[] = [];
+  for (const source of sources) {
+    try {
+      scans.push(await scanOne(source, file, reader));
+    } catch (error) {
+      scans.push({ source, detect: { installed: false }, items: [], gone: [], error: errorText(error) });
+    }
+  }
+  return scans;
+}
+
+const PENDING: readonly ItemStatus[] = ["new", "sourceChanged", "bothChanged"];
+
+/** 물어볼 것: 가져올 수 있는 new·sourceChanged·bothChanged와 사라짐 중 다시 묻지 않기가 아닌 것 */
+export function pendingCount(scans: SourceScan[]): number {
+  let count = 0;
+  for (const scan of scans) {
+    count += scan.items.filter((entry) => entry.item.importable && !entry.ignored && PENDING.includes(entry.status)).length;
+    count += scan.gone.filter((record) => record.ignored?.fingerprint !== KEPT_AFTER_GONE).length;
+  }
+  return count;
+}
