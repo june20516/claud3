@@ -25,6 +25,12 @@ import {
 import { fingerprintDir, fingerprintJson } from "../fingerprint.js";
 import type { DetectResult, ImportPayload, ImportSource, SourceItem } from "../types.js";
 
+export interface ClaudeCodeSourceOptions {
+  homeDir: string;
+  /** 항목을 만들되 일부를 버린 경우의 경고(예: 권한 목록이 글 배열이 아님). `listItems` 때만 낸다 */
+  onWarning?: (message: string) => void;
+}
+
 export interface ClaudeCodeSource extends ImportSource {
   listSessions(cwd: string): Promise<SourceItem[]>;
 }
@@ -34,6 +40,8 @@ const UNSUPPORTED_EVENT_REASON = "지원하지 않는 훅 이벤트";
 const MALFORMED_HOOK_REASON = "모양이 맞지 않는 훅";
 const MALFORMED_MCP_REASON = "모양이 맞지 않는 MCP 서버";
 const PLUGIN_NOT_FOUND_REASON = "설치 폴더를 찾지 못함";
+const PLUGIN_PROJECT_ONLY_REASON = "프로젝트 범위로만 설치된 플러그인";
+const PLUGIN_DUPLICATE_REASON = "같은 이름의 플러그인이 이미 있습니다";
 
 const CLI_ENTRYPOINT = "cli";
 const SESSION_ID_PREFIX = "session:";
@@ -54,7 +62,34 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-/** JSON 객체 파일. 없거나 깨졌거나 객체가 아니면 undefined */
+function errorReason(error: unknown): string {
+  if (error instanceof Error && "code" in error && typeof error.code === "string") return error.code;
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Claude Code 설정 파일(`settings.json`·`~/.claude.json`). 없으면 undefined, 그 밖(읽기 오류·깨진 JSON·객체 아님)은
+ * 이유를 담아 던진다. 빈 값으로 보면 그 항목들이 "소스에서 사라짐"이 되기 때문이다(spec 2 8절: 그 소스만 "읽지 못함")
+ */
+async function readSettingsFile(path: string): Promise<Record<string, unknown> | undefined> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw new Error(`${path}을 읽지 못했습니다: ${errorReason(error)}`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${path}이 올바른 JSON이 아닙니다: ${errorReason(error)}`);
+  }
+  if (!isRecord(value)) throw new Error(`${path}이 JSON 객체가 아닙니다`);
+  return value;
+}
+
+/** 플러그인 쪽 JSON 객체 파일. 없거나 깨졌거나 객체가 아니면 undefined(다른 위치로 넘어간다) */
 async function readJsonRecord(path: string): Promise<Record<string, unknown> | undefined> {
   const text = await readTextOrWarn(path);
   if (text === undefined) return undefined;
@@ -101,25 +136,22 @@ function hookName(event: string, raw: unknown): string {
   const first = isRecord(raw) && Array.isArray(raw.hooks) ? raw.hooks[0] : undefined;
   const display: HookMatcherGroup = { hooks: [{ type: "command", command: describeHook(first) }] };
   if (matcher !== undefined) display.matcher = matcher;
-  const known = HOOK_EVENT_NAMES.find((candidate) => candidate === event);
-  if (known) return hookItemName(known, display);
-  // 이벤트 자리만 바꾼다(이름 규칙은 hookItemName 하나에 둔다)
-  const placeholder: HookEventName = "Stop";
-  return event + hookItemName(placeholder, display).slice(placeholder.length);
+  return hookItemName(event, display);
 }
 
 function scanHooks(settings: Record<string, unknown>): ScannedItem[] {
   if (!isRecord(settings.hooks)) return [];
   const scanned: ScannedItem[] = [];
-  const usedIds = new Set<string>();
+  const usedNames = new Set<string>();
   for (const [event, groups] of Object.entries(settings.hooks)) {
     if (!Array.isArray(groups)) continue;
     for (const raw of groups) {
-      const name = hookName(event, raw);
-      // 이름이 같은 그룹은 나온 순서대로 `#2`, `#3`을 붙인다
-      let id = `hook:${name}`;
-      for (let count = 2; usedIds.has(id); count += 1) id = `hook:${name}#${count}`;
-      usedIds.add(id);
+      // 이름이 같은 그룹은 나온 순서대로 이름과 id에 `#2`, `#3`을 붙인다(소스 안에서 name이 겹치지 않게, R57)
+      const baseName = hookName(event, raw);
+      let name = baseName;
+      for (let count = 2; usedNames.has(name); count += 1) name = `${baseName}#${count}`;
+      usedNames.add(name);
+      const id = `hook:${name}`;
       const known = HOOK_EVENT_NAMES.find((candidate) => candidate === event);
       if (!known) {
         scanned.push(notImportable(id, "hook", name, raw, UNSUPPORTED_EVENT_REASON));
@@ -220,9 +252,10 @@ function convertDefaultMode(value: unknown): SelectablePermissionMode | undefine
   }
 }
 
-function scanPermissions(settings: Record<string, unknown>): ScannedItem[] {
+/** 글 배열이 아닌 목록은 비우고 그 경고를 `warnings`에 담는다 */
+function scanPermissions(settings: Record<string, unknown>, warnings: string[]): ScannedItem[] {
   if (!isRecord(settings.permissions)) return [];
-  const raw = parseRuleLists(settings.permissions, "settings.json permissions", []);
+  const raw = parseRuleLists(settings.permissions, "Claude Code settings.json의 permissions", warnings);
   const lists: RuleLists = {
     allow: raw.allow.map(rewriteSettingsPath),
     ask: raw.ask.map(rewriteSettingsPath),
@@ -253,12 +286,16 @@ interface PluginLocation {
   version: string;
 }
 
-/** `installed_plugins.json`의 항목(v1은 객체, v2는 배열이고 user 범위를 먼저 쓴다) */
-function installedEntry(raw: unknown): Record<string, unknown> | undefined {
+/**
+ * `installed_plugins.json`의 항목. v1은 객체 그대로, v2는 배열에서 user 범위 설치만 쓴다(R58).
+ * v2에 설치는 있지만 user 범위가 없으면 `"projectOnly"`
+ */
+function installedEntry(raw: unknown): Record<string, unknown> | "projectOnly" | undefined {
   if (isRecord(raw)) return raw;
   if (!Array.isArray(raw)) return undefined;
   const entries = raw.filter(isRecord);
-  return entries.find((entry) => entry.scope === "user") ?? entries[0];
+  if (entries.length === 0) return undefined;
+  return entries.find((entry) => entry.scope === "user") ?? "projectOnly";
 }
 
 /** `plugins/cache/<마켓>/<이름>/<버전>/` 중 수정 시각이 가장 최근인 것 */
@@ -290,8 +327,9 @@ async function findPlugin(
   key: string,
   name: string,
   market: string | undefined,
-): Promise<PluginLocation | undefined> {
+): Promise<PluginLocation | { reason: string }> {
   const entry = installedEntry(installed?.[key]);
+  if (entry === "projectOnly") return { reason: PLUGIN_PROJECT_ONLY_REASON };
   if (entry && typeof entry.installPath === "string" && (await isDirectory(entry.installPath))) {
     const manifest = await readJsonRecord(join(entry.installPath, ".claude-plugin", "plugin.json"));
     const version =
@@ -302,7 +340,8 @@ async function findPlugin(
           : basename(entry.installPath);
     return { dir: entry.installPath, version };
   }
-  return market === undefined ? undefined : latestCachedVersion(claudeDir, market, name);
+  const cached = market === undefined ? undefined : await latestCachedVersion(claudeDir, market, name);
+  return cached ?? { reason: PLUGIN_NOT_FOUND_REASON };
 }
 
 /** 플러그인 설정 값: 객체면 그대로, 문자열이면 플러그인 폴더 기준 JSON 파일 */
@@ -335,15 +374,22 @@ async function scanPlugins(claudeDir: string, settings: Record<string, unknown>)
   const installed = await readJsonRecord(join(claudeDir, "plugins", "installed_plugins.json"));
   const installedPlugins = isRecord(installed?.plugins) ? installed.plugins : undefined;
   const scanned: ScannedItem[] = [];
+  const seenNames = new Set<string>();
   for (const [key, enabled] of Object.entries(settings.enabledPlugins)) {
     if (enabled !== true) continue;
     const at = key.lastIndexOf("@");
     const name = at > 0 ? key.slice(0, at) : key;
     const market = at > 0 ? key.slice(at + 1) : undefined;
     const id = `plugin:${key}`;
+    // 복사본 폴더·기록 이름이 플러그인 이름 기준이라, 마켓만 다른 같은 이름은 처음 것만 가져온다(R58)
+    if (seenNames.has(name)) {
+      scanned.push(notImportable(id, "plugin", name, key, PLUGIN_DUPLICATE_REASON));
+      continue;
+    }
+    seenNames.add(name);
     const location = await findPlugin(claudeDir, installedPlugins, key, name, market);
-    if (!location) {
-      scanned.push(notImportable(id, "plugin", name, key, PLUGIN_NOT_FOUND_REASON));
+    if ("reason" in location) {
+      scanned.push(notImportable(id, "plugin", name, key, location.reason));
       continue;
     }
     scanned.push({
@@ -464,28 +510,45 @@ async function scanSessions(claudeDir: string, key: string): Promise<ScannedItem
 
 // ---------- 어댑터 ----------
 
-export function createClaudeCodeSource(options: { homeDir: string }): ClaudeCodeSource {
+export function createClaudeCodeSource(options: ClaudeCodeSourceOptions): ClaudeCodeSource {
   const homeDir = options.homeDir;
   const claudeDir = join(homeDir, ".claude");
 
-  async function scanAll(): Promise<ScannedItem[]> {
+  async function readSettings(): Promise<Record<string, unknown>> {
+    return (await readSettingsFile(join(claudeDir, "settings.json"))) ?? {};
+  }
+
+  async function readClaudeJson(): Promise<Record<string, unknown> | undefined> {
+    return readSettingsFile(join(homeDir, ".claude.json"));
+  }
+
+  async function scanAll(warnings: string[]): Promise<ScannedItem[]> {
     if (!(await isDirectory(claudeDir))) return [];
-    const settings = (await readJsonRecord(join(claudeDir, "settings.json"))) ?? {};
-    const claudeJson = await readJsonRecord(join(homeDir, ".claude.json"));
+    const settings = await readSettings();
+    const claudeJson = await readClaudeJson();
     return [
       ...(await scanRulebook(claudeDir, homeDir)),
       ...(await scanSkills(claudeDir)),
       ...scanMcp(claudeJson),
       ...scanHooks(settings),
-      ...scanPermissions(settings),
+      ...scanPermissions(settings, warnings),
       ...(await scanPlugins(claudeDir, settings)),
     ];
   }
 
-  async function scanFor(itemId: string): Promise<ScannedItem[]> {
-    if (!itemId.startsWith(SESSION_ID_PREFIX)) return scanAll();
-    const key = itemId.slice(SESSION_ID_PREFIX.length).split("/")[0] ?? "";
-    return scanSessions(claudeDir, key);
+  /** 항목 id의 종류만 훑는다(readItem마다 전체를 다시 훑지 않게) */
+  async function scanKindOf(itemId: string): Promise<ScannedItem[]> {
+    if (itemId === "rulebook") return scanRulebook(claudeDir, homeDir);
+    if (itemId === "permission") return scanPermissions(await readSettings(), []);
+    if (itemId.startsWith("skill:")) return scanSkills(claudeDir);
+    if (itemId.startsWith("mcp:")) return scanMcp(await readClaudeJson());
+    if (itemId.startsWith("hook:")) return scanHooks(await readSettings());
+    if (itemId.startsWith("plugin:")) return scanPlugins(claudeDir, await readSettings());
+    if (itemId.startsWith(SESSION_ID_PREFIX)) {
+      const key = itemId.slice(SESSION_ID_PREFIX.length).split("/")[0] ?? "";
+      return scanSessions(claudeDir, key);
+    }
+    return [];
   }
 
   return {
@@ -497,11 +560,14 @@ export function createClaudeCodeSource(options: { homeDir: string }): ClaudeCode
     },
 
     async listItems(): Promise<SourceItem[]> {
-      return (await scanAll()).map((scanned) => scanned.item);
+      const warnings: string[] = [];
+      const items = (await scanAll(warnings)).map((scanned) => scanned.item);
+      for (const warning of warnings) options.onWarning?.(warning);
+      return items;
     },
 
     async readItem(itemId: string): Promise<ImportPayload> {
-      const scanned = (await scanFor(itemId)).find((candidate) => candidate.item.id === itemId);
+      const scanned = (await scanKindOf(itemId)).find((candidate) => candidate.item.id === itemId);
       if (!scanned) throw new Error(`Claude Code에 "${itemId}" 항목이 없습니다`);
       if (!scanned.read) throw new Error(`"${itemId}" 항목은 가져올 수 없습니다: ${scanned.item.reason ?? ""}`);
       return scanned.read();

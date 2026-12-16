@@ -92,8 +92,11 @@ function recordOrigin(recordName: string): { origin: string; name: string } {
   return { origin: "app", name: recordName };
 }
 
-/** 훅 항목 이름(spec 2절): `<이벤트>/<matcher>/<첫 명령 앞 40자>` */
-export function hookItemName(event: HookPoint, group: HookMatcherGroup): string {
+/**
+ * 훅 항목 이름(spec 2절): `<이벤트>/<matcher>/<첫 명령 앞 40자>`.
+ * 이벤트는 글로 받는다: 가져오기 목록이 앱이 모르는 이벤트의 항목도 같은 규칙으로 짓는다
+ */
+export function hookItemName(event: string, group: HookMatcherGroup): string {
   const command = group.hooks[0]?.command ?? "";
   return `${event}/${group.matcher ?? ""}/${[...command].slice(0, 40).join("")}`;
 }

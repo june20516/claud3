@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,6 +6,9 @@ import { fingerprintDir, fingerprintJson, fingerprintText } from "../src/harness
 import { createClaudeCodeSource } from "../src/harness/import/sources/claudeCode.js";
 import { allSources } from "../src/harness/import/sources/index.js";
 import type { SourceItem } from "../src/harness/import/types.js";
+
+/** root는 chmod 000 파일도 읽으므로 권한 오류 테스트를 건너뛴다 */
+const runningAsRoot = process.getuid?.() === 0;
 
 let home: string;
 let claudeDir: string;
@@ -134,7 +137,6 @@ describe("Claude Code 항목", () => {
 
   it("룰북은 원문과 @ 참조 파일을 읽는다(코드 안·없는 파일은 뺀다)", async () => {
     const source = createClaudeCodeSource({ homeDir: home });
-    const items = await source.listItems();
     expect(await source.readItem("rulebook")).toEqual({
       kind: "rulebook",
       text: "# 규칙\n@RTK.md\n@~/notes/extra.md\n`@not-ref.md`\n@missing.md\n",
@@ -240,7 +242,7 @@ describe("Claude Code 항목", () => {
     expect(byId(after, "mcp:web").fingerprint).toBe(byId(before, "mcp:web").fingerprint);
   });
 
-  it("이름이 같은 훅 그룹은 id가 겹치지 않는다", async () => {
+  it("이름이 같은 훅 그룹은 id·name 모두 겹치지 않는다", async () => {
     await putJson(join(claudeDir, "settings.json"), {
       hooks: {
         Stop: [
@@ -250,18 +252,111 @@ describe("Claude Code 항목", () => {
       },
     });
     const items = (await createClaudeCodeSource({ homeDir: home }).listItems()).filter((item) => item.kind === "hook");
-    expect(new Set(items.map((item) => item.id)).size).toBe(2);
-    expect(items.map((item) => item.name)).toEqual(["Stop//echo a", "Stop//echo a"]);
+    expect(items.map((item) => item.name)).toEqual(["Stop//echo a", "Stop//echo a#2"]);
+    expect(items.map((item) => item.id)).toEqual(["hook:Stop//echo a", "hook:Stop//echo a#2"]);
   });
 
   it("소스 파일을 쓰지 않는다(읽은 뒤에도 수정 시각이 같다)", async () => {
-    const files = [join(claudeDir, "CLAUDE.md"), join(claudeDir, "settings.json"), join(home, ".claude.json")];
+    const pluginDir = join(claudeDir, "plugins", "cache", "market", "tools", "1.0.0");
+    await putJson(join(pluginDir, ".claude-plugin", "plugin.json"), { name: "tools", version: "1.0.0" });
+    await putJson(join(pluginDir, "hooks", "hooks.json"), { hooks: { Stop: [{ hooks: [{ type: "command", command: "x" }] }] } });
+    await putJson(join(pluginDir, ".mcp.json"), { mcpServers: { s: { command: "s" } } });
+    await put(join(pluginDir, "skills", "find", "SKILL.md"), "찾기");
+    await putJson(join(claudeDir, "plugins", "installed_plugins.json"), {
+      version: 2,
+      plugins: { "tools@market": [{ scope: "user", installPath: pluginDir, version: "1.0.0" }] },
+    });
+    await putJson(join(claudeDir, "settings.json"), {
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "echo" }] }] },
+      permissions: { allow: ["Read"] },
+      enabledPlugins: { "tools@market": true },
+    });
+    const sessionFile = join(claudeDir, "projects", "-w", "s1.jsonl");
+    await put(sessionFile, `${JSON.stringify({ type: "user", entrypoint: "cli" })}\n`);
+    const files = [
+      join(claudeDir, "CLAUDE.md"),
+      join(claudeDir, "RTK.md"),
+      join(claudeDir, "skills", "alpha", "SKILL.md"),
+      join(claudeDir, "settings.json"),
+      join(home, ".claude.json"),
+      join(claudeDir, "plugins", "installed_plugins.json"),
+      join(pluginDir, ".claude-plugin", "plugin.json"),
+      join(pluginDir, "hooks", "hooks.json"),
+      join(pluginDir, ".mcp.json"),
+      join(pluginDir, "skills", "find", "SKILL.md"),
+      sessionFile,
+    ];
     const old = new Date("2026-01-01T00:00:00Z");
     for (const file of files) await utimes(file, old, old);
     const source = createClaudeCodeSource({ homeDir: home });
-    const items = await source.listItems();
+    const items = [...(await source.listItems()), ...(await source.listSessions("/w"))];
+    expect(items.map((item) => item.kind)).toEqual(expect.arrayContaining(["plugin", "session"]));
     for (const item of items.filter((candidate) => candidate.importable)) await source.readItem(item.id);
     for (const file of files) expect((await stat(file)).mtimeMs, file).toBe(old.getTime());
+  });
+});
+
+describe("Claude Code 읽기 오류", () => {
+  beforeEach(async () => {
+    await put(join(claudeDir, "CLAUDE.md"), "규칙");
+  });
+
+  it("깨진 settings.json이면 listItems가 이유와 함께 reject된다", async () => {
+    await put(join(claudeDir, "settings.json"), "{ 깨짐");
+    await expect(createClaudeCodeSource({ homeDir: home }).listItems()).rejects.toThrow("settings.json");
+  });
+
+  it("깨진 ~/.claude.json이면 listItems가 reject된다. 객체가 아닌 JSON도 같다", async () => {
+    await put(join(home, ".claude.json"), "{ 깨짐");
+    await expect(createClaudeCodeSource({ homeDir: home }).listItems()).rejects.toThrow(".claude.json");
+    await put(join(home, ".claude.json"), "[1]");
+    await expect(createClaudeCodeSource({ homeDir: home }).listItems()).rejects.toThrow(".claude.json");
+  });
+
+  it.skipIf(runningAsRoot)("읽을 수 없는 settings.json(chmod 000)이면 reject된다", async () => {
+    const path = join(claudeDir, "settings.json");
+    await putJson(path, {});
+    await chmod(path, 0o000);
+    try {
+      await expect(createClaudeCodeSource({ homeDir: home }).listItems()).rejects.toThrow("settings.json");
+    } finally {
+      await chmod(path, 0o644);
+    }
+  });
+
+  it("두 파일이 없으면 빈 값으로 본다", async () => {
+    const items = await createClaudeCodeSource({ homeDir: home }).listItems();
+    expect(items.map((item) => item.id)).toEqual(["rulebook"]);
+  });
+
+  it("readItem은 그 종류만 읽는다(깨진 ~/.claude.json이 권한 읽기를 막지 않는다)", async () => {
+    await putJson(join(claudeDir, "settings.json"), { permissions: { allow: ["Read"] } });
+    await put(join(home, ".claude.json"), "{ 깨짐");
+    const source = createClaudeCodeSource({ homeDir: home });
+    expect(await source.readItem("permission")).toEqual({ kind: "permission", lists: { allow: ["Read"], ask: [], deny: [] } });
+    await expect(source.readItem("mcp:ctx")).rejects.toThrow(".claude.json");
+  });
+
+  it("권한 목록이 글 배열이 아니면 onWarning으로 알리고 그 목록은 비운다", async () => {
+    await putJson(join(claudeDir, "settings.json"), { permissions: { allow: "Read", deny: ["Edit"] } });
+    const warnings: string[] = [];
+    const source = createClaudeCodeSource({ homeDir: home, onWarning: (message) => warnings.push(message) });
+    await source.listItems();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("allow");
+    expect(await source.readItem("permission")).toEqual({ kind: "permission", lists: { allow: [], ask: [], deny: ["Edit"] } });
+  });
+
+  it("모르는 훅 이벤트는 같은 이름 규칙으로 짓고 importable false", async () => {
+    await putJson(join(claudeDir, "settings.json"), {
+      hooks: { FutureEvent: [{ matcher: "x", hooks: [{ type: "command", command: "run" }] }] },
+    });
+    const items = await createClaudeCodeSource({ homeDir: home }).listItems();
+    expect(byId(items, "hook:FutureEvent/x/run")).toMatchObject({
+      name: "FutureEvent/x/run",
+      importable: false,
+      reason: "지원하지 않는 훅 이벤트",
+    });
   });
 });
 
@@ -321,6 +416,43 @@ describe("Claude Code 플러그인", () => {
     expect(items.map((item) => item.fingerprint)).toEqual(["tools@1.1.0"]);
     const payload = await source.readItem(items[0]?.id ?? "");
     expect(payload).toMatchObject({ kind: "plugin", name: "tools", version: "1.1.0", dir: newDir });
+  });
+
+  it("installed_plugins.json v1(객체) 형식도 읽는다", async () => {
+    const installPath = join(claudeDir, "plugins", "cache", "market", "tools", "2.0.0");
+    await makePlugin(installPath, "2.0.0");
+    await putJson(join(claudeDir, "plugins", "installed_plugins.json"), {
+      version: 1,
+      plugins: { "tools@market": { installPath, version: "2.0.0" } },
+    });
+    await putJson(join(claudeDir, "settings.json"), { enabledPlugins: { "tools@market": true } });
+    const items = (await createClaudeCodeSource({ homeDir: home }).listItems()).filter((item) => item.kind === "plugin");
+    expect(items.map((item) => [item.fingerprint, item.importable])).toEqual([["tools@2.0.0", true]]);
+  });
+
+  it("v2에서 user 범위 설치가 없으면 importable false", async () => {
+    const installPath = join(home, "proj", ".claude", "plugins", "tools");
+    await makePlugin(installPath, "1.0.0");
+    await makePlugin(join(claudeDir, "plugins", "cache", "market", "tools", "1.0.0"), "1.0.0");
+    await putJson(join(claudeDir, "plugins", "installed_plugins.json"), {
+      version: 2,
+      plugins: { "tools@market": [{ scope: "project", projectPath: join(home, "proj"), installPath, version: "1.0.0" }] },
+    });
+    await putJson(join(claudeDir, "settings.json"), { enabledPlugins: { "tools@market": true } });
+    const items = (await createClaudeCodeSource({ homeDir: home }).listItems()).filter((item) => item.kind === "plugin");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ name: "tools", importable: false, reason: "프로젝트 범위로만 설치된 플러그인" });
+  });
+
+  it("마켓만 다르고 이름이 같은 켜진 플러그인은 처음 것만 가져온다", async () => {
+    await makePlugin(join(claudeDir, "plugins", "cache", "a", "tools", "1.0.0"), "1.0.0");
+    await makePlugin(join(claudeDir, "plugins", "cache", "b", "tools", "2.0.0"), "2.0.0");
+    await putJson(join(claudeDir, "settings.json"), { enabledPlugins: { "tools@a": true, "tools@b": true } });
+    const items = (await createClaudeCodeSource({ homeDir: home }).listItems()).filter((item) => item.kind === "plugin");
+    expect(items.map((item) => [item.id, item.importable, item.reason])).toEqual([
+      ["plugin:tools@a", true, undefined],
+      ["plugin:tools@b", false, "같은 이름의 플러그인이 이미 있습니다"],
+    ]);
   });
 
   it("켜졌지만 설치 폴더를 찾지 못하면 importable false", async () => {
