@@ -3,17 +3,10 @@
  * 소스 파일은 읽기만 한다. 변환(복사본 경로 바꾸기, 룰북 합치기)은 적용 엔진의 몫이다.
  */
 import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, join } from "node:path";
 import type { SelectablePermissionMode } from "../../../permissionModes.js";
 import { hookItemName } from "../../config/resolve.js";
-import {
-  findImportSpecs,
-  importTarget,
-  isInsideDir,
-  MAX_IMPORT_DEPTH,
-  readOptionalText,
-  readTextOrWarn,
-} from "../../config/rulebook.js";
+import { readTextOrWarn } from "../../config/rulebook.js";
 import { discoverSkills } from "../../config/skills.js";
 import { isRecord } from "../../guards.js";
 import { firstEntrypoint } from "../../record/migrate.js";
@@ -31,6 +24,7 @@ import {
 } from "../../store/types.js";
 import { fingerprintDir, fingerprintJson } from "../fingerprint.js";
 import type { DetectResult, ImportPayload, ImportSource, SourceItem } from "../types.js";
+import { isDirectory, readSettingsFile, scanRulebook, scanSkills, type ScannedItem } from "./shared.js";
 
 export interface ClaudeCodeSourceOptions {
   homeDir: string;
@@ -53,48 +47,7 @@ const PLUGIN_DUPLICATE_REASON = "같은 이름의 플러그인이 이미 있습�
 const CLI_ENTRYPOINT = "cli";
 const SESSION_ID_PREFIX = "session:";
 
-/** 목록의 항목 하나와, 그 항목의 payload를 읽는 방법 */
-interface ScannedItem {
-  item: SourceItem;
-  read?: () => Promise<ImportPayload>;
-}
-
 // ---------- 파일 읽기 도우미 ----------
-
-async function isDirectory(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function errorReason(error: unknown): string {
-  if (error instanceof Error && "code" in error && typeof error.code === "string") return error.code;
-  return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Claude Code 설정 파일(`settings.json`·`~/.claude.json`). 없으면 undefined, 그 밖(읽기 오류·깨진 JSON·객체 아님)은
- * 이유를 담아 던진다. 빈 값으로 보면 그 항목들이 "소스에서 사라짐"이 되기 때문이다(spec 2 8절: 그 소스만 "읽지 못함")
- */
-async function readSettingsFile(path: string): Promise<Record<string, unknown> | undefined> {
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-    throw new Error(`${path}을 읽지 못했습니다: ${errorReason(error)}`);
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    throw new Error(`${path}이 올바른 JSON이 아닙니다: ${errorReason(error)}`);
-  }
-  if (!isRecord(value)) throw new Error(`${path}이 JSON 객체가 아닙니다`);
-  return value;
-}
 
 /** 플러그인 쪽 JSON 객체 파일. 없거나 깨졌거나 객체가 아니면 undefined(다른 위치로 넘어간다) */
 async function readJsonRecord(path: string): Promise<Record<string, unknown> | undefined> {
@@ -409,80 +362,11 @@ async function scanPlugins(claudeDir: string, settings: Record<string, unknown>)
 
 // ---------- 룰북·스킬 ----------
 
-type RulebookFile = { relPath: string; text: string };
+const RULEBOOK_NAMES = ["CLAUDE.md"];
 
-/** 룰북 파일 경로 표기: `~/.claude` 안이면 그 기준 상대 경로, 홈 안이면 `~/…`, 그 밖은 절대 경로 */
-function rulebookRelPath(file: string, claudeDir: string, homeDir: string): string {
-  if (isInsideDir(file, claudeDir)) return relative(claudeDir, file).split("\\").join("/");
-  if (isInsideDir(file, homeDir)) return `~/${relative(homeDir, file).split("\\").join("/")}`;
-  return file;
-}
-
-/**
- * 룰북이 `@경로`로 부르는 파일을 구성 해석과 같은 규칙으로 모은다(spec 2 4절, R55):
- * 깊이 `MAX_IMPORT_DEPTH`까지 재귀, 코드 안은 빼고, 없는 파일은 건너뛴다. 이미 본 파일(순환)은 다시 넣지 않는다.
- */
-async function collectRulebookFiles(
-  text: string,
-  baseDir: string,
-  depth: number,
-  context: { claudeDir: string; homeDir: string; seen: Set<string>; files: RulebookFile[]; warnings: string[] },
-): Promise<void> {
-  if (depth >= MAX_IMPORT_DEPTH) return;
-  for (const spec of findImportSpecs(text)) {
-    const file = importTarget(spec, baseDir, context.homeDir);
-    if (context.seen.has(file)) continue;
-    // 참조 파일의 읽기 오류는 경고하고 그 파일만 건너뛴다(R59)
-    const content = await readTextOrWarn(file, (message) => context.warnings.push(message));
-    if (content === undefined) continue;
-    context.seen.add(file);
-    context.files.push({ relPath: rulebookRelPath(file, context.claudeDir, context.homeDir), text: content });
-    await collectRulebookFiles(content, dirname(file), depth + 1, context);
-  }
-}
-
-/**
- * 루트 `CLAUDE.md`는 없을 때만 항목이 없고, 그 밖의 읽기 오류는 이유를 담아 던진다(R59).
- * 조용히 건너뛰면 룰북이 "소스에서 사라짐"으로 보이기 때문이다
- */
-async function scanRulebook(claudeDir: string, homeDir: string, warnings: string[]): Promise<ScannedItem[]> {
-  const rulebookPath = join(claudeDir, "CLAUDE.md");
-  let text: string | undefined;
-  try {
-    text = await readOptionalText(rulebookPath);
-  } catch (error) {
-    throw new Error(`${rulebookPath}을 읽지 못했습니다: ${errorReason(error)}`);
-  }
-  if (text === undefined) return [];
-  const files: RulebookFile[] = [];
-  await collectRulebookFiles(text, claudeDir, 0, { claudeDir, homeDir, seen: new Set([rulebookPath]), files, warnings });
-  const payload: ImportPayload = { kind: "rulebook", text, files };
-  return [
-    {
-      // 지문은 룰북과 참조 파일 전부(R55): 참조 파일만 바뀌어도 바뀜으로 잡는다
-      item: { id: "rulebook", kind: "rulebook", name: "CLAUDE.md", fingerprint: fingerprintJson({ text, files }), importable: true },
-      read: async () => payload,
-    },
-  ];
-}
-
-async function scanSkills(claudeDir: string): Promise<ScannedItem[]> {
-  const skills = await discoverSkills([{ dir: join(claudeDir, "skills"), origin: "claude-code" }]);
-  const scanned: ScannedItem[] = [];
-  for (const skill of skills) {
-    const payload: ImportPayload = { kind: "skill", name: skill.name, dir: skill.dir };
-    scanned.push({
-      item: {
-        id: `skill:${basename(skill.dir)}`,
-        kind: "skill",
-        name: skill.name,
-        fingerprint: await fingerprintDir(skill.dir),
-        importable: true,
-      },
-      read: async () => payload,
-    });
-  }
-  return scanned;
+/** Claude Code 룰북: `CLAUDE.md`와 `@` 참조 파일 */
+function scanClaudeRulebook(claudeDir: string, homeDir: string, warnings: string[]): Promise<ScannedItem[]> {
+  return scanRulebook({ configDir: claudeDir, homeDir, names: RULEBOOK_NAMES, followImports: true, warnings });
 }
 
 // ---------- 세션 ----------
@@ -544,8 +428,8 @@ export function createClaudeCodeSource(options: ClaudeCodeSourceOptions): Claude
     const settings = await readSettings();
     const claudeJson = await readClaudeJson();
     return [
-      ...(await scanRulebook(claudeDir, homeDir, warnings)),
-      ...(await scanSkills(claudeDir)),
+      ...(await scanClaudeRulebook(claudeDir, homeDir, warnings)),
+      ...(await scanSkills(join(claudeDir, "skills"), "claude-code")),
       ...scanMcp(claudeJson),
       ...scanHooks(settings),
       ...scanPermissions(settings, warnings),
@@ -555,9 +439,9 @@ export function createClaudeCodeSource(options: ClaudeCodeSourceOptions): Claude
 
   /** 항목 id의 종류만 훑는다(readItem마다 전체를 다시 훑지 않게) */
   async function scanKindOf(itemId: string): Promise<ScannedItem[]> {
-    if (itemId === "rulebook") return scanRulebook(claudeDir, homeDir, []);
+    if (itemId === "rulebook") return scanClaudeRulebook(claudeDir, homeDir, []);
     if (itemId === "permission") return scanPermissions(await readSettings(), []);
-    if (itemId.startsWith("skill:")) return scanSkills(claudeDir);
+    if (itemId.startsWith("skill:")) return scanSkills(join(claudeDir, "skills"), "claude-code");
     if (itemId.startsWith("mcp:")) return scanMcp(await readClaudeJson());
     if (itemId.startsWith("hook:")) return scanHooks(await readSettings());
     if (itemId.startsWith("plugin:")) return scanPlugins(claudeDir, await readSettings());
