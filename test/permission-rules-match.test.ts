@@ -84,6 +84,10 @@ describe("splitBashCommand", () => {
     ["diff <(ls a) >(cat) && b", ["diff <(ls a) >(cat)", "b"]],
     ["cat <(a && b)", ["cat <(a && b)"]],
     ["(rm x)", undefined],
+    ["ls # it's\nrm x", ["ls", "rm x"]],
+    ["echo a#b && c", ["echo a#b", "c"]],
+    ["echo '#' && c", ["echo '#'", "c"]],
+    ["cat <<EOF\nit's\nEOF\nrm x", undefined],
     ["{ rm x; }", undefined],
   ])("%j", (command, expected) => {
     expect(splitBashCommand(command)).toEqual(expected);
@@ -105,6 +109,11 @@ describe("splitBashCommandLoose", () => {
     ["echo $(a $(rm x))", ["echo $(a $(rm x))", "a $(rm x)", "rm x"]],
     ["echo $(rm x", ["echo $(rm x", "rm x"]],
     ["echo '$(rm x)'", ["echo '$(rm x)'"]],
+    ["ls # it's\nrm x", ["ls", "rm x"]],
+    ["cat <<EOF\nit's\nEOF\nrm x", ["cat <<EOF", "rm x"]],
+    ["cat <<'EOF' && ls\na; b\nEOF\nrm x", ["cat <<'EOF'", "ls", "rm x"]],
+    ["cat <<-EOF\n\tit's\n\tEOF\nrm x", ["cat <<-EOF", "rm x"]],
+    ["cat <<< \"it's\" && rm x", ["cat <<< \"it's\"", "rm x"]],
   ])("%j", (command, expected) => {
     expect(splitBashCommandLoose(command)).toEqual(expected);
   });
@@ -220,6 +229,11 @@ describe("ruleMatches", () => {
     ["Bash(rm *)", bash("echo $(ls && rm x)"), "ask", true],
     ["Bash(rm *)", bash("echo '$(rm x)'"), "deny", false],
     ["Bash(echo *)", bash("echo `rm x`"), "allow", false],
+    ["Bash(rm *)", bash("ls # it's\nrm x"), "deny", true],
+    ["Bash(rm *)", bash("cat <<EOF\nit's\nEOF\nrm x"), "deny", true],
+    ["Bash(rm *)", bash("cat <<'EOF'\nrm x\nEOF"), "deny", false],
+    ["Bash(ls *)", bash("ls # it's"), "allow", true],
+    ["Bash(cat *)", bash("cat <<EOF\nhi\nEOF"), "allow", false],
     ["Bash(rm *)", bash("{ rm x; }"), "allow", false],
     ["Bash", bash("npm test &&"), "allow", true],
     ["Bash(rm *)", { toolName: "Read", input: { file_path: "/p/rm" } }, "deny", false],
