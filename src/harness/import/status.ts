@@ -94,28 +94,57 @@ function hookBaseName(name: string): string {
   return name.replace(/#[0-9a-f]{6}(#\d+)?$/, "");
 }
 
+export interface RecordMatch {
+  key: string;
+  record: SourceRecord;
+}
+
 /**
- * 소스 항목의 기록. 먼저 같은 이름, 없으면 훅만 한 번 더 본다: 겹치던 그룹이 생기거나 빠지면 소스 쪽 이름에
- * 꼬리가 붙거나 떨어지므로(R68), 꼬리를 뗀 기본 이름이 같고 소스 지문이 기록과 같은 기록을 같은 항목으로 본다.
- * 그때 기록 이름은 바꾸지 않는다(끄기·앱 그룹 name이 그대로 맞게). `taken`의 기록은 고르지 않는다
+ * 소스 항목들과 기록을 일대일로 맞춘다(R71). status와 apply가 함께 쓰는 유일한 맞추기다. 단계마다 항목 순서대로,
+ * 이미 맞춘 기록은 다시 고르지 않는다:
+ * ① 이름과 소스 지문이 모두 같은 기록
+ * ② 훅만: 겹침 꼬리를 뗀 이름이 같고 소스 지문이 같은 기록(겹치던 그룹이 생기거나 빠져 소스 쪽 이름이 바뀐 경우, R68)
+ * ③ 이름만 같은 기록(내용이 바뀐 경우)
+ * 맞춘 기록의 이름은 바꾸지 않는다(끄기·앱 그룹 `name`이 그대로 맞게). 돌려주는 맵의 키는 항목 id
  */
-export function matchRecord(
+export function matchRecords(file: SourcesFile, sourceId: string, items: readonly SourceItem[]): Map<string, RecordMatch> {
+  const candidates = Object.entries(file.items).filter(
+    ([, record]) => record.source === sourceId && !isPluginSubRecord(record),
+  );
+  const taken = new Set<string>();
+  const result = new Map<string, RecordMatch>();
+  const pass = (accepts: (item: SourceItem, record: SourceRecord) => boolean) => {
+    for (const item of items) {
+      if (item.kind === "session" || result.has(item.id)) continue;
+      const found = candidates.find(([key, record]) => !taken.has(key) && record.kind === item.kind && accepts(item, record));
+      if (!found) continue;
+      const [key, record] = found;
+      taken.add(key);
+      result.set(item.id, { key, record });
+    }
+  };
+  pass((item, record) => record.name === item.name && record.importedFingerprint === item.fingerprint);
+  pass(
+    (item, record) =>
+      item.kind === "hook" &&
+      hookBaseName(record.name) === hookBaseName(item.name) &&
+      record.importedFingerprint === item.fingerprint,
+  );
+  pass((item, record) => record.name === item.name);
+  return result;
+}
+
+/** 항목 하나의 기록: 지금 소스 목록 전체(`items`)와 함께 맞춰 일대일을 지킨다. 목록에 그 항목이 없으면 더해서 맞춘다 */
+export function matchRecordOf(
   file: SourcesFile,
   sourceId: string,
   item: SourceItem,
-  taken: ReadonlySet<string> = new Set(),
-): { key: string; record: SourceRecord } | undefined {
-  const exact = findRecord(file, sourceId, item.kind, item.name);
-  if (exact && !taken.has(exact.key)) return exact;
-  if (item.kind !== "hook") return undefined;
-  const base = hookBaseName(item.name);
-  for (const [key, record] of Object.entries(file.items)) {
-    if (taken.has(key) || record.source !== sourceId || record.kind !== "hook" || isPluginSubRecord(record)) continue;
-    if (record.name !== item.name && hookBaseName(record.name) === base && record.importedFingerprint === item.fingerprint) {
-      return { key, record };
-    }
-  }
-  return undefined;
+  items: readonly SourceItem[],
+): RecordMatch | undefined {
+  const all = items.some((candidate) => candidate.id === item.id)
+    ? items.map((candidate) => (candidate.id === item.id ? item : candidate))
+    : [...items, item];
+  return matchRecords(file, sourceId, all).get(item.id);
 }
 
 /** 소스별 마지막으로 가져온 룰북 원문(합치기 기준) */
@@ -299,27 +328,11 @@ async function scanOne(source: ImportSource, file: SourcesFile, reader: AppReade
   }
 
   const items: ScannedItemStatus[] = [];
-  const matched = new Set<string>();
   const candidates = listed.filter((item) => item.kind !== "session");
-  // 같은 이름을 먼저 맞추고, 남은 기록에서 훅 꼬리 바뀜을 맞춘다
-  const found = new Map<SourceItem, { key: string; record: SourceRecord }>();
+  const found = matchRecords(file, source.id, candidates);
+  const matched = new Set([...found.values()].map((match) => match.key));
   for (const item of candidates) {
-    const exact = findRecord(file, source.id, item.kind, item.name);
-    if (exact) {
-      found.set(item, exact);
-      matched.add(exact.key);
-    }
-  }
-  for (const item of candidates) {
-    if (found.has(item)) continue;
-    const loose = matchRecord(file, source.id, item, matched);
-    if (loose) {
-      found.set(item, loose);
-      matched.add(loose.key);
-    }
-  }
-  for (const item of candidates) {
-    const record = found.get(item)?.record;
+    const record = found.get(item.id)?.record;
     const status = await statusOf(item, record, reader);
     const ignored = record?.ignored !== undefined && record.ignored.fingerprint === item.fingerprint;
     items.push(record ? { item, status, ignored, record } : { item, status, ignored });

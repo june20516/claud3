@@ -105,7 +105,13 @@ function scanHooks(settings: Record<string, unknown>): ScannedItem[] {
   for (const [event, groups] of Object.entries(settings.hooks)) {
     if (!Array.isArray(groups)) continue;
     // 기본 이름이 겹치는 그룹은 원문 그룹 지문 꼬리를 붙인다(`hookItemNames`, 위치와 무관, R57·R68)
-    const names = hookItemNames(event, groups.map(displayGroup), groups);
+    // 꼬리 지문은 소스 모양 기준: 가져올 수 있으면 변환한 그룹(상태 지문과 같은 모양), 아니면 원문(R71)
+    const known = HOOK_EVENT_NAMES.find((candidate) => candidate === event);
+    const contents = groups.map((raw) => {
+      const check = known ? convertHookGroup(known, raw) : undefined;
+      return check && "group" in check ? check.group : raw;
+    });
+    const names = hookItemNames(event, groups.map(displayGroup), contents);
     for (const [index, raw] of groups.entries()) {
       const name = names[index] ?? "";
       const id = `hook:${name}`;

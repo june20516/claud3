@@ -13,7 +13,7 @@ import {
 } from "../src/harness/import/apply.js";
 import { importCliSessions } from "../src/harness/import/sessions.js";
 import { hookItemNames, pluginItemRecordName, pluginMcpServerName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
-import { fingerprintDir } from "../src/harness/import/fingerprint.js";
+import { fingerprintDir, fingerprintJson } from "../src/harness/import/fingerprint.js";
 import { scanSources } from "../src/harness/import/status.js";
 import type { ImportSource, SourceItem } from "../src/harness/import/types.js";
 import { withFileLock } from "../src/harness/fileLock.js";
@@ -285,6 +285,21 @@ describe("권한", () => {
     expect((await store.readPermissions()).allow).toEqual([]);
   });
 
+  it("removeApp에서도 다른 소스가 주는 규칙은 지우지 않고 그 소스로 넘겨, 그 소스가 빼면 지워진다", async () => {
+    const first = fakeSource("first", sourceDir, [permissionEntry({ allow: ["C"], ask: [], deny: [] })]);
+    const second = fakeSource("second", join(home, ".second"), [permissionEntry({ allow: ["C"], ask: [], deny: [] })]);
+    await apply(first, itemOf(first, "permissions"));
+    await apply(second, itemOf(second, "permissions"));
+    const record = (await records()).find((candidate) => candidate.source === "first");
+    if (!record) throw new Error("기록 없음");
+    await apply(first, record, "removeApp");
+    expect((await store.readPermissions()).allow).toEqual(["C"]);
+
+    putEntry(second, permissionEntry({ allow: [], ask: [], deny: [] }));
+    await apply(second, itemOf(second, "permissions"));
+    expect((await store.readPermissions()).allow).toEqual([]);
+  });
+
   it("defaultMode가 없으면 앱 설정을 바꾸지 않는다", async () => {
     settings.mode = "plan";
     const source = fakeSource("fake", sourceDir, [permissionEntry({ allow: ["A"], ask: [], deny: [] })]);
@@ -392,6 +407,18 @@ describe("플러그인", () => {
       hooks: { Stop: { name?: string }[] };
     };
     expect(copy.hooks.Stop.map((group) => group.name)).toEqual(names);
+  });
+
+  it("플러그인 하위 기록의 지문은 변수를 바꾸기 전 모양 기준이다", async () => {
+    const source = await pluginSource("1.0.0");
+    await apply(source, itemOf(source, "kit"));
+    const payload = source.entries[0]?.payload;
+    if (payload?.kind !== "plugin" || !payload.hooks || !payload.mcpServers) throw new Error("payload 없음");
+    const original = payload.hooks.hooks.SessionStart?.[0];
+    const hook = (await records()).find((record) => record.kind === "hook" && record.name.startsWith("plugin:kit:SessionStart/"));
+    expect(hook?.importedFingerprint).toBe(fingerprintJson({ event: "SessionStart", group: original }));
+    const mcp = await recordNamed(pluginItemRecordName("kit", "db"));
+    expect(mcp?.importedFingerprint).toBe(fingerprintJson(payload.mcpServers.db));
   });
 
   it("새 버전에서도 끈 플러그인 훅은 꺼진 채다", async () => {

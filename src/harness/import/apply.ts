@@ -27,7 +27,7 @@ import {
   isPluginSubRecord,
   KEPT_AFTER_GONE,
   locateHookGroup,
-  matchRecord,
+  matchRecordOf,
   NEVER_IMPORTED,
   otherSourcesRules,
   withoutName,
@@ -36,6 +36,7 @@ import {
   recordKey,
   rulebookImportPath,
   type AppSettingsAccess,
+  type RecordMatch,
 } from "./status.js";
 import type { ImportPayload, ImportSource, SourceItem } from "./types.js";
 
@@ -63,6 +64,11 @@ export interface ApplyItemParams {
   /** 룰북 `@~/경로`의 홈 */
   homeDir: string;
   appSettings: AppSettingsAccess;
+  /**
+   * 지금 소스 목록(scan 결과). 기록을 일대일로 맞출 때 쓴다(R71). 없으면 `source.listItems()`를 읽고,
+   * 그것도 실패하면 이 항목만으로 맞춘다
+   */
+  items?: SourceItem[];
 }
 
 class ApplyError extends Error {}
@@ -149,14 +155,13 @@ interface RecordFields {
 
 /** 이 항목의 기록을 새로 쓴다(끄기 표시는 그대로, 다시 묻지 않기는 푼다). `extra`는 같은 잠금 안에서 더 바꾼다 */
 async function saveRecord(
-  store: HarnessStore,
-  source: ImportSource,
-  item: SourceItem & { kind: ItemKind },
+  context: WriteContext,
   fields: RecordFields,
   extra?: (file: SourcesFile) => void,
 ): Promise<void> {
+  const { store, source, item } = context;
   await store.updateSources((file) => {
-    const found = matchRecord(file, source.id, item);
+    const found = context.matchIn(file);
     // 훅 꼬리가 바뀐 같은 항목이면 기록 이름을 그대로 둔다(R68)
     const record: SourceRecord = { kind: item.kind, name: found?.record.name ?? item.name, source: source.id, ...fields };
     if (found?.record.disabled !== undefined) record.disabled = found.record.disabled;
@@ -196,6 +201,8 @@ interface WriteContext {
   homeDir: string;
   merge: RulebookMerger | undefined;
   appSettings: AppSettingsAccess;
+  /** 이 항목의 기록을 맞춘다(지금 소스 목록 전체와 일대일, `matchRecordOf`) */
+  matchIn: (file: SourcesFile) => RecordMatch | undefined;
 }
 
 function assertNoOtherOwner(context: WriteContext, label: string): void {
@@ -218,7 +225,7 @@ async function writeSkill(context: WriteContext, payload: Extract<ImportPayload,
   } else {
     await replaceDir(store, target, (dir) => copyTree(payload.dir, dir));
   }
-  await saveRecord(store, context.source, context.item, {
+  await saveRecord(context, {
     sourcePath: payload.dir,
     importedFingerprint: sourceFingerprint,
     appFingerprint: await fingerprintDir(target),
@@ -238,7 +245,7 @@ async function writeMcp(context: WriteContext, payload: Extract<ImportPayload, {
     file.mcpServers[payload.name] = payload.server;
     return file;
   });
-  await saveRecord(context.store, context.source, context.item, {
+  await saveRecord(context, {
     sourcePath: context.configDir ?? "",
     importedFingerprint: fingerprint,
     appFingerprint: fingerprint,
@@ -251,22 +258,22 @@ async function writeHook(context: WriteContext, payload: Extract<ImportPayload, 
   const group = withoutName(payload.group);
   const fingerprint = fingerprintJson({ event, group });
   // 앱 그룹에 기록 이름을 남겨 위치와 무관하게 가리킨다(R68)
-  const recordName = context.existing?.name ?? context.item.name;
+  const existing = context.existing;
+  const recordName = existing?.name ?? context.item.name;
   const named: HookMatcherGroup = { ...group, name: recordName };
   await context.store.updateHooks((file) => {
     const groups = [...(file.hooks[event] ?? [])];
-    const at = locateHookGroup(file, recordName);
-    // 이름 없는 같은 내용의 그룹이 있으면(기록만 잃은 경우) 그 그룹에 이름을 붙인다
-    const same = groups.findIndex(
-      (candidate) => candidate.name === undefined && fingerprintJson({ event, group: candidate }) === fingerprint,
-    );
+    // 바꾸는 것은 가져온 기록이 가리키는 그룹, 또는 그 기록 이름을 name으로 가진 그룹뿐이다.
+    // name 없는 사용자 그룹은 기본 이름이 같아도 건드리지 않는다
+    const at = isImported(existing) ? locateHookGroup(file, existing.name) : undefined;
+    const sameName = groups.findIndex((candidate) => candidate.name === recordName);
     if (at && at.event === event) groups[at.index] = named;
-    else if (same >= 0) groups[same] = named;
+    else if (sameName >= 0) groups[sameName] = named;
     else groups.push(named);
     file.hooks[event] = groups;
     return file;
   });
-  await saveRecord(context.store, context.source, context.item, {
+  await saveRecord(context, {
     sourcePath: context.configDir ?? "",
     importedFingerprint: fingerprint,
     appFingerprint: fingerprint,
@@ -365,7 +372,7 @@ async function writePermission(
   await writeFileAtomic(permissionImportPath(store, source.id), `${JSON.stringify(snapshot, null, 2)}\n`);
   if (payload.defaultMode) await context.appSettings.writePermissionMode(payload.defaultMode);
   const fingerprint = fingerprintJson({ lists: payload.lists, defaultMode: payload.defaultMode ?? null });
-  await saveRecord(store, source, context.item, {
+  await saveRecord(context, {
     sourcePath: context.configDir ?? "",
     importedFingerprint: fingerprint,
     appFingerprint: fingerprint,
@@ -500,15 +507,21 @@ async function pluginSubRecords(
   for (const skill of await discoverSkills([{ dir: join(root, "skills"), origin: `plugin:${payload.name}` }])) {
     add(`skill:${skill.name}`, "skill", skill.name, await fingerprintDir(skill.dir));
   }
+  // 지문은 소스 모양(변수를 바꾸기 전) 기준이다(R71). 이름은 복사본 그룹의 name(바꾸기 전 명령으로 지은 것)
+  const original = payload.hooks ?? { hooks: {} };
   for (const event of HOOK_EVENT_NAMES) {
     const groups = hooks.hooks[event] ?? [];
     const names = hookGroupNames(event, groups);
-    groups.forEach((group, index) => {
-      add(`hook:${event}:${index}`, "hook", names[index] ?? "", fingerprintJson({ event, group: withoutName(group) }));
+    const sourceGroups = original.hooks[event] ?? [];
+    groups.forEach((_group, index) => {
+      const sourceGroup = sourceGroups[index];
+      const fingerprint = sourceGroup ? fingerprintJson({ event, group: withoutName(sourceGroup) }) : "";
+      add(`hook:${event}:${index}`, "hook", names[index] ?? "", fingerprint);
     });
   }
-  for (const [name, server] of Object.entries(mcpServers)) {
-    add(`mcp:${name}`, "mcp", name, fingerprintJson(server));
+  for (const name of Object.keys(mcpServers)) {
+    const sourceServer = payload.mcpServers?.[name];
+    add(`mcp:${name}`, "mcp", name, sourceServer ? fingerprintJson(sourceServer) : "");
   }
   return records;
 }
@@ -557,7 +570,7 @@ async function writePlugin(context: WriteContext, payload: PluginPayload): Promi
   await mkdir(vars.data, { recursive: true });
 
   const subRecords = await pluginSubRecords(source, item, payload, root, hooks, mcpServers);
-  await saveRecord(store, source, item, { sourcePath: payload.dir, importedFingerprint: folder, appFingerprint: folder }, (file) => {
+  await saveRecord(context, { sourcePath: payload.dir, importedFingerprint: folder, appFingerprint: folder }, (file) => {
     // 하위 항목은 새로 쓰되, 이름이 같은 항목의 끄기 표시는 이어 간다
     const disabled = new Set<string>();
     for (const [key, record] of Object.entries(file.items)) {
@@ -669,7 +682,7 @@ async function writeRulebook(context: WriteContext, payload: Extract<ImportPaylo
   if (next !== current) await store.writeRulebook(next);
   await writeFileAtomic(rulebookImportPath(store, source.id), payload.text);
   const fingerprint = fingerprintJson({ text: payload.text, files: payload.files });
-  await saveRecord(store, source, context.item, {
+  await saveRecord(context, {
     sourcePath: configDir,
     importedFingerprint: fingerprint,
     appFingerprint: fingerprint,
@@ -704,7 +717,13 @@ async function removeAppItem(store: HarnessStore, record: SourceRecord): Promise
     case "permission": {
       const snapshot = await readPermissionSnapshot(store, record.source);
       const others = await otherSourcesRules(store, record.source);
-      if (snapshot) await store.updatePermissions((file) => ({ ...file, ...removeRules(file, snapshot.added, others) }));
+      if (snapshot) {
+        await store.updatePermissions((file) => ({ ...file, ...removeRules(file, snapshot.added, others) }));
+        // 다른 소스도 주는 규칙은 남겼으니 그 소스에 넘긴다(그 소스가 빼면 지워지게, mergeRules와 같음)
+        const handedOver = emptyRules();
+        for (const key of RULE_KEYS) handedOver[key] = snapshot.added[key].filter((rule) => others[key].includes(rule));
+        await handOverRules(store, record.source, handedOver);
+      }
       await rm(permissionImportPath(store, record.source), { force: true });
       return;
     }
@@ -757,15 +776,17 @@ function hasItemKind(item: SourceItem): item is SourceItem & { kind: ItemKind } 
 async function applySourceItem(params: ApplyItemParams, item: SourceItem): Promise<ApplyResult> {
   const { store, source, choice } = params;
   if (!hasItemKind(item)) return { ok: false, reason: "세션은 세션 가져오기로 들여옵니다" };
+  const listed = params.items ?? (await source.listItems().catch((): SourceItem[] => []));
+  const matchIn = (file: SourcesFile) => matchRecordOf(file, source.id, item, listed);
   const sources = await store.readSources();
-  const existing = matchRecord(sources, source.id, item)?.record;
+  const existing = matchIn(sources)?.record;
 
   switch (choice) {
     case "skip":
       return { ok: true };
     case "ignore":
       await store.updateSources((file) => {
-        const found = matchRecord(file, source.id, item);
+        const found = matchIn(file);
         const base: SourceRecord = found?.record ?? {
           kind: item.kind,
           name: item.name,
@@ -782,7 +803,7 @@ async function applySourceItem(params: ApplyItemParams, item: SourceItem): Promi
       if (!isImported(existing)) return { ok: false, reason: "가져온 적 없는 항목이라 유지할 앱 쪽 항목이 없습니다" };
       // 앱은 두고 소스 지문만 받는다. 이후 상태는 "앱에서 고침"(표시만)이다
       await store.updateSources((file) => {
-        const found = matchRecord(file, source.id, item);
+        const found = matchIn(file);
         if (found) {
           const { ignored: _ignored, ...rest } = found.record;
           file.items[found.key] = { ...rest, importedFingerprint: item.fingerprint };
@@ -811,6 +832,7 @@ async function applySourceItem(params: ApplyItemParams, item: SourceItem): Promi
     homeDir: params.homeDir,
     merge: params.merge,
     appSettings: params.appSettings,
+    matchIn,
   };
   switch (payload.kind) {
     case "skill":

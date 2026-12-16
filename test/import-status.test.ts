@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resolveHarnessConfig } from "../src/harness/config/resolve.js";
+import { hookItemNames, resolveHarnessConfig } from "../src/harness/config/resolve.js";
 import { applyItem, type ApplyChoice, type RulebookMerger } from "../src/harness/import/apply.js";
 import { createClaudeCodeSource } from "../src/harness/import/sources/claudeCode.js";
 import { pendingCount, scanSources, type SourceScan } from "../src/harness/import/status.js";
@@ -408,4 +408,70 @@ describe("겹치는 훅 이름 재현 (R68)", () => {
     expect((await store.readHooks()).hooks.PreToolUse).toHaveLength(1);
     expect((await scan(source))[0]?.gone).toEqual([]);
   });
+
+  it("A만 가져온 뒤 B를 가져오고 A가 빠지면, B는 자기 기록에 맞춰 same이고 A 기록만 사라짐이며 removeApp은 A만 지운다 (check)", async () => {
+    await writeSettings([g1]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const a = hookItems(await scan(source))[0]?.item;
+    if (!a) throw new Error("A 없음");
+    await apply(source, a);
+
+    await writeSettings([g1, g2]);
+    const b = hookItems(await scan(source)).find((entry) => entry.record === undefined)?.item;
+    if (!b) throw new Error("B 없음");
+    await apply(source, b);
+    let both = hookItems(await scan(source));
+    expect(both.map((entry) => entry.status)).toEqual(["same", "same"]);
+    await disable(b.name);
+
+    await writeSettings([g2]);
+    const scans = await scan(source);
+    const remaining = hookItems(scans);
+    expect(remaining.map((entry) => [entry.record?.name, entry.status])).toEqual([[b.name, "same"]]);
+    expect(scans[0]?.gone.map((record) => record.name)).toEqual([a.name]);
+
+    const gone = scans[0]?.gone[0];
+    if (!gone) throw new Error("사라짐 없음");
+    await apply(source, gone, "removeApp");
+    const groups = (await store.readHooks()).hooks.PreToolUse ?? [];
+    expect(groups.map((group) => [group.name, group.hooks[0]?.timeout])).toEqual([[b.name, 5]]);
+    expect((await resolveNow()).hooks.groups.PreToolUse ?? []).toHaveLength(0);
+    both = hookItems(await scan(source));
+    expect(both[0]?.record?.disabled).toBe(true);
+  });
+
+  it("내용까지 같은 그룹 둘도 둘 다 가져오고, 가져온 뒤 둘 다 same이다 (dup)", async () => {
+    await writeSettings([g1, g1]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    for (const entry of hookItems(await scan(source))) await apply(source, entry.item);
+    const scans = await scan(source);
+    expect(hookItems(scans).map((entry) => entry.status)).toEqual(["same", "same"]);
+    expect(new Set(hookItems(scans).map((entry) => entry.record?.name)).size).toBe(2);
+    expect((await store.readHooks()).hooks.PreToolUse).toHaveLength(2);
+    expect(pendingCount(scans)).toBe(0);
+  });
+
+  it("처음 가져오는 훅은 기본 이름이 같은 사용자 그룹을 덮어쓰지 않는다 (own)", async () => {
+    const mine = { matcher: "Bash", hooks: [{ type: "command" as const, command: "guard.sh", timeout: 99 }] };
+    await store.writeHooks({ hooks: { PreToolUse: [mine] } });
+    await writeSettings([g1]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const item = hookItems(await scan(source))[0]?.item;
+    if (!item) throw new Error("항목 없음");
+    await apply(source, item);
+    const groups = (await store.readHooks()).hooks.PreToolUse ?? [];
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toEqual(mine);
+  });
+
+  it("이름 꼬리 지문은 어댑터가 변환한 그룹(소스 모양) 기준이다", async () => {
+    const raw1 = { matcher: "Bash", hooks: [{ type: "command", command: "guard.sh", statusMessage: "확인 중" }] };
+    const raw2 = { matcher: "Bash", hooks: [{ type: "command" as const, command: "guard.sh", timeout: 5 }] };
+    await writeSettings([raw1, raw2]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const names = hookItems(await scan(source)).map((entry) => entry.item.name);
+    const converted1 = { matcher: "Bash", hooks: [{ type: "command" as const, command: "guard.sh" }] };
+    expect(names).toEqual(hookItemNames("PreToolUse", [converted1, raw2]));
+  });
 });
+
