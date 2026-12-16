@@ -2,7 +2,8 @@
 // Bash 규칙은 보안 경계가 아니다. 셸 문법을 모두 해석하지 않고 규칙 판단에 필요한 만큼만 본다.
 // `#` 주석과 heredoc 본문은 가려서 따옴표 상태·명령 나누기에 영향을 주지 않게 한다.
 // heredoc 본문은 deny·ask에서만 줄마다 후보 명령으로 본다(`| sh`로 실행될 수 있으므로).
-// 산술 `$(( ))`·`(( ))` 안은 괄호 짝만 본다(`<<`는 비트 이동이지 heredoc이 아니다).
+// 산술 `$(( ))`·`(( ))` 안은 괄호 짝과 치환(`$( )`·백틱)만 본다(`<<`는 비트 이동이지 heredoc이 아니다).
+// 따옴표 밖 산술이 있으면 allow로 허용하지 않는다(나눌 수 없는 명령과 같게).
 // `case … in a)` 같은 문법은 따로 해석하지 않는다(괄호가 있으면 allow로 허용하지 않을 뿐이다).
 
 /**
@@ -18,6 +19,8 @@ interface ScanResult {
   hasSubstitution: boolean;
   /** 맨 바깥 치환들의 본문(안쪽 치환은 본문 안에 그대로). 닫히지 않은 치환은 끝까지 */
   substitutionBodies: string[];
+  /** 따옴표 밖에 산술 `$(( ))`·`(( ))`이 있었는지 */
+  hasArithmetic: boolean;
   /** heredoc(`<<`)이 있었는지 */
   hasHeredoc: boolean;
   /** heredoc 본문들(종료 표지 줄은 빼고) */
@@ -94,6 +97,7 @@ function skipHeredocBody(command: string, start: number, heredoc: PendingHeredoc
 function scanTopLevel(command: string, onTopLevel: (index: number) => number | void): ScanResult {
   const stack: Context[] = [];
   let hasSubstitution = false;
+  let hasArithmetic = false;
   const substitutionBodies: string[] = [];
   const masked = command.split("");
   let pendingHeredocs: PendingHeredoc[] = [];
@@ -128,7 +132,16 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
       continue;
     }
     if (context === "A" || context === "a") {
-      if (ch === "(") stack.push("a");
+      // 산술 안에서도 `$(`·백틱은 명령 치환이라 실제로 실행된다.
+      if (ch === "\\") i++;
+      else if (ch === "$" && next === "(" && command[i + 2] === "(") {
+        stack.push("A");
+        i += 2;
+      } else if (ch === "$" && next === "(") {
+        openSubstitution("(", i + 2);
+        i++;
+      } else if (ch === "`") openSubstitution("`", i + 1);
+      else if (ch === "(") stack.push("a");
       else if (ch === ")") {
         stack.pop();
         if (context === "A" && next === ")") i++;
@@ -157,11 +170,13 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
     }
     // 여기부터는 맨 위이거나 치환 안이다.
     if (ch === "$" && next === "(" && command[i + 2] === "(") {
+      hasArithmetic = true;
       stack.push("A");
       i += 2;
       continue;
     }
     if (ch === "(" && next === "(" && isWordStart(command, i)) {
+      hasArithmetic = true;
       stack.push("A");
       i++;
       continue;
@@ -217,6 +232,7 @@ function scanTopLevel(command: string, onTopLevel: (index: number) => number | v
   return {
     closed: stack.length === 0,
     hasSubstitution,
+    hasArithmetic,
     substitutionBodies,
     hasHeredoc,
     heredocBodies,
@@ -249,6 +265,7 @@ interface RawSplit {
   closed: boolean;
   /** 맨 위에 서브셸 괄호 `(`·`)`가 있었는지 */
   hasSubshell: boolean;
+  hasArithmetic: boolean;
   hasHeredoc: boolean;
   substitutionBodies: string[];
   heredocBodies: string[];
@@ -275,6 +292,7 @@ function splitRaw(command: string): RawSplit {
     parts,
     closed: scan.closed,
     hasSubshell,
+    hasArithmetic: scan.hasArithmetic,
     hasHeredoc: scan.hasHeredoc,
     substitutionBodies: scan.substitutionBodies,
     heredocBodies: scan.heredocBodies,
@@ -285,12 +303,13 @@ const BRACE_WORD = /^[{}](?:\s|$)/;
 
 /**
  * `&&`·`||`·`;`·`|`·`|&`·`&`·줄바꿈으로 나눈다. 따옴표·치환 안은 나누지 않는다.
- * 빈 하위 명령, 닫히지 않은 따옴표·치환, 서브셸 `( )`·묶음 `{ }`·heredoc이 있으면 나눌 수 없다고 보고 undefined.
+ * 빈 하위 명령, 닫히지 않은 따옴표·치환, 서브셸 `( )`·묶음 `{ }`·heredoc·따옴표 밖 산술이 있으면
+ * 나눌 수 없다고 보고 undefined.
  * 주석은 빼고 나눈다.
  */
 export function splitBashCommand(command: string): string[] | undefined {
-  const { parts, closed, hasSubshell, hasHeredoc } = splitRaw(command);
-  if (!closed || hasSubshell || hasHeredoc) return undefined;
+  const { parts, closed, hasSubshell, hasArithmetic, hasHeredoc } = splitRaw(command);
+  if (!closed || hasSubshell || hasArithmetic || hasHeredoc) return undefined;
   if (parts.some((part) => part === "" || BRACE_WORD.test(part))) return undefined;
   return parts;
 }
