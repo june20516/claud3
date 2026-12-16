@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 export const DEFAULT_RULEBOOK_NAMES: readonly string[] = ["AGENTS.md", "CLAUDE.md"];
 
 /** `@경로`를 펼치는 최대 깊이 */
-const MAX_IMPORT_DEPTH = 5;
+export const MAX_IMPORT_DEPTH = 5;
 
 function errorCode(error: unknown): unknown {
   return error instanceof Error && "code" in error ? error.code : undefined;

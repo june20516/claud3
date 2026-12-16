@@ -27,7 +27,10 @@ export type ImportPayload =
   | {
       kind: "rulebook";
       text: string;
-      /** 룰북이 `@경로`로 부르는 파일. `relPath`는 룰북에 적힌 경로 원문(`@` 뺌) */
+      /**
+       * 룰북이 `@경로`로 (깊이 5까지 거쳐) 부르는 파일 전부, 처음 나온 순서.
+       * `relPath`는 `~/.claude` 안이면 그 기준 상대 경로, 홈 안이면 `~/…`, 그 밖은 절대 경로
+       */
       files: { relPath: string; text: string }[];
     }
   | { kind: "skill"; name: string; dir: string }

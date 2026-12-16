@@ -135,9 +135,6 @@ describe("Claude Code 항목", () => {
   it("룰북은 원문과 @ 참조 파일을 읽는다(코드 안·없는 파일은 뺀다)", async () => {
     const source = createClaudeCodeSource({ homeDir: home });
     const items = await source.listItems();
-    expect(byId(items, "rulebook").fingerprint).toBe(
-      fingerprintText("# 규칙\n@RTK.md\n@~/notes/extra.md\n`@not-ref.md`\n@missing.md\n"),
-    );
     expect(await source.readItem("rulebook")).toEqual({
       kind: "rulebook",
       text: "# 규칙\n@RTK.md\n@~/notes/extra.md\n`@not-ref.md`\n@missing.md\n",
@@ -146,6 +143,41 @@ describe("Claude Code 항목", () => {
         { relPath: "~/notes/extra.md", text: "더 있는 규칙" },
       ],
     });
+  });
+
+  it("참조 파일만 바뀌어도 룰북 지문이 바뀐다", async () => {
+    const source = createClaudeCodeSource({ homeDir: home });
+    const before = byId(await source.listItems(), "rulebook").fingerprint;
+    await put(join(claudeDir, "RTK.md"), "RTK 규칙 바뀜");
+    expect(byId(await source.listItems(), "rulebook").fingerprint).not.toBe(before);
+  });
+
+  it("두 단계 참조(A → B → C)의 C도 files에 들어간다", async () => {
+    await put(join(claudeDir, "CLAUDE.md"), "@a.md\n");
+    await put(join(claudeDir, "a.md"), "A\n@sub/b.md\n");
+    await put(join(claudeDir, "sub", "b.md"), "B\n@c.md\n```\n@code.md\n```\n");
+    await put(join(claudeDir, "sub", "c.md"), "C");
+    await put(join(claudeDir, "sub", "code.md"), "코드 안");
+    const payload = await createClaudeCodeSource({ homeDir: home }).readItem("rulebook");
+    expect(payload).toEqual({
+      kind: "rulebook",
+      text: "@a.md\n",
+      files: [
+        { relPath: "a.md", text: "A\n@sub/b.md\n" },
+        { relPath: "sub/b.md", text: "B\n@c.md\n```\n@code.md\n```\n" },
+        { relPath: "sub/c.md", text: "C" },
+      ],
+    });
+  });
+
+  it("순환 참조(A → B → A)에서도 끝난다", async () => {
+    await put(join(claudeDir, "CLAUDE.md"), "@a.md\n");
+    await put(join(claudeDir, "a.md"), "A\n@b.md\n");
+    await put(join(claudeDir, "b.md"), "B\n@a.md\n@CLAUDE.md\n");
+    const source = createClaudeCodeSource({ homeDir: home });
+    const payload = await source.readItem("rulebook");
+    expect(payload).toMatchObject({ files: [{ relPath: "a.md" }, { relPath: "b.md" }] });
+    expect(byId(await source.listItems(), "rulebook").importable).toBe(true);
   });
 
   it("스킬·MCP·훅 payload", async () => {

@@ -3,10 +3,10 @@
  * 소스 파일은 읽기만 한다. 변환(복사본 경로 바꾸기, 룰북 합치기)은 적용 엔진의 몫이다.
  */
 import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import type { SelectablePermissionMode } from "../../../permissionModes.js";
 import { hookItemName } from "../../config/resolve.js";
-import { findImportSpecs, importTarget, readTextOrWarn } from "../../config/rulebook.js";
+import { findImportSpecs, importTarget, isInsideDir, MAX_IMPORT_DEPTH, readTextOrWarn } from "../../config/rulebook.js";
 import { discoverSkills } from "../../config/skills.js";
 import { isRecord } from "../../guards.js";
 import { firstEntrypoint } from "../../record/migrate.js";
@@ -22,7 +22,7 @@ import {
   type HooksFile,
   type RuleLists,
 } from "../../store/types.js";
-import { fingerprintDir, fingerprintJson, fingerprintText } from "../fingerprint.js";
+import { fingerprintDir, fingerprintJson } from "../fingerprint.js";
 import type { DetectResult, ImportPayload, ImportSource, SourceItem } from "../types.js";
 
 export interface ClaudeCodeSource extends ImportSource {
@@ -356,18 +356,51 @@ async function scanPlugins(claudeDir: string, settings: Record<string, unknown>)
 
 // ---------- 룰북·스킬 ----------
 
+type RulebookFile = { relPath: string; text: string };
+
+/** 룰북 파일 경로 표기: `~/.claude` 안이면 그 기준 상대 경로, 홈 안이면 `~/…`, 그 밖은 절대 경로 */
+function rulebookRelPath(file: string, claudeDir: string, homeDir: string): string {
+  if (isInsideDir(file, claudeDir)) return relative(claudeDir, file).split("\\").join("/");
+  if (isInsideDir(file, homeDir)) return `~/${relative(homeDir, file).split("\\").join("/")}`;
+  return file;
+}
+
+/**
+ * 룰북이 `@경로`로 부르는 파일을 구성 해석과 같은 규칙으로 모은다(spec 2 4절, R55):
+ * 깊이 `MAX_IMPORT_DEPTH`까지 재귀, 코드 안은 빼고, 없는 파일은 건너뛴다. 이미 본 파일(순환)은 다시 넣지 않는다.
+ */
+async function collectRulebookFiles(
+  text: string,
+  baseDir: string,
+  depth: number,
+  context: { claudeDir: string; homeDir: string; seen: Set<string>; files: RulebookFile[] },
+): Promise<void> {
+  if (depth >= MAX_IMPORT_DEPTH) return;
+  for (const spec of findImportSpecs(text)) {
+    const file = importTarget(spec, baseDir, context.homeDir);
+    if (context.seen.has(file)) continue;
+    const content = await readTextOrWarn(file);
+    if (content === undefined) continue;
+    context.seen.add(file);
+    context.files.push({ relPath: rulebookRelPath(file, context.claudeDir, context.homeDir), text: content });
+    await collectRulebookFiles(content, dirname(file), depth + 1, context);
+  }
+}
+
 async function scanRulebook(claudeDir: string, homeDir: string): Promise<ScannedItem[]> {
-  const text = await readTextOrWarn(join(claudeDir, "CLAUDE.md"));
+  const rulebookPath = join(claudeDir, "CLAUDE.md");
+  const text = await readTextOrWarn(rulebookPath);
   if (text === undefined) return [];
-  const read = async (): Promise<ImportPayload> => {
-    const files: { relPath: string; text: string }[] = [];
-    for (const relPath of findImportSpecs(text)) {
-      const content = await readTextOrWarn(importTarget(relPath, claudeDir, homeDir));
-      if (content !== undefined) files.push({ relPath, text: content });
-    }
-    return { kind: "rulebook", text, files };
-  };
-  return [{ item: { id: "rulebook", kind: "rulebook", name: "CLAUDE.md", fingerprint: fingerprintText(text), importable: true }, read }];
+  const files: RulebookFile[] = [];
+  await collectRulebookFiles(text, claudeDir, 0, { claudeDir, homeDir, seen: new Set([rulebookPath]), files });
+  const payload: ImportPayload = { kind: "rulebook", text, files };
+  return [
+    {
+      // 지문은 룰북과 참조 파일 전부(R55): 참조 파일만 바뀌어도 바뀜으로 잡는다
+      item: { id: "rulebook", kind: "rulebook", name: "CLAUDE.md", fingerprint: fingerprintJson({ text, files }), importable: true },
+      read: async () => payload,
+    },
+  ];
 }
 
 async function scanSkills(claudeDir: string): Promise<ScannedItem[]> {
