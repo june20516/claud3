@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { discoverSkills, skillsSection, type SkillInfo } from "../src/harness/config/skills.js";
 import { createUseSkillTool } from "../src/harness/tools.js";
 
+/** root는 chmod 000 파일도 읽으므로 권한 오류 테스트를 건너뛴다 */
+const runningAsRoot = process.getuid?.() === 0;
+
 let base: string;
 
 beforeEach(async () => {
@@ -60,7 +63,7 @@ describe("discoverSkills", () => {
     expect(warnings).toEqual([`스킬 폴더 링크가 깨져 건너뜁니다: ${join(base, "app", "broken")}`]);
   });
 
-  it("읽을 수 없는 SKILL.md(EACCES)는 경고하고 건너뛴다", async () => {
+  it.skipIf(runningAsRoot)("읽을 수 없는 SKILL.md(EACCES)는 경고하고 건너뛴다", async () => {
     await put(join(base, "app", "locked", "SKILL.md"), "---\nname: locked\n---\n");
     await chmod(join(base, "app", "locked", "SKILL.md"), 0o000);
     await put(join(base, "app", "ok", "SKILL.md"), "---\nname: ok\n---\n");
@@ -111,7 +114,7 @@ describe("createUseSkillTool", () => {
     expect(await tool.handler({ name: "s" }, signal)).toEqual({ text: `# s\n폴더: ${dir}\n\n할 일\n순서` });
   });
 
-  it("SKILL.md를 읽을 수 없으면 던지지 않고 isError", async () => {
+  it.skipIf(runningAsRoot)("SKILL.md를 읽을 수 없으면 던지지 않고 isError", async () => {
     const dir = join(base, "s");
     await put(join(dir, "SKILL.md"), "본문");
     await chmod(join(dir, "SKILL.md"), 0o000);

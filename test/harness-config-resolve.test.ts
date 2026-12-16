@@ -6,6 +6,9 @@ import { hookItemName, pluginItemRecordName, resolveHarnessConfig } from "../src
 import { createHarnessStore, type HarnessStore } from "../src/harness/store/store.js";
 import type { SourceRecord } from "../src/harness/store/types.js";
 
+/** root는 chmod 000 파일도 읽으므로 권한 오류 테스트를 건너뛴다 */
+const runningAsRoot = process.getuid?.() === 0;
+
 let base: string;
 let home: string;
 let configDir: string;
@@ -247,7 +250,7 @@ describe("resolveHarnessConfig", () => {
     expect(off.mcpServers.shared).toEqual({ command: "app-mcp" });
   });
 
-  it("읽을 수 없는 룰북·SKILL.md가 있어도 실패하지 않고 그 파일만 경고한다", async () => {
+  it.skipIf(runningAsRoot)("읽을 수 없는 룰북·SKILL.md가 있어도 실패하지 않고 그 파일만 경고한다", async () => {
     await chmod(join(project, "AGENTS.md"), 0o000);
     await chmod(join(store.paths.skillsDir, "shared", "SKILL.md"), 0o000);
     const config = await resolve();

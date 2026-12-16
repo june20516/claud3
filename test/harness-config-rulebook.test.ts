@@ -11,6 +11,9 @@ import {
 } from "../src/harness/config/rulebook.js";
 import { createSubdirRulebookHandler } from "../src/harness/config/subdirRulebook.js";
 
+/** root는 chmod 000 파일도 읽으므로 권한 오류 테스트를 건너뛴다 */
+const runningAsRoot = process.getuid?.() === 0;
+
 let base: string;
 let home: string;
 let project: string;
@@ -94,7 +97,7 @@ describe("readRulebookChain", () => {
     expect(result).toEqual({ text: "A", files: [join(project, "AGENTS.md")] });
   });
 
-  it("읽을 수 없는 룰북 파일(EACCES)은 경고하고 건너뛴다", async () => {
+  it.skipIf(runningAsRoot)("읽을 수 없는 룰북 파일(EACCES)은 경고하고 건너뛴다", async () => {
     await put(join(project, "AGENTS.md"), "막힘");
     await chmod(join(project, "AGENTS.md"), 0o000);
     await put(join(project, "CLAUDE.md"), "C");
@@ -159,7 +162,7 @@ describe("expandImports", () => {
     expect(await expandImports(text, project, home)).toBe("`npm i @a.md` 그리고 가 또 ``x @a.md``");
   });
 
-  it("읽을 수 없는 @ 대상(EACCES)은 경고하고 그대로 둔다", async () => {
+  it.skipIf(runningAsRoot)("읽을 수 없는 @ 대상(EACCES)은 경고하고 그대로 둔다", async () => {
     await put(join(project, "a.md"), "가");
     await chmod(join(project, "a.md"), 0o000);
     const warnings: string[] = [];
