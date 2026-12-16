@@ -5,7 +5,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { SelectablePermissionMode } from "../../permissionModes.js";
-import { hookItemName } from "../config/resolve.js";
+import { hookItemNames } from "../config/resolve.js";
 import { isRecord } from "../guards.js";
 import { isMissingFile } from "../store/jsonFile.js";
 import type { HarnessStore } from "../store/store.js";
@@ -13,7 +13,6 @@ import {
   HOOK_EVENT_NAMES,
   parseRuleLists,
   type HookEventName,
-  type HookMatcherGroup,
   type HooksFile,
   type McpFile,
   type PermissionsFile,
@@ -150,29 +149,14 @@ export function hookEventOf(name: string): HookEventName | undefined {
 }
 
 /**
- * 기록 이름으로 앱 `hooks.json`의 그룹을 찾는다. 지문이 기록과 같은 그룹이 먼저이고,
- * 없으면 이름이 같은 그룹 중 `#n`번째(어댑터가 같은 이름에 붙인 순번)다.
+ * 기록 이름으로 앱 `hooks.json`의 그룹을 찾는다. 이름은 구성 해석과 같은 규칙(`hookItemNames`: 이벤트 안 그룹 순서,
+ * 겹치면 `#n`)으로 지어 맞춘다. 그래서 끄기가 가리키는 그룹과 가져오기가 바꾸는 그룹이 같다(R64)
  */
-export function locateHookGroup(
-  file: HooksFile,
-  name: string,
-  fingerprint: string,
-): { event: HookEventName; index: number } | undefined {
+export function locateHookGroup(file: HooksFile, name: string): { event: HookEventName; index: number } | undefined {
   const event = hookEventOf(name);
   if (!event) return undefined;
-  const groups = file.hooks[event] ?? [];
-  const suffix = /#(\d+)$/.exec(name);
-  const base = suffix ? name.slice(0, suffix.index) : name;
-  const nth = suffix ? Number(suffix[1]) : 1;
-  const named = (group: HookMatcherGroup) => {
-    const groupName = hookItemName(event, group);
-    return groupName === name || groupName === base;
-  };
-  const exact = groups.findIndex((group) => named(group) && fingerprintJson({ event, group }) === fingerprint);
-  if (exact >= 0) return { event, index: exact };
-  const sameBase = groups.flatMap((group, index) => (hookItemName(event, group) === base ? [index] : []));
-  const index = sameBase[nth - 1];
-  return index === undefined ? undefined : { event, index };
+  const index = hookItemNames(event, file.hooks[event] ?? []).indexOf(name);
+  return index < 0 ? undefined : { event, index };
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -203,7 +187,7 @@ export function createAppReader(store: HarnessStore, appSettings: AppSettingsAcc
       }
       case "hook": {
         const file = await (hooks ??= store.readHooks());
-        const found = locateHookGroup(file, record.name, record.appFingerprint);
+        const found = locateHookGroup(file, record.name);
         const group = found ? file.hooks[found.event]?.[found.index] : undefined;
         return found && group ? fingerprintJson({ event: found.event, group }) : "";
       }

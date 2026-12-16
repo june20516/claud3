@@ -198,6 +198,24 @@ describe("훅", () => {
     expect((await store.readHooks()).hooks.PreToolUse).toEqual([{ hooks: [{ type: "command", command: "mine.sh" }] }, changed]);
   });
 
+  it("이름이 겹치는 그룹은 기록 이름의 #n번째(구성 해석과 같은 규칙)로 찾아 바꾼다", async () => {
+    const first = { matcher: "Bash", hooks: [{ type: "command" as const, command: "same.sh" }] };
+    const second = { matcher: "Bash", hooks: [{ type: "command" as const, command: "same.sh", timeout: 3 }] };
+    // 앱에서 첫 그룹을 고쳐도(timeout) 이름은 그대로라 #2는 여전히 둘째 그룹이다
+    await store.writeHooks({ hooks: { PreToolUse: [first, second] } });
+    const source = fakeSource("fake", sourceDir, [{ ...hookEntry("PreToolUse", second) }]);
+    const entry = source.entries[0];
+    if (!entry) throw new Error("항목 없음");
+    entry.item = { ...entry.item, id: "hook:PreToolUse/Bash/same.sh#2", name: "PreToolUse/Bash/same.sh#2" };
+    await apply(source, entry.item);
+    await store.writeHooks({ hooks: { PreToolUse: [{ ...first, hooks: [{ type: "command", command: "same.sh", timeout: 1 }] }, second] } });
+
+    const changed = { matcher: "Bash", hooks: [{ type: "command" as const, command: "same.sh", timeout: 9 }] };
+    entry.payload = { kind: "hook", event: "PreToolUse", group: changed };
+    await apply(source, entry.item, "takeSource");
+    expect((await store.readHooks()).hooks.PreToolUse?.map((group) => group.hooks[0]?.timeout)).toEqual([1, 9]);
+  });
+
   it("앱 쪽 항목 지우기는 그 그룹만 지운다", async () => {
     const source = fakeSource("fake", sourceDir, [hookEntry("PreToolUse", group)]);
     const name = source.entries[0]?.item.name ?? "";
@@ -326,6 +344,18 @@ describe("플러그인", () => {
     expect(resolved.skills.map((skill) => skill.name)).not.toContain("kit-skill");
     expect(Object.keys(resolved.mcpServers)).not.toContain(pluginMcpServerName("kit", "db"));
     expect(resolved.hooks.groups.SessionStart ?? []).toHaveLength(0);
+  });
+
+  it("플러그인 훅 하위 기록 이름도 겹치면 #2를 붙인다", async () => {
+    const dir = join(sourceDir, "plugins", "dup", "1.0.0");
+    await put(join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "dup", version: "1.0.0" }));
+    const hooks = {
+      hooks: { Stop: [{ hooks: [{ type: "command" as const, command: "dup.sh" }] }, { hooks: [{ type: "command" as const, command: "dup.sh", timeout: 3 }] }] },
+    };
+    const source = fakeSource("fake", sourceDir, [pluginEntry({ kind: "plugin", name: "dup", version: "1.0.0", dir, hooks, skillDirs: [] })]);
+    await apply(source, itemOf(source, "dup"));
+    const hookNames = (await records()).filter((record) => record.kind === "hook").map((record) => record.name);
+    expect(hookNames).toEqual([pluginItemRecordName("dup", "Stop//dup.sh"), pluginItemRecordName("dup", "Stop//dup.sh#2")]);
   });
 
   it("새 버전은 새 폴더에 복사하고 옛 복사본을 지우며, 끈 하위 항목은 그대로 끈다", async () => {

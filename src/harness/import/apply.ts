@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { importTarget, isInsideDir, mapImportSpecs } from "../config/rulebook.js";
-import { hookItemName, pluginItemRecordName } from "../config/resolve.js";
+import { hookItemNames, pluginItemRecordName } from "../config/resolve.js";
 import { discoverSkills } from "../config/skills.js";
 import type { McpServerSpec } from "../runner.js";
 import { isMissingFile, writeFileAtomic } from "../store/jsonFile.js";
@@ -238,7 +238,7 @@ async function writeHook(context: WriteContext, payload: Extract<ImportPayload, 
   const existing = context.existing;
   await context.store.updateHooks((file) => {
     const groups = [...(file.hooks[event] ?? [])];
-    const at = isImported(existing) ? locateHookGroup(file, existing.name, existing.appFingerprint) : undefined;
+    const at = isImported(existing) ? locateHookGroup(file, existing.name) : undefined;
     if (at && at.event === event) {
       groups[at.index] = group;
     } else if (!groups.some((candidate) => fingerprintJson({ event, group: candidate }) === fingerprint)) {
@@ -419,8 +419,10 @@ async function pluginSubRecords(
     add(`skill:${skill.name}`, "skill", skill.name, await fingerprintDir(skill.dir));
   }
   for (const event of HOOK_EVENT_NAMES) {
-    (hooks.hooks[event] ?? []).forEach((group, index) => {
-      add(`hook:${event}:${index}`, "hook", hookItemName(event, group), fingerprintJson({ event, group }));
+    const groups = hooks.hooks[event] ?? [];
+    const names = hookItemNames(event, groups);
+    groups.forEach((group, index) => {
+      add(`hook:${event}:${index}`, "hook", names[index] ?? "", fingerprintJson({ event, group }));
     });
   }
   for (const [name, server] of Object.entries(mcpServers)) {
@@ -586,7 +588,7 @@ async function removeAppItem(store: HarnessStore, record: SourceRecord): Promise
       return;
     case "hook":
       await store.updateHooks((file) => {
-        const at = locateHookGroup(file, record.name, record.appFingerprint);
+        const at = locateHookGroup(file, record.name);
         if (!at) return file;
         const groups = (file.hooks[at.event] ?? []).filter((_, index) => index !== at.index);
         if (groups.length > 0) file.hooks[at.event] = groups;

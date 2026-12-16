@@ -5,7 +5,7 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { SelectablePermissionMode } from "../../../permissionModes.js";
-import { hookItemName } from "../../config/resolve.js";
+import { hookItemNames } from "../../config/resolve.js";
 import { readTextOrWarn } from "../../config/rulebook.js";
 import { discoverSkills } from "../../config/skills.js";
 import { isRecord } from "../../guards.js";
@@ -90,27 +90,24 @@ function convertHookGroup(event: HookEventName, raw: unknown): GroupCheck {
   return { group };
 }
 
-/** 훅 항목 이름(spec 2절 규칙, `hookItemName`). 모르는 이벤트도 같은 모양으로 짓는다 */
-function hookName(event: string, raw: unknown): string {
+/** 이름을 짓기 위한 그룹 모양(matcher와 첫 훅 설명). 가져올 수 없는 그룹도 같은 규칙으로 짓는다 */
+function displayGroup(raw: unknown): HookMatcherGroup {
   const matcher = isRecord(raw) && typeof raw.matcher === "string" ? raw.matcher : undefined;
   const first = isRecord(raw) && Array.isArray(raw.hooks) ? raw.hooks[0] : undefined;
   const display: HookMatcherGroup = { hooks: [{ type: "command", command: describeHook(first) }] };
   if (matcher !== undefined) display.matcher = matcher;
-  return hookItemName(event, display);
+  return display;
 }
 
 function scanHooks(settings: Record<string, unknown>): ScannedItem[] {
   if (!isRecord(settings.hooks)) return [];
   const scanned: ScannedItem[] = [];
-  const usedNames = new Set<string>();
   for (const [event, groups] of Object.entries(settings.hooks)) {
     if (!Array.isArray(groups)) continue;
-    for (const raw of groups) {
-      // 이름이 같은 그룹은 나온 순서대로 이름과 id에 `#2`, `#3`을 붙인다(소스 안에서 name이 겹치지 않게, R57)
-      const baseName = hookName(event, raw);
-      let name = baseName;
-      for (let count = 2; usedNames.has(name); count += 1) name = `${baseName}#${count}`;
-      usedNames.add(name);
+    // 이름이 같은 그룹은 나온 순서대로 `#2`, `#3`(구성 해석과 같은 규칙 `hookItemNames`, R57·R64)
+    const names = hookItemNames(event, groups.map(displayGroup));
+    for (const [index, raw] of groups.entries()) {
+      const name = names[index] ?? "";
       const id = `hook:${name}`;
       const known = HOOK_EVENT_NAMES.find((candidate) => candidate === event);
       if (!known) {

@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { hookItemName, pluginItemRecordName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
+import { hookItemName, hookItemNames, pluginItemRecordName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
 import { createHarnessStore, type HarnessStore } from "../src/harness/store/store.js";
 import type { SourceRecord } from "../src/harness/store/types.js";
 
@@ -287,5 +287,53 @@ describe("resolveHarnessConfig", () => {
     const config = await resolve();
     expect(Object.keys(config.mcpServers)).toEqual(["shared", "app-off"]);
     expect(warnings).toEqual([`플러그인 "gone"의 복사본(${join(store.paths.vendorDir, "gone@9")})이 없어 넣지 않습니다`]);
+  });
+});
+
+describe("겹치는 훅 이름 (R64)", () => {
+  it("hookItemNames는 이벤트 하나의 그룹 목록에서 겹치는 이름에 나온 순서대로 #2, #3을 붙인다", () => {
+    const groups = [
+      { matcher: "Bash", hooks: [command("check.sh")] },
+      { matcher: "Edit", hooks: [command("check.sh")] },
+      { matcher: "Bash", hooks: [command("check.sh"), command("other")] },
+      { matcher: "Bash", hooks: [command("check.sh")] },
+    ];
+    expect(hookItemNames("PreToolUse", groups)).toEqual([
+      "PreToolUse/Bash/check.sh",
+      "PreToolUse/Edit/check.sh",
+      "PreToolUse/Bash/check.sh#2",
+      "PreToolUse/Bash/check.sh#3",
+    ]);
+  });
+
+  it("앱 훅: matcher가 같은 그룹 둘 중 #2를 끄면 둘째 그룹만 빠진다", async () => {
+    await store.writeHooks({
+      hooks: {
+        PreToolUse: [
+          { matcher: "Bash", hooks: [command("same.sh")] },
+          { matcher: "Bash", hooks: [{ ...command("same.sh"), timeout: 3 }] },
+        ],
+      },
+    });
+    await store.writeSources({ items: { "a:hook": itemRecord("hook", "PreToolUse/Bash/same.sh#2") } });
+    const config = await resolve();
+    const groups = config.hooks.groups.PreToolUse ?? [];
+    expect(groups.map((group) => group.hooks[0])).toEqual([command("same.sh")]);
+  });
+
+  it("플러그인 훅: #2 기록을 끄면 그 플러그인의 둘째 그룹만 빠진다", async () => {
+    const root = join(configDir, "harness", "vendor", "dup@1.0.0");
+    await put(join(root, "hooks", "hooks.json"), {
+      hooks: { Stop: [{ hooks: [command("dup.sh")] }, { hooks: [{ ...command("dup.sh"), timeout: 7 }] }] },
+    });
+    await store.writeSources({
+      items: {
+        "claude-code:plugin:dup": pluginRecord("dup", "1.0.0"),
+        "p:hook": itemRecord("hook", pluginItemRecordName("dup", "Stop//dup.sh#2")),
+      },
+    });
+    const config = await resolve();
+    const dupGroups = (config.hooks.groups.Stop ?? []).filter((group) => group.hooks[0]?.command === "dup.sh");
+    expect(dupGroups.map((group) => group.hooks[0]?.timeout)).toEqual([undefined]);
   });
 });

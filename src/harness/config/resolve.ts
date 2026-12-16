@@ -101,6 +101,20 @@ export function hookItemName(event: string, group: HookMatcherGroup): string {
   return `${event}/${group.matcher ?? ""}/${[...command].slice(0, 40).join("")}`;
 }
 
+/**
+ * 이벤트 하나의 그룹 목록(나온 순서)의 항목 이름. 이름이 겹치면 두 번째부터 `#2`, `#3`을 붙인다(R64).
+ * 가져오기 어댑터·구성 해석의 끄기·가져오기 엔진이 모두 이 규칙으로 이름을 짓는다
+ */
+export function hookItemNames(event: string, groups: readonly HookMatcherGroup[]): string[] {
+  const seen = new Map<string, number>();
+  return groups.map((group) => {
+    const base = hookItemName(event, group);
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base}#${count}`;
+  });
+}
+
 /** 플러그인 MCP 서버 이름(spec 5절). `.`·공백은 `_`로 */
 export function pluginMcpServerName(plugin: string, server: string): string {
   return `plugin_${plugin}_${server}`.replace(/[.\s]/g, "_");
@@ -268,11 +282,13 @@ function addHookGroups(
   target: Partial<Record<HookPoint, ResolvedHookGroup[]>>,
   file: HooksFile,
   extra: Omit<ResolvedHookGroup, "matcher" | "hooks">,
-  isDisabled: (event: HookPoint, group: HookMatcherGroup) => boolean,
+  isDisabled: (itemName: string) => boolean,
 ): void {
   for (const event of HOOK_EVENT_NAMES) {
-    for (const group of file.hooks[event] ?? []) {
-      if (isDisabled(event, group)) continue;
+    const groups = file.hooks[event] ?? [];
+    const names = hookItemNames(event, groups);
+    for (const [index, group] of groups.entries()) {
+      if (isDisabled(names[index] ?? "")) continue;
       const resolved: ResolvedHookGroup = { ...extra, hooks: group.hooks };
       if (group.matcher !== undefined) resolved.matcher = group.matcher;
       (target[event] ??= []).push(resolved);
@@ -361,8 +377,8 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
 
   // 훅: 앱 → 플러그인 → (신뢰) 프로젝트 settings.json → settings.local.json
   const groups: UserHookSet["groups"] = {};
-  const hookDisabled = (origin: string) => (event: HookPoint, group: HookMatcherGroup) =>
-    disabled.hook.has(disabledKey(origin, hookItemName(event, group)));
+  // 이름은 출처마다·이벤트마다 그룹 순서대로 짓는다(겹치면 `#n`)
+  const hookDisabled = (origin: string) => (itemName: string) => disabled.hook.has(disabledKey(origin, itemName));
   addHookGroups(groups, await store.readHooks(), { origin: "app" }, hookDisabled("app"));
   plugins.forEach((plugin, index) => {
     const hooks = pluginContents[index]?.hooks ?? { hooks: {} };
