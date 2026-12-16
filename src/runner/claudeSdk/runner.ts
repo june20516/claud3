@@ -101,6 +101,12 @@ function mergeHooks(base: SdkHooks | undefined, harness: SdkHooks): SdkHooks {
   return merged;
 }
 
+/** 한 실행기에서 연 세션들이 함께 쓰는 상태 */
+interface RunnerShared {
+  /** 이미 낸 한 번만 안내 */
+  notified: Set<string>;
+}
+
 /**
  * 하나의 `query()`를 streaming input mode로 유지한다. 입력은 한 번에 한 턴이고, 턴 중 입력 보관은 하네스 몫이다.
  * 연결이 끊기면 SDK 세션 id로 한 번 다시 연결하고, 다시 끊기거나 id를 모르면 이벤트를 끝낸다.
@@ -139,6 +145,7 @@ class ClaudeSdkSession implements RunnerSession {
   constructor(
     private readonly deps: ClaudeSdkRunnerDeps,
     private readonly params: RunnerOpenParams,
+    private readonly shared: RunnerShared,
   ) {
     this.sdkSessionId = resumeIdOf(params.resume);
     this.modelUsageBaseline = modelUsageBaselineOf(params.resume);
@@ -299,7 +306,7 @@ class ClaudeSdkSession implements RunnerSession {
     const allowedTools = [...(base.allowedTools ?? []), ...config.tools.map((tool) => sdkToolName(tool.name))];
     const mcpServers: Record<string, McpServerConfig> = { ...base.mcpServers, ...config.mcpServers };
     if (config.tools.length > 0) {
-      if (HARNESS_SERVER_NAME in config.mcpServers) this.emit({ type: "notice", text: MCP_NAME_TAKEN_MESSAGE });
+      if (HARNESS_SERVER_NAME in config.mcpServers) this.noticeOnce(MCP_NAME_TAKEN_MESSAGE);
       // 연결마다 새 인스턴스: SDK가 서버 인스턴스를 그 연결의 transport에 묶는다.
       mcpServers[HARNESS_SERVER_NAME] = createHarnessMcpServer(config.tools);
     }
@@ -395,6 +402,13 @@ class ClaudeSdkSession implements RunnerSession {
     if (message.type === "result") this.updateModelUsageBaseline();
   }
 
+  /** 실행기(앱 수명) 동안 같은 문구는 한 번만 내는 안내. 연결·세션마다 같은 구성 문제를 되풀이하지 않는다 */
+  private noticeOnce(text: string): void {
+    if (this.shared.notified.has(text)) return;
+    this.shared.notified.add(text);
+    this.emit({ type: "notice", text });
+  }
+
   /** 연결에 실패한 MCP 서버마다 안내 한 줄. 나머지 서버로 계속하므로 error가 아니다. 연결마다 서버당 한 번 */
   private warnFailedMcpServers(servers: readonly { name: string; status: string }[]): void {
     for (const server of servers) {
@@ -460,9 +474,10 @@ class ClaudeSdkSession implements RunnerSession {
 
 /** Claude Agent SDK 실행기. 이어가기 상태는 `{ sdkSessionId }`다. */
 export function createClaudeSdkRunner(deps: ClaudeSdkRunnerDeps): Runner {
+  const shared: RunnerShared = { notified: new Set() };
   return {
     id: CLAUDE_SDK_RUNNER_ID,
     limits: [],
-    open: (params) => new ClaudeSdkSession(deps, params),
+    open: (params) => new ClaudeSdkSession(deps, params, shared),
   };
 }

@@ -873,6 +873,27 @@ describe("createClaudeSdkRunner", () => {
     });
   });
 
+  it("이름이 harness인 구성 MCP 안내는 같은 실행기에서 한 번만 낸다", async () => {
+    const sdk = new FakeSdk();
+    const runner = createClaudeSdkRunner({ queryFn: sdk.queryFn, baseOptions: {} });
+    const notices: string[] = [];
+    for (let index = 0; index < 2; index += 1) {
+      const session = runner.open({
+        sessionId: `h-${index}`,
+        cwd: "/work",
+        config: baseConfig({ mcpServers: { harness: { command: "x" } } }),
+        permissionMode: () => "default",
+        callbacks: { canUseTool: async () => ({ behavior: "allow" }), hook: async () => ({}) },
+      });
+      void (async () => {
+        for await (const event of session.events) if (event.type === "notice") notices.push(event.text);
+      })();
+      await session.close();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(notices).toEqual(["MCP 서버 harness는 하네스 도구 서버와 이름이 겹쳐 쓰지 않습니다"]);
+  });
+
   describe("MCP 연결 실패", () => {
     function initWithServers(servers: { name: string; status: string }[]): SDKMessage {
       return sdkMessage({ type: "system", subtype: "init", session_id: "s1", model: "m", mcp_servers: servers });

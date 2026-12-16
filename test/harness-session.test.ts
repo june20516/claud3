@@ -1653,6 +1653,83 @@ describe("하네스 구성 연결", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it("구성 경고(resolveConfig onWarning·읽기 실패)는 세션 동안 같은 문구당 한 번만 낸다", async () => {
+    let fail = false;
+    const { warnings, session } = setup({
+      resolveConfig: async (onWarning) => {
+        onWarning("MCP 서버 \"x\"가 겹쳐 project 쪽은 쓰지 않습니다");
+        if (fail) throw new Error("디스크 오류");
+        return emptyHarnessConfig(CWD);
+      },
+    });
+    await session.start();
+    await session.replace();
+    fail = true;
+    await session.replace();
+    await session.replace();
+    expect(warnings.filter((warning) => warning.includes("겹쳐"))).toHaveLength(1);
+    expect(warnings.filter((warning) => warning.includes("디스크 오류"))).toHaveLength(1);
+  });
+
+  it("세션에서 더한 항상 허용 규칙은 저장이 실패해도 /clear·재연결 뒤 구성에 다시 합친다", async () => {
+    const prompter = vi.fn<PermissionPrompter>(async () => "always");
+    const { runner, session } = setup({
+      prompter,
+      saveAllowRules: async () => {
+        throw new Error("저장 실패");
+      },
+    });
+    await session.start();
+    const input = { command: "npm run build" };
+    await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input, summary: "npm run build" });
+
+    await session.replace();
+    const { hook, reconnectConfig } = runner.last.params.callbacks;
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t2"))).toMatchObject({ permissionDecision: "allow" });
+    await reconnectConfig?.();
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t3"))).toMatchObject({ permissionDecision: "allow" });
+  });
+
+  it("start가 resolveConfig를 기다리는 동안 close되면 연결을 열지 않는다", async () => {
+    let release: () => void = () => {};
+    const { runner, session } = setup({
+      resolveConfig: async () => {
+        await new Promise<void>((resolve) => (release = resolve));
+        return emptyHarnessConfig(CWD);
+      },
+    });
+    const starting = session.start();
+    await tick();
+    await session.close();
+    release();
+    await starting;
+    expect(runner.sessions).toHaveLength(0);
+  });
+
+  it("교체된 옛 연결의 reconnectConfig는 지금 구성·하네스 도구 이름을 바꾸지 않고 거절한다", async () => {
+    let lists: RuleLists[] = [];
+    const resolveConfig = vi.fn(async () => withRules(lists));
+    let extraName = "old_tool";
+    const extra = (): HarnessTool[] => [{ name: extraName, description: "d", inputSchema: {}, handler: async () => ({ text: "ok" }) }];
+    const { runner, session } = setup({ resolveConfig, extraTools: extra });
+    await session.start();
+    const old = runner.last.params.callbacks;
+
+    lists = [{ allow: ["Bash(ls *)"], ask: [], deny: [] }];
+    extraName = "new_tool";
+    await session.replace();
+    const calls = resolveConfig.mock.calls.length;
+
+    lists = [];
+    extraName = "stale_tool";
+    await expect(old.reconnectConfig?.()).rejects.toThrow();
+    expect(resolveConfig.mock.calls.length).toBe(calls);
+    const { hook } = runner.last.params.callbacks;
+    expect(await hook("PreToolUse", preToolUse("Bash", { command: "ls -a" }))).toMatchObject({ permissionDecision: "allow" });
+    expect(await hook("PreToolUse", preToolUse("new_tool", {}, "t2"))).toMatchObject({ permissionDecision: "allow" });
+    expect(await hook("PreToolUse", preToolUse("stale_tool", {}, "t3"))).not.toHaveProperty("permissionDecision");
+  });
+
   describe("하위 디렉터리 룰북", () => {
     async function project() {
       const root = await realpath(await mkdtemp(join(tmpdir(), "claud3-session-subdir-")));

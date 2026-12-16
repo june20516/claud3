@@ -165,8 +165,8 @@ export interface ChatSessionParams {
   persona?: Pick<PersonaRuntime, "systemAppend" | "hookHandlers" | "snapshot">;
   /** 성장이 켜졌을 때만. 같은 처리기를 하네스 도구로 연결마다 실행기에 넣는다. */
   growthTools?: Pick<GrowthTools, "harnessTools">;
-  /** 연결마다 하네스 구성(룰북·스킬·MCP·사용자 훅·권한 규칙)을 다시 읽는다. */
-  resolveConfig: () => Promise<ResolvedHarnessConfig>;
+  /** 연결마다 하네스 구성(룰북·스킬·MCP·사용자 훅·권한 규칙)을 다시 읽는다. 경고는 받은 onWarning으로(세션이 한 번만 냄). */
+  resolveConfig: (onWarning: (message: string) => void) => Promise<ResolvedHarnessConfig>;
   /** "항상 허용" 규칙 저장 */
   saveAllowRules: (rules: string[], scope: AllowScope) => Promise<void>;
   /** 하위 디렉터리 룰북 파일 이름(앱 설정 rulebookNames) */
@@ -292,13 +292,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const warn = (message: string): void => console.error(message);
   // 하네스 공통 저장소. 연결마다 구성을 다시 읽고(캐시하지 않음), "항상 허용" 규칙을 저장한다.
   const harnessStore = createHarnessStore({ configDir: configDir(), onWarning: warn });
-  const resolveConfig = (): Promise<ResolvedHarnessConfig> =>
+  const resolveConfig = (onWarning: (message: string) => void): Promise<ResolvedHarnessConfig> =>
     resolveHarnessConfig({
       store: harnessStore,
       cwd,
       homeDir: homedir(),
       userConfig: userConfig.rulebookNames === undefined ? {} : { rulebookNames: userConfig.rulebookNames },
-      onWarning: warn,
+      onWarning,
     });
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
   const modelClient = createAnthropicModelClient({ apiKey });

@@ -48,8 +48,11 @@ export interface HarnessSessionDeps {
   extraTools: () => HarnessTool[];
   /** 시스템 append 맨 뒤(룰북·스킬 목록 다음)에 넣는 인격 소개. 없으면 빈 문자열 */
   personaAppend: string;
-  /** 연결(시작·교체·실행기 재연결)마다 불러 하네스 구성을 다시 읽는다. 던지면 경고하고 빈 구성으로 연결한다 */
-  resolveConfig: () => Promise<ResolvedHarnessConfig>;
+  /**
+   * 연결(시작·교체·실행기 재연결)마다 불러 하네스 구성을 다시 읽는다. 던지면 경고하고 빈 구성으로 연결한다.
+   * 구성 경고는 받은 onWarning으로 낸다. 세션이 같은 문구를 세션 동안 한 번만 내도록 거른다
+   */
+  resolveConfig: (onWarning: (message: string) => void) => Promise<ResolvedHarnessConfig>;
   /** "항상 허용" allow 규칙 저장 */
   saveAllowRules: (rules: string[], scope: AllowScope) => Promise<void>;
   /** 하위 디렉터리 룰북 파일 이름. 없으면 하네스 기본값 */
@@ -71,6 +74,8 @@ export const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
 export const OTHER_RUNNER_MESSAGE = "이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요";
 export const RECORD_NOT_FOUND_MESSAGE = "이전 대화를 찾지 못했어요";
 export const PENDING_CANCELLED_MESSAGE = "재연결로 대기 중 입력이 취소되었습니다";
+/** 교체된 옛 연결이 다시 연결하려 할 때 */
+const STALE_CONNECTION_MESSAGE = "교체된 연결이라 다시 열지 않습니다";
 export const QUESTION_UNSUPPORTED_MESSAGE = "이 화면에서는 질문에 답할 수 없습니다";
 /** `Notification` 훅 message */
 export const QUESTION_PROMPT_MESSAGE = "질문에 대한 답을 기다리고 있어요";
@@ -146,8 +151,10 @@ export class HarnessSession {
   private subdirRulebook: SubdirRulebookHandler;
   /** 지금 연결의 하네스 도구 이름. 권한 규칙 PreToolUse 처리기가 묻지 않고 허용한다 */
   private harnessToolNames: string[] = [];
-  /** 이미 경고한 잘못된 권한 규칙 */
-  private readonly warnedInvalidRules = new Set<string>();
+  /** 이미 낸 구성 경고(잘못된 권한 규칙 포함). 연결마다 다시 읽어도 같은 문구는 세션 동안 한 번만 낸다 */
+  private readonly warnedConfig = new Set<string>();
+  /** 이 세션에서 "항상 허용"으로 더한 규칙. 구성을 다시 읽을 때마다 합쳐 저장이 실패해도 세션 동안 기억한다 */
+  private readonly sessionAllowRules: string[] = [];
 
   private currentSessionId: string;
   private mode: PermissionMode;
@@ -442,25 +449,35 @@ export class HarnessSession {
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState }, config);
   }
 
+  /** 구성 경고는 세션 동안 같은 문구당 한 번 */
+  private warnConfigOnce(message: string): void {
+    if (this.warnedConfig.has(message)) return;
+    this.warnedConfig.add(message);
+    this.deps.onWarning(message);
+  }
+
   /** 하네스 구성을 읽는다. 실패하면 경고하고 빈 구성 */
   private async loadConfig(): Promise<ResolvedHarnessConfig> {
     try {
-      return await this.deps.resolveConfig();
+      return await this.deps.resolveConfig((message) => this.warnConfigOnce(message));
     } catch (error) {
-      this.deps.onWarning(`하네스 구성을 읽지 못해 빈 구성으로 연결합니다: ${errorText(error)}`);
+      this.warnConfigOnce(`하네스 구성을 읽지 못해 빈 구성으로 연결합니다: ${errorText(error)}`);
       return emptyHarnessConfig(this.deps.cwd);
     }
   }
 
-  /** 새 구성을 넣는다. 하위 디렉터리 룰북 기억을 비우고, 잘못된 권한 규칙은 규칙마다 한 번 경고한다 */
+  /** 새 구성을 넣는다. 세션에서 더한 allow 규칙을 합치고, 하위 디렉터리 룰북 기억을 비우고, 잘못된 권한 규칙을 경고한다 */
   private applyConfig(config: ResolvedHarnessConfig): void {
-    this.config = config;
+    this.config = this.withSessionAllowRules(config);
     this.subdirRulebook = this.newSubdirRulebook();
-    for (const rule of config.rules.collected.invalid) {
-      if (this.warnedInvalidRules.has(rule)) continue;
-      this.warnedInvalidRules.add(rule);
-      this.deps.onWarning(invalidRuleWarning(rule));
-    }
+    for (const rule of config.rules.collected.invalid) this.warnConfigOnce(invalidRuleWarning(rule));
+  }
+
+  /** 세션에서 더한 allow 규칙을 구성 규칙 뒤에 붙인다 */
+  private withSessionAllowRules(config: ResolvedHarnessConfig): ResolvedHarnessConfig {
+    if (this.sessionAllowRules.length === 0) return config;
+    const lists = [...config.rules.lists, { allow: [...this.sessionAllowRules], ask: [], deny: [] }];
+    return { ...config, rules: { lists, collected: collectRules(lists) } };
   }
 
   private newSubdirRulebook(): SubdirRulebookHandler {
@@ -478,9 +495,14 @@ export class HarnessSession {
     return { projectRoot: this.config.projectRoot, cwd: this.deps.cwd, homeDir: this.homeDir };
   }
 
-  /** 저장한 규칙을 지금 구성에도 더해 다음 호출부터 묻지 않는다. 저장이 실패해도 이 세션 동안은 기억한다 */
+  /**
+   * 저장할 규칙을 세션 목록과 지금 구성에 더해 다음 호출부터 묻지 않는다.
+   * 세션 목록은 구성을 다시 읽을 때마다 합치므로, 저장이 실패해도 /clear·재연결 뒤까지 세션 동안 기억한다
+   */
   private async saveAllowRules(rules: string[], scope: AllowScope): Promise<void> {
-    const lists = [...this.config.rules.lists, { allow: rules, ask: [], deny: [] }];
+    const added = rules.filter((rule) => !this.sessionAllowRules.includes(rule));
+    this.sessionAllowRules.push(...added);
+    const lists = [...this.config.rules.lists, { allow: added, ask: [], deny: [] }];
     this.config = { ...this.config, rules: { lists, collected: collectRules(lists) } };
     await this.deps.saveAllowRules(rules, scope);
   }
@@ -528,9 +550,12 @@ export class HarnessSession {
         },
         hookTimeoutMs: (point) => this.hooks.timeoutMs(point),
         reconnectConfig: async () => {
+          // 교체된 옛 연결의 재연결이면 지금 세션의 구성·도구 이름을 건드리지 않고 거절한다(옛 실행기는 이미 닫혔다).
+          const isCurrent = (): boolean => !this.closed && this.connection?.hooksAbort === hooksAbort;
+          if (!isCurrent()) throw new Error(STALE_CONNECTION_MESSAGE);
           const next = await this.loadConfig();
-          // 교체된 옛 연결의 재연결이면 지금 세션의 구성을 바꾸지 않는다.
-          if (this.connection?.hooksAbort === hooksAbort) this.applyConfig(next);
+          if (!isCurrent()) throw new Error(STALE_CONNECTION_MESSAGE);
+          this.applyConfig(next);
           return this.buildConfig();
         },
       },
