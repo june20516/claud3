@@ -130,22 +130,33 @@ export interface RulebookScanOptions {
   names: readonly string[];
   /** 룰북 글의 `@경로` 참조를 따라가는 CLI만 true */
   followImports: boolean;
+  /** true면 이름 순서대로 있는 파일을 모두 이어 하나의 룰북으로 쓴다(둘 이상 있을 때 각 파일을 `files`에) */
+  joinAll?: boolean;
   warnings: string[];
 }
 
 export async function scanRulebook(options: RulebookScanOptions): Promise<ScannedItem[]> {
-  const { configDir, homeDir } = options;
+  const { configDir, homeDir, warnings } = options;
+  const found: { name: string; path: string; text: string }[] = [];
   for (const name of options.names) {
     const path = join(configDir, name);
     const text = await readRootText(path);
     if (text === undefined) continue;
-    const files: RulebookFile[] = [];
-    if (options.followImports) {
-      await collectRulebookFiles(text, configDir, 0, { configDir, homeDir, seen: new Set([path]), files, warnings: options.warnings });
-    }
-    return [rulebookItem(name, text, files)];
+    found.push({ name, path, text });
+    if (!options.joinAll) break;
   }
-  return [];
+  const first = found[0];
+  if (!first) return [];
+  const joined = found.length > 1;
+  const files: RulebookFile[] = joined ? found.map(({ name, text }) => ({ relPath: name, text })) : [];
+  if (options.followImports) {
+    const seen = new Set(found.map((file) => file.path));
+    for (const file of found) {
+      await collectRulebookFiles(file.text, configDir, 0, { configDir, homeDir, seen, files, warnings });
+    }
+  }
+  const text = joined ? found.map((file) => file.text).join("\n\n") : first.text;
+  return [rulebookItem(joined ? found.map((file) => file.name).join(" + ") : first.name, text, files)];
 }
 
 // ---------- 스킬 ----------

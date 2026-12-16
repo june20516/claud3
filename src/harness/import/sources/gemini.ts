@@ -15,7 +15,7 @@ import {
 
 const DEFAULT_RULEBOOK_NAME = "GEMINI.md";
 
-/** `settings.json`의 `context.fileName`(문자열 또는 배열). 쓸 수 있는 값이 없으면 기본 이름 */
+/** `settings.json`의 `context.fileName`(문자열 또는 배열). 쓸 수 있는 값이 없으면 기본 이름. 배열이면 있는 파일을 모두 이어 쓴다 */
 function rulebookNames(settings: Record<string, unknown> | undefined): string[] {
   const context = settings?.context;
   const fileName = isRecord(context) ? context.fileName : undefined;
@@ -37,7 +37,7 @@ export function createGeminiSource(options: OtherSourceOptions): ImportSource {
       const settings = await readSettingsFile(join(configDir, "settings.json"));
       const scanned: ScannedItem[] = [
         // Gemini의 GEMINI.md는 `@파일.md`로 다른 파일을 가져온다
-        ...(await scanRulebook({ configDir, homeDir: options.homeDir, names: rulebookNames(settings), followImports: true, warnings })),
+        ...(await scanRulebook({ configDir, homeDir: options.homeDir, names: rulebookNames(settings), followImports: true, joinAll: true, warnings })),
         ...(await scanSkills(join(configDir, "skills"), "gemini")),
       ];
       const mcpServers = settings?.mcpServers;

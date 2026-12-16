@@ -146,12 +146,28 @@ describe("Gemini CLI", () => {
     expect(rulebook?.payload).toMatchObject({ text: "규칙" });
   });
 
-  it("context.fileName 배열은 처음 있는 파일", async () => {
-    await put(join(dir(), "settings.json"), JSON.stringify({ context: { fileName: ["A.md", "B.md", "GEMINI.md"] } }));
+  it("context.fileName 배열은 있는 파일을 배열 순서대로 이어 하나의 룰북, 각 파일은 files", async () => {
+    await put(join(dir(), "settings.json"), JSON.stringify({ context: { fileName: ["C.md", "A.md", "none.md", "B.md"] } }));
+    await put(join(dir(), "A.md"), "에이");
     await put(join(dir(), "B.md"), "비");
-    await put(join(dir(), "GEMINI.md"), "무시");
+    await put(join(dir(), "C.md"), "씨");
+    await put(join(dir(), "GEMINI.md"), "배열에 없으니 무시");
+    const rulebook = await rulebookOf(createGeminiSource({ homeDir: home, env: {} }));
+    const files = [
+      { relPath: "C.md", text: "씨" },
+      { relPath: "A.md", text: "에이" },
+      { relPath: "B.md", text: "비" },
+    ];
+    expect(rulebook?.payload).toEqual({ kind: "rulebook", text: "씨\n\n에이\n\n비", files });
+    expect(rulebook?.item.fingerprint).toBe(fingerprintJson({ text: "씨\n\n에이\n\n비", files }));
+  });
+
+  it("context.fileName 배열 중 하나만 있으면 그 파일 하나가 룰북", async () => {
+    await put(join(dir(), "settings.json"), JSON.stringify({ context: { fileName: ["A.md", "B.md"] } }));
+    await put(join(dir(), "B.md"), "비");
     const rulebook = await rulebookOf(createGeminiSource({ homeDir: home, env: {} }));
     expect(rulebook?.item.name).toBe("B.md");
+    expect(rulebook?.payload).toEqual({ kind: "rulebook", text: "비", files: [] });
   });
 
   it("룰북의 @ 참조 파일을 files에 담고 지문에 함께 쓴다", async () => {
