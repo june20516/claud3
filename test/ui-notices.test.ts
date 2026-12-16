@@ -22,4 +22,19 @@ describe("createNoticeChannel", () => {
     expect(channel.drain()).toEqual(["늦은 알림"]);
     expect(channel.drain()).toEqual([]);
   });
+
+  it("알림에는 종류가 있고 기본은 경고다. drain은 글만 꺼낸다", () => {
+    const channel = createNoticeChannel();
+    channel.publish("경고 줄");
+    channel.publish("안내 줄", "info");
+    const seen: [string, string][] = [];
+    const unsubscribe = channel.subscribe((text, kind) => seen.push([text, kind]));
+    expect(seen).toEqual([
+      ["경고 줄", "warning"],
+      ["안내 줄", "info"],
+    ]);
+    unsubscribe();
+    channel.publish("늦은 안내", "info");
+    expect(channel.drain()).toEqual(["늦은 안내"]);
+  });
 });

@@ -3,7 +3,7 @@
 import type { RecordEntry } from "./record/types.js";
 
 /** 하네스의 권한 모드. 문구·순환은 `permissionModes.ts`를 따른다. */
-export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto";
+export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypass";
 
 export interface TokenUsage {
   input: number;
@@ -37,6 +37,8 @@ export type RunnerEvent =
   | { type: "compact_done"; trigger: "manual" | "auto"; preTokens: number; postTokens?: number }
   | { type: "compact_failed"; message: string }
   | { type: "error"; message: string }
+  /** 화면 안내 한 줄(오류가 아닌 경고). 실행기(MCP 연결 실패 등)와 훅 처리기(systemMessage)가 낸다 */
+  | { type: "notice"; text: string }
   /**
    * usage: 본 대화(메인 루프)의 토큰. 화면 표시용이다.
    * usageByModel: 이번 턴의 모델별 사용량(서브에이전트·압축 등 포함). 있으면 하네스는 비용을 이것으로 낸다.

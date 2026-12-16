@@ -47,6 +47,14 @@ async function isStaleLock(lockPath: string): Promise<boolean> {
   }
 }
 
+/** 기다리는 시간 안에 잠금을 얻지 못했을 때(다른 쪽이 쥐고 있음) */
+export class LockUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LockUnavailableError";
+  }
+}
+
 /**
  * <파일>.lock 디렉터리로 잠그고 task를 실행한다. mkdir은 원자적이라 다른 프로세스(와 같은 프로세스의
  * 다른 작업)가 "다시 읽기 → 합치기 → 쓰기" 사이에 끼어들지 못한다. 인격 저장과 하네스 세션 옮기기가 함께 쓴다.
@@ -75,7 +83,7 @@ export async function withFileLock<T>(
         continue;
       }
       if (Date.now() >= deadline) {
-        throw new Error(`${label} 잠금을 얻지 못했습니다`);
+        throw new LockUnavailableError(`${label} 잠금을 얻지 못했습니다`);
       }
       await sleep(LOCK_RETRY_MS);
     }

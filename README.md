@@ -54,6 +54,13 @@ Max 요금제로 받은 프로모션 API 크레딧을 쓰기 위한 개인용 �
 | `/relationship review` | 단계가 오른 뒤 대기 중인 태도 서술을 승인 / 다시 쓰기 / 나중에 중에서 고름 |
 | `/relationship recompute` | 지금 규칙으로 관계를 처음부터 다시 계산 (미리보기를 보고 확인) |
 | `/growth` | 인격이 승인을 거쳐 달라져 온 기록 (인격을 켰을 때) |
+| `/import` | Claude Code·Codex·Gemini·Cursor 등 다른 도구의 설정(룰북·스킬·MCP·훅·권한 규칙)을 골라 가져옴. 이미 가져온 뒤 원본이 바뀌면 시작할 때 "가져올 설정 N개가 바뀌었습니다"로 알려 줍니다 |
+| `/import sessions` | 이 프로젝트의 Claude Code 대화를 들여옴 |
+| `/permissions` | 지금 적용되는 권한 규칙(전역·이 프로젝트·저장소)을 번호 목록으로 보여 줌 |
+| `/permissions rm <번호>` | 규칙 지우기 (저장소 규칙은 그 프로젝트의 `.claude/settings` 파일에서 지워야 함) |
+| `/permissions global on\|off` | 이 프로젝트에 전역 규칙을 적용할지 |
+| `/permissions new-projects ask\|apply` | 처음 여는 프로젝트에서 전역 규칙을 물을지 바로 적용할지 |
+| `/trust [on\|off]` | 이 프로젝트의 `.mcp.json`·`.claude/settings.json` 설정(MCP·훅·스킬·권한 규칙)을 읽을지 보기·바꾸기 |
 | `/help` | 도움말 |
 | `/mode` | 현재 권한 모드와 선택지 |
 | `/mode <이름>` | 권한 모드 바꾸기 (default, acceptEdits, plan, auto) |
@@ -138,7 +145,7 @@ Claude가 선택지를 주고 물으면 질문 창이 뜹니다. 질문이 여�
      ```json
      { "permissionMode": "acceptEdits" }
      ```
-  3. Claude Code 설정의 `permissions.defaultMode`, 그것도 없으면 `default`
+  3. 둘 다 없으면 `default` (Claude Code 설정의 `permissions.defaultMode`는 읽지 않습니다)
 - 설정 파일의 JSON이 깨졌거나 모드 이름이 틀리면 시작할 때 `설정 무시: ...`를 출력하고 그 값을 쓰지 않습니다.
 - 세션 안에서는 `/mode <이름>` 또는 Shift+Tab으로 바꿉니다. 턴이 실행 중일 때도 바꿀 수 있습니다. `/clear`·`/resume` 후에도 모드가 유지됩니다.
 - 현재 모드는 상태 줄에 표시됩니다.
@@ -150,7 +157,6 @@ Claude가 선택지를 주고 물으면 질문 창이 뜹니다. 질문이 여�
 ## 세션 기록
 
 - 세션 기록은 앱 설정 폴더의 `sessions/`에 저장됩니다. 예전에 Claude Code 형식으로 쌓인 세션은 시작할 때마다 백그라운드로 옮깁니다(이미 옮긴 것은 건너뛰고, 예전 안정판으로 이어 쓴 새 줄만 덧붙임). 옮기는 동안 `/resume` 목록에 "이전 대화를 옮기는 중이에요" 줄이 나오고, `/resume <id>`와 종료는 옮기기가 끝날 때까지 기다립니다. `--persona`의 기억 따라잡기도 옮기기가 끝난 뒤에 합니다.
-- 시작 권한 모드는 `--permission-mode`나 앱 설정으로 정해지면 Claude Code 설정을 읽지 않고, 그 두 곳에 없을 때만 읽습니다.
 
 ## 인격
 
@@ -212,7 +218,19 @@ Claude가 선택지를 주고 물으면 질문 창이 뜹니다. 질문이 여�
 
 ## 기존 Claude Code 설정
 
-`~/.claude`의 CLAUDE.md, 플러그인, 훅, MCP 설정을 그대로 사용합니다.
+SDK가 `~/.claude`나 프로젝트 `.claude` 설정을 직접 읽지 않습니다. 연결할 때마다 앱 설정 폴더의 `harness/`(룰북 `AGENTS.md`, `skills/`, `mcp.json`, `hooks.json`, `permissions.json`)와 프로젝트의 룰북(`AGENTS.md`·`CLAUDE.md`)을 읽고, 신뢰한 프로젝트면 `.mcp.json`·`.claude/settings.json`의 훅·권한 규칙·스킬도 읽습니다. 연결하지 못한 MCP 서버와 해석하지 못한 권한 규칙은 한 줄로 알립니다.
+
+**시작 흐름**
+
+- 처음 실행할 때(하네스 저장소가 비어 있으면) 다른 도구의 설정을 가져올지 묻습니다. 건너뛰어도 되고, 나중에 `/import`로 할 수 있습니다.
+- 처음 여는 프로젝트에서는 그 프로젝트의 설정 파일을 읽어도 되는지(신뢰), 전역 규칙을 적용할지 묻습니다. 터미널(TTY)이 아니면 묻지 않습니다.
+- 시작 질문 중 Esc·Ctrl+C로 취소하면 그때까지 정한 것만 남기고 세션을 엽니다.
+
+**한계**
+
+- `Read(dir/**)` deny 규칙은 상위 폴더에 대한 Grep·Glob을 막지 못합니다. 깊이와 무관한 패턴은 프로젝트 루트 아래로만 한정됩니다.
+- 사용자가 직접 만든 항목을 끄는 화면·명령은 아직 없습니다(GUI에서 다룹니다).
+- 룰북 가져오기에서 "앱 쪽 항목 지우기"를 해도 이미 합쳐진 `AGENTS.md`는 그대로 남습니다.
 
 주의: API 키는 SDK 하위 프로세스의 환경 변수로 전달되므로, Claude가 실행하는 Bash 명령과 훅에서도 보입니다. 신뢰하지 않는 훅이나 명령을 실행하지 않도록 주의하세요.
 

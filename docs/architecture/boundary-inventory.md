@@ -29,3 +29,11 @@
 - 9: one-shot은 하네스 모델 호출 인터페이스(`src/harness/model/`)로 바로 간다.
 - 성장 도구는 SDK MCP 서버 대신 하네스 도구로 실행기에 들어간다.
 - SDK import는 `src/runner/claudeSdk/**`에만 있다. SDK 옵션과 `query` 주입은 `src/runner/claudeSdk/factory.ts`가 맡는다(`src/config.ts`는 지웠다).
+
+## 하네스 저장소와 가져오기 (spec 2 구현, 2026-12-16)
+
+- SDK는 Claude Code 설정을 읽지 않는다. `settingSources: []`는 `src/runner/claudeSdk/factory.ts`와 실행기가 항상 준다(probe: 엔진 기본 플러그인은 목록에만 실리고 룰북은 읽지 않음).
+- Claude Code 설정(`~/.claude`·프로젝트 `.claude`)을 읽는 곳은 세 군데뿐이다. 가져오기 어댑터(`src/harness/import/`), 예전 SDK 세션 옮기기(`src/harness/record/migrate.ts`), 구성 해석의 프로젝트 `.claude/` 읽기(`src/harness/config/`). 나머지 `src`의 `.claude` 언급은 주석·문구와 `main.ts`가 옮기기에 넘기는 `~/.claude/projects` 경로뿐이다.
+- 하네스는 앱 설정 폴더의 `harness/`(룰북·스킬·MCP·훅·권한 규칙)를 구성 해석(`src/harness/config/resolve.ts`)으로 합쳐 실행기에 넘긴다. 권한 규칙 판단(`src/harness/permissionRules/`)과 사용자 훅 실행(`src/harness/userHooks/`)은 하네스가 직접 한다.
+- 다른 CLI의 설정은 바뀜을 알리고 가져오기(`/import`)로만 받는다.
+

@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HELP_TEXT, MIGRATING_MESSAGE, parseInput, runCommand, startSession } from "../src/commands.js";
 import { NO_PERSONA_MESSAGE } from "../src/persona/condition/report.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
@@ -6,6 +9,10 @@ import type { CommandContext, ParsedInput } from "../src/commands.js";
 import type { PermissionMode } from "../src/harness/events.js";
 import type { ModelOption } from "../src/harness/runner.js";
 import type { SessionListItem } from "../src/sessionList.js";
+import { createRecordStore } from "../src/harness/record/store.js";
+import { createHarnessStore } from "../src/harness/store/store.js";
+import { createOnceWarning } from "../src/harness/session.js";
+import type { ImportFlowDeps } from "../src/importFlow.js";
 
 type CommandInput = Extract<ParsedInput, { kind: "command" }>;
 
@@ -318,6 +325,7 @@ describe("runCommand", () => {
         "  acceptEdits  파일 편집은 묻지 않고 허용",
         "* plan         계획만 세우고 도구 실행 안 함",
         "  auto         분류기가 판단, 애매하면 묻기",
+        "  bypass       거절·묻기 규칙과 훅만 지키고 나머지는 묻지 않고 허용",
         "바꾸려면: /mode <이름> · Shift+Tab",
       ].join("\n"),
     ]);
@@ -347,13 +355,13 @@ describe("runCommand", () => {
     const { context, session, printed } = createContext();
     await runCommand(command("mode", "Plan"), context);
     expect(session.setPermissionMode).not.toHaveBeenCalled();
-    expect(printed).toEqual(["알 수 없는 권한 모드: Plan (default, acceptEdits, plan, auto)"]);
+    expect(printed).toEqual(["알 수 없는 권한 모드: Plan (default, acceptEdits, plan, auto, bypass)"]);
   });
 
   it("HELP_TEXT에 권한 모드 안내가 있다", () => {
     for (const line of [
       "  /mode            현재 권한 모드와 선택지",
-      "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto)",
+      "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto, bypass)",
       "  Shift+Tab        권한 모드 순환 (default → acceptEdits → plan → auto)",
       "  계획 승인(plan 모드): y 승인 · e 승인+편집 자동 허용 · n 계속 계획",
       "  claud3 --permission-mode <이름>  권한 모드 지정해 시작",
@@ -715,5 +723,366 @@ describe("startSession", () => {
     finish();
     await starting;
     expect(session.start).toHaveBeenCalledWith("abc");
+  });
+
+  it("beforeStart가 끝난 뒤 onReady를 부르고 세션을 시작한다", async () => {
+    const session = fakeSession();
+    const order: string[] = [];
+    let finish: () => void = () => undefined;
+    const beforeStart = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = () => {
+            order.push("beforeStart 끝");
+            resolve();
+          };
+        }),
+    );
+    session.start.mockImplementation(async () => {
+      order.push("start");
+    });
+
+    const starting = startSession(session, undefined, {
+      print: () => undefined,
+      beforeStart,
+      onReady: () => order.push("onReady"),
+    });
+    await vi.waitFor(() => expect(beforeStart).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(session.start).not.toHaveBeenCalled();
+    finish();
+    await starting;
+
+    expect(order).toEqual(["beforeStart 끝", "start", "onReady"]);
+  });
+
+  it("beforeStart가 던지면 이유를 한 줄로 내고 그대로 시작한다", async () => {
+    const session = fakeSession();
+    const printed: string[] = [];
+    const onReady = vi.fn();
+
+    await startSession(session, undefined, {
+      print: (t) => printed.push(t),
+      beforeStart: async () => {
+        throw new Error("깨짐");
+      },
+      onReady,
+    });
+
+    expect(printed).toEqual(["시작 질문을 마치지 못했습니다: 깨짐"]);
+    expect(session.start).toHaveBeenCalledWith(undefined);
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+
+  it("beforeStart가 없어도 onReady를 부른다", async () => {
+    const session = fakeSession();
+    const onReady = vi.fn();
+    await startSession(session, undefined, { print: () => undefined, onReady });
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+});
+
+describe("/import", () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "commands-import-"));
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  function importDeps(): ImportFlowDeps {
+    const configDir = join(root, "app");
+    return {
+      store: createHarnessStore({ configDir, onWarning: () => undefined }),
+      sources: [],
+      appSettings: { readPermissionMode: async () => undefined, writePermissionMode: async () => undefined },
+      homeDir: join(root, "home"),
+      model: undefined,
+      records: createRecordStore({ configDir, onWarning: () => undefined }),
+      configDir,
+      cwd: "/work/app",
+      onWarning: () => undefined,
+    };
+  }
+
+  function importContext(overrides: Partial<CommandContext> = {}) {
+    const created = createContext();
+    const askQuestions = vi.fn(async () => undefined);
+    const context: CommandContext = { ...created.context, askQuestions, importFlow: importDeps(), ...overrides };
+    return { ...created, context, askQuestions };
+  }
+
+  it("parseInput은 import 명령으로 읽고 HELP_TEXT에 두 줄이 있다", () => {
+    expect(parseInput("/import sessions")).toEqual({ kind: "command", name: "import", argument: "sessions" });
+    expect(HELP_TEXT).toContain("  /import          Claude Code 등 다른 도구의 설정 가져오기");
+    expect(HELP_TEXT).toContain("  /import sessions 이 프로젝트의 Claude Code 대화 들여오기");
+  });
+
+  it("/import는 가져오기 흐름을 연다", async () => {
+    const { context, printed } = importContext();
+    await runCommand(command("import"), context);
+    expect(printed).toEqual(["가져올 새 설정이 없습니다"]);
+  });
+
+  it("/import sessions는 세션 들여오기 흐름을 연다", async () => {
+    const { context, printed } = importContext();
+    await runCommand(command("import", "sessions"), context);
+    expect(printed).toEqual(["들여올 CLI 세션이 없습니다"]);
+  });
+
+  it("모르는 인자면 사용법, 턴 중이면 바쁨 문구, 흐름이 없으면 쓸 수 없다고 알린다", async () => {
+    const usage = importContext();
+    await runCommand(command("import", "foo"), usage.context);
+    expect(usage.printed).toEqual(["사용법: /import [sessions]"]);
+
+    const busy = importContext();
+    busy.context.session = { ...busy.context.session, isBusy: true };
+    await runCommand(command("import"), busy.context);
+    expect(busy.printed).toEqual(["턴이 끝난 뒤 다시 입력해 주세요"]);
+
+    const missing = importContext({ importFlow: undefined });
+    await runCommand(command("import"), missing.context);
+    expect(missing.printed).toEqual(["이 화면에서는 가져오기를 쓸 수 없습니다"]);
+  });
+
+  it("흐름이 던지면 이유를 한 줄로 낸다", async () => {
+    const deps = importDeps();
+    const broken: ImportFlowDeps = { ...deps, store: { ...deps.store, readSources: async () => Promise.reject(new Error("깨짐")) } };
+    const { context, printed } = importContext({ importFlow: broken });
+    await runCommand(command("import"), context);
+    expect(printed).toEqual(["가져오기를 마치지 못했습니다: 깨짐"]);
+  });
+});
+
+describe("/permissions·/trust", () => {
+  const APPLY_NOTE = "다음 연결부터 적용됩니다. 지금 대화에 적용하려면 /clear";
+  let root: string;
+  let projectRoot: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "commands-permissions-"));
+    projectRoot = join(root, "work");
+    await mkdir(join(projectRoot, ".git"), { recursive: true });
+    await mkdir(join(projectRoot, ".claude"), { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  function setup(overrides: Partial<CommandContext> = {}) {
+    const store = createHarnessStore({ configDir: join(root, "app"), onWarning: () => undefined });
+    const created = createContext();
+    const context: CommandContext = {
+      ...created.context,
+      harnessSettings: { store, cwd: projectRoot, homeDir: join(root, "home"), onWarning: () => undefined },
+      ...overrides,
+    };
+    return { ...created, context, store };
+  }
+
+  async function writeRepoSettings(file: string, permissions: Record<string, string[]>): Promise<void> {
+    await writeFile(join(projectRoot, ".claude", file), JSON.stringify({ permissions }));
+  }
+
+  it("parseInput은 두 명령으로 읽고 HELP_TEXT에 있다", () => {
+    expect(parseInput("/permissions rm 2")).toEqual({ kind: "command", name: "permissions", argument: "rm 2" });
+    expect(parseInput("/trust on")).toEqual({ kind: "command", name: "trust", argument: "on" });
+    expect(HELP_TEXT).toContain("/permissions");
+    expect(HELP_TEXT).toContain("/trust");
+  });
+
+  it("규칙이 없으면 없다고 알리고 새 프로젝트 값을 보인다", async () => {
+    const { context, printed } = setup();
+    await runCommand(command("permissions"), context);
+    expect(printed).toEqual(["적용 중인 규칙이 없습니다\n저장소 규칙은 신뢰하지 않아 읽지 않습니다 (/trust on)\n새 프로젝트: ask"]);
+  });
+
+  it("출처 머리 아래 번호 목록을 보이고 해석 못한 규칙은 표시한다", async () => {
+    const { context, printed, store } = setup();
+    await store.writePermissions({ allow: ["Bash(npm test *)"], ask: [], deny: ["Read(.env)"], newProjects: "apply" });
+    await store.writeProject(projectRoot, {
+      trusted: true,
+      applyGlobal: null,
+      permissions: { allow: [], ask: ["WebFetch(domain:x.com)"], deny: [] },
+    });
+    await writeRepoSettings("settings.json", { allow: ["Edit(src/**)"] });
+    await writeRepoSettings("settings.local.json", { deny: ["Bash(rm"] });
+    await runCommand(command("permissions"), context);
+    expect(printed).toEqual([
+      [
+        "전역",
+        "1. allow Bash(npm test *)",
+        "2. deny Read(.env)",
+        "이 프로젝트",
+        "3. ask WebFetch(domain:x.com)",
+        "저장소",
+        "4. allow Edit(src/**)",
+        "5. deny Bash(rm (해석 못함)",
+        "새 프로젝트: apply",
+      ].join("\n"),
+    ]);
+  });
+
+  it("전역을 끈 프로젝트는 머리가 전역(적용 안 함)이다", async () => {
+    const { context, printed, store } = setup();
+    await store.writePermissions({ allow: ["Bash(ls *)"], ask: [], deny: [], newProjects: "ask" });
+    await store.writeProject(projectRoot, { trusted: false, applyGlobal: false, permissions: { allow: [], ask: [], deny: [] } });
+    await runCommand(command("permissions"), context);
+    expect(printed[0]?.split("\n").slice(0, 2)).toEqual(["전역(적용 안 함)", "1. allow Bash(ls *)"]);
+  });
+
+  it("세션과 함께 쓰는 구성 경고 거르기로 같은 경고를 두 번째 /permissions에서는 내지 않는다 (R99)", async () => {
+    const warnings: string[] = [];
+    const created = setup();
+    const context: CommandContext = {
+      ...created.context,
+      harnessSettings: {
+        store: created.store,
+        cwd: projectRoot,
+        homeDir: join(root, "home"),
+        onWarning: createOnceWarning((message) => warnings.push(message)),
+      },
+    };
+    await created.store.writeProject(projectRoot, { trusted: true, applyGlobal: null, permissions: { allow: [], ask: [], deny: [] } });
+    await writeFile(join(projectRoot, ".claude", "settings.json"), "{ 깨진 JSON");
+    await runCommand(command("permissions"), context);
+    const first = [...warnings];
+    expect(first.some((warning) => warning.includes("settings.json"))).toBe(true);
+    await runCommand(command("permissions"), context);
+    expect(warnings).toEqual(first);
+  });
+
+  it("신뢰하지 않으면 저장소 규칙을 읽지 않고 안내한다", async () => {
+    const { context, printed } = setup();
+    await writeRepoSettings("settings.json", { allow: ["Edit(src/**)"] });
+    await runCommand(command("permissions"), context);
+    expect(printed[0]).not.toContain("Edit(src/**)");
+    expect(printed[0]).toContain("저장소 규칙은 신뢰하지 않아 읽지 않습니다 (/trust on)");
+  });
+
+  it("rm은 번호의 전역 규칙을 전역 파일에서 지운다", async () => {
+    const { context, printed, store } = setup();
+    await store.writePermissions({ allow: ["Bash(a *)"], ask: [], deny: ["Read(.env)"], newProjects: "ask" });
+    await runCommand(command("permissions", "rm 2"), context);
+    expect(printed).toEqual([`지웠습니다: deny Read(.env)\n${APPLY_NOTE}`]);
+    expect((await store.readPermissions()).deny).toEqual([]);
+    expect((await store.readPermissions()).allow).toEqual(["Bash(a *)"]);
+  });
+
+  it("rm은 프로젝트 규칙을 프로젝트 설정에서 지운다", async () => {
+    const { context, printed, store } = setup();
+    await store.writePermissions({ allow: ["Bash(a *)"], ask: [], deny: [], newProjects: "ask" });
+    await store.writeProject(projectRoot, {
+      trusted: null,
+      applyGlobal: null,
+      permissions: { allow: ["Bash(b *)"], ask: [], deny: [] },
+    });
+    await runCommand(command("permissions", "rm 2"), context);
+    expect(printed).toEqual([`지웠습니다: allow Bash(b *)\n${APPLY_NOTE}`]);
+    expect((await store.readProject(projectRoot)).permissions.allow).toEqual([]);
+    expect((await store.readPermissions()).allow).toEqual(["Bash(a *)"]);
+  });
+
+  it("rm은 저장소 규칙을 지우지 않고 안내한다", async () => {
+    const { context, printed, store } = setup();
+    await store.writeProject(projectRoot, { trusted: true, applyGlobal: null, permissions: { allow: [], ask: [], deny: [] } });
+    await writeRepoSettings("settings.json", { allow: ["Edit(src/**)"] });
+    await runCommand(command("permissions", "rm 1"), context);
+    expect(printed).toEqual(["저장소 규칙은 여기서 지울 수 없습니다. 그 프로젝트의 .claude/settings 파일에서 지워 주세요"]);
+  });
+
+  it("rm의 잘못된 번호와 인자는 문구를 낸다", async () => {
+    const { context, printed, store } = setup();
+    await store.writePermissions({ allow: ["Bash(a *)"], ask: [], deny: [], newProjects: "ask" });
+    await runCommand(command("permissions", "rm 9"), context);
+    await runCommand(command("permissions", "rm"), context);
+    await runCommand(command("permissions", "rm abc"), context);
+    expect(printed).toEqual([
+      "1~1번 중에서 골라 주세요",
+      "사용법: /permissions [rm <번호> | global on|off | new-projects ask|apply]",
+      "사용법: /permissions [rm <번호> | global on|off | new-projects ask|apply]",
+    ]);
+  });
+
+  it("global on·off는 이 프로젝트의 applyGlobal을 쓴다", async () => {
+    const { context, printed, store } = setup();
+    await runCommand(command("permissions", "global off"), context);
+    expect((await store.readProject(projectRoot)).applyGlobal).toBe(false);
+    await runCommand(command("permissions", "global on"), context);
+    expect((await store.readProject(projectRoot)).applyGlobal).toBe(true);
+    expect(printed).toEqual([
+      `이 프로젝트에 전역 규칙을 적용하지 않습니다\n${APPLY_NOTE}`,
+      `이 프로젝트에 전역 규칙을 적용합니다\n${APPLY_NOTE}`,
+    ]);
+  });
+
+  it("new-projects는 전역 파일에 쓴다", async () => {
+    const { context, printed, store } = setup();
+    await runCommand(command("permissions", "new-projects apply"), context);
+    expect((await store.readPermissions()).newProjects).toBe("apply");
+    expect(printed).toEqual([`새 프로젝트는 전역 규칙을 묻지 않고 적용합니다\n${APPLY_NOTE}`]);
+  });
+
+  it("그 밖의 인자는 사용법을 보인다", async () => {
+    const { context, printed } = setup();
+    await runCommand(command("permissions", "global maybe"), context);
+    await runCommand(command("permissions", "new-projects x"), context);
+    await runCommand(command("permissions", "foo"), context);
+    expect(printed).toHaveLength(3);
+    for (const line of printed) expect(line).toContain("사용법: /permissions");
+  });
+
+  it("저장소 쓰기가 실패하면 이유를 담아 끝난다", async () => {
+    const { context, printed, store } = setup();
+    // 파일이 깨져 있으면 덮어쓰지 않고 던진다
+    await mkdir(dirname(store.paths.permissions), { recursive: true });
+    await writeFile(store.paths.permissions, "{ 깨짐");
+    await runCommand(command("permissions", "new-projects apply"), context);
+    expect(printed).toHaveLength(1);
+    expect(printed[0]).toContain("저장하지 못했습니다");
+    expect(printed[0]).toContain("permissions.json");
+  });
+
+  it("/trust는 지금 값과 읽는 파일을 보인다", async () => {
+    const { context, printed, store } = setup();
+    await writeRepoSettings("settings.json", {});
+    await runCommand(command("trust"), context);
+    await store.writeProject(projectRoot, { trusted: true, applyGlobal: null, permissions: { allow: [], ask: [], deny: [] } });
+    await runCommand(command("trust"), context);
+    expect(printed).toEqual([
+      "신뢰: 아직 정하지 않음 (지금은 신뢰하지 않음으로 동작)\n읽는 파일:\n  .claude/settings.json",
+      "신뢰: 예\n읽는 파일:\n  .claude/settings.json",
+    ]);
+  });
+
+  it("/trust는 읽을 파일이 없으면 없다고 한다", async () => {
+    const { context, printed } = setup();
+    await runCommand(command("trust"), context);
+    expect(printed).toEqual(["신뢰: 아직 정하지 않음 (지금은 신뢰하지 않음으로 동작)\n읽는 파일: 없음"]);
+  });
+
+  it("/trust on·off는 trusted를 쓰고 다른 인자는 사용법을 보인다", async () => {
+    const { context, printed, store } = setup();
+    await runCommand(command("trust", "on"), context);
+    expect((await store.readProject(projectRoot)).trusted).toBe(true);
+    await runCommand(command("trust", "off"), context);
+    expect((await store.readProject(projectRoot)).trusted).toBe(false);
+    await runCommand(command("trust", "maybe"), context);
+    expect(printed).toEqual([
+      `이 프로젝트를 신뢰합니다\n${APPLY_NOTE}`,
+      `이 프로젝트를 신뢰하지 않습니다\n${APPLY_NOTE}`,
+      "사용법: /trust [on|off]",
+    ]);
+  });
+
+  it("맥락이 없으면 쓸 수 없다고 한다", async () => {
+    const { context, printed } = setup({ harnessSettings: undefined });
+    await runCommand(command("permissions"), context);
+    await runCommand(command("trust"), context);
+    expect(printed).toEqual(["이 화면에서는 권한·신뢰 설정을 쓸 수 없습니다", "이 화면에서는 권한·신뢰 설정을 쓸 수 없습니다"]);
   });
 });

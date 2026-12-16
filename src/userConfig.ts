@@ -1,5 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { withFileLock } from "./harness/fileLock.js";
+import type { AppSettingsAccess } from "./harness/import/status.js";
+import { writeFileAtomic } from "./harness/store/jsonFile.js";
 import { isDateKey } from "./persona/condition/dates.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
@@ -13,6 +16,8 @@ export interface UserConfig {
   permissionMode?: SelectablePermissionMode;
   /** 개인 휴가 날짜(`YYYY-MM-DD`). 인격 컨디션이 휴일처럼 다룬다. */
   holidays?: string[];
+  /** 디렉터리마다 읽을 룰북 파일 이름. 없으면 하네스 기본값(`AGENTS.md`, `CLAUDE.md`)을 쓴다. */
+  rulebookNames?: string[];
 }
 
 export interface UserConfigResult {
@@ -60,6 +65,10 @@ export async function readUserConfig(dir: string = configDir()): Promise<UserCon
   if (holidays !== undefined) {
     config.holidays = holidays;
   }
+  const rulebookNames = readRulebookNames(record.rulebookNames, filePath, warnings);
+  if (rulebookNames !== undefined) {
+    config.rulebookNames = rulebookNames;
+  }
   return { config, warnings };
 }
 
@@ -99,24 +108,78 @@ function readHolidays(value: unknown, filePath: string, warnings: string[]): str
   return dates.size > 0 ? [...dates] : undefined;
 }
 
-export interface StartupModeResult {
-  mode: SelectablePermissionMode;
-  warnings: string[];
+/** 경로 구분자가 없고 `.`·`..`가 아닌 이름 */
+function isPlainFileName(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value !== "." && value !== ".." && !/[\\/]/.test(value);
+}
+
+/** 경로가 아닌 파일 이름만 받는다. 잘못된 값은 그 값만 경고하고 버린다. 배열이 아니면 undefined(기본값을 쓴다). */
+function readRulebookNames(value: unknown, filePath: string, warnings: string[]): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    warnings.push(`${filePath}: rulebookNames는 파일 이름 문자열 배열이어야 합니다`);
+    return undefined;
+  }
+  const names = new Set<string>();
+  for (const item of value) {
+    if (isPlainFileName(item)) {
+      names.add(item);
+    } else {
+      warnings.push(`${filePath}: rulebookNames의 파일 이름이 아닙니다: ${displayValue(item)}`);
+    }
+  }
+  return [...names];
 }
 
 /**
- * 시작 권한 모드: 실행 옵션 → 앱 설정 → Claude Code 설정의 defaultMode → default.
- * Claude Code 설정은 앞 단계에서 정해지지 않았을 때만 읽는다(그래서 경고도 그때만 나온다).
+ * `<설정 디렉터리>/config.json`의 키를 바꾼다. 다른 키는 그대로 두고, 값이 undefined인 키는 지운다.
+ * 파일이 없으면 만들고, JSON이 깨졌거나 객체가 아니면 손으로 고칠 수 있게 덮어쓰지 않고 던진다.
  */
-export async function resolvePermissionMode(
+export async function writeUserConfig(patch: Partial<UserConfig>, dir: string = configDir()): Promise<void> {
+  const filePath = join(dir, CONFIG_FILE_NAME);
+  await withFileLock(
+    filePath,
+    async () => {
+      let current: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(await readFile(filePath, "utf8"));
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          throw new Error(`${filePath}이 JSON 객체가 아니라 저장하지 않았습니다`);
+        }
+        current = { ...(parsed as Record<string, unknown>) };
+      } catch (error) {
+        if (!isErrorWithCode(error, "ENOENT")) {
+          throw error instanceof SyntaxError ? new Error(`${filePath}이 깨져 있어 저장하지 않았습니다: ${error.message}`) : error;
+        }
+      }
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete current[key];
+        else current[key] = value;
+      }
+      await writeFileAtomic(filePath, `${JSON.stringify(current, null, 2)}\n`);
+    },
+    filePath,
+  );
+}
+
+/** 가져오기가 쓰는 앱 설정의 기본 권한 모드 읽기·쓰기(하네스는 이 파일을 import하지 않아 조립하는 쪽이 넣는다) */
+export function userConfigAppSettings(dir: string = configDir()): AppSettingsAccess {
+  return {
+    async readPermissionMode() {
+      return (await readUserConfig(dir)).config.permissionMode;
+    },
+    async writePermissionMode(mode) {
+      await writeUserConfig({ permissionMode: mode }, dir);
+    },
+  };
+}
+
+/** 시작 권한 모드: 실행 옵션 → 앱 설정 → default. Claude Code 설정은 읽지 않는다 */
+export function resolvePermissionMode(
   cliMode: SelectablePermissionMode | undefined,
   config: UserConfig,
-  readClaudeCodeMode: () => Promise<{ mode?: SelectablePermissionMode; warnings: string[] }>,
-): Promise<StartupModeResult> {
-  const decided = cliMode ?? config.permissionMode;
-  if (decided !== undefined) {
-    return { mode: decided, warnings: [] };
-  }
-  const claudeCode = await readClaudeCodeMode();
-  return { mode: claudeCode.mode ?? "default", warnings: claudeCode.warnings };
+): SelectablePermissionMode {
+  return cliMode ?? config.permissionMode ?? "default";
 }

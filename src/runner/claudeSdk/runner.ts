@@ -17,6 +17,7 @@ import { isRecord } from "../../harness/guards.js";
 import type {
   ModelOption,
   Runner,
+  RunnerConfig,
   RunnerOpenParams,
   RunnerSession,
   RunnerState,
@@ -39,7 +40,7 @@ export type QueryFn = (params: { prompt: AsyncIterable<SDKUserMessage>; options:
 
 export interface ClaudeSdkRunnerDeps {
   queryFn: QueryFn;
-  /** API 키(env)·includePartialMessages·settingSources 등 연결마다 같은 옵션 */
+  /** API 키(env)·includePartialMessages 등 연결마다 같은 옵션. settingSources는 실행기가 항상 빈 목록으로 덮는다 */
   baseOptions: Options;
 }
 
@@ -51,6 +52,14 @@ const CONNECTION_ENDED_MESSAGE = "SDK 연결이 종료되었습니다";
 const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
 /** SDK가 사람 입력으로 표시하는 UserPromptSubmit `source`. 없으면(필드 도입 전) 사람 입력으로 본다 */
 const HUMAN_SDK_SOURCES: readonly (string | undefined)[] = [undefined, "user", "sdk"];
+/** SDK init의 MCP 서버 상태 중 연결 실패 */
+const MCP_FAILED_STATUS = "failed";
+
+export function mcpFailedMessage(name: string): string {
+  return `MCP 서버 ${name}에 연결하지 못했습니다`;
+}
+
+export const MCP_NAME_TAKEN_MESSAGE = `MCP 서버 ${HARNESS_SERVER_NAME}는 하네스 도구 서버와 이름이 겹쳐 쓰지 않습니다`;
 
 type SdkHooks = Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
@@ -62,7 +71,7 @@ function toUserMessage(text: string): SDKUserMessage {
   return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
 }
 
-/** 하네스 모드 중 SDK에 넘기는 것은 auto뿐이다. 나머지 판단은 canUseTool이 한다. */
+/** 하네스 모드 중 SDK에 넘기는 것은 auto뿐이다. 나머지(bypass 포함) 판단은 canUseTool이 한다. */
 function sdkModeOf(mode: PermissionMode): SdkPermissionMode {
   return mode === "auto" ? "auto" : "default";
 }
@@ -92,6 +101,12 @@ function mergeHooks(base: SdkHooks | undefined, harness: SdkHooks): SdkHooks {
   return merged;
 }
 
+/** 한 실행기에서 연 세션들이 함께 쓰는 상태 */
+interface RunnerShared {
+  /** 이미 낸 한 번만 안내 */
+  notified: Set<string>;
+}
+
 /**
  * 하나의 `query()`를 streaming input mode로 유지한다. 입력은 한 번에 한 턴이고, 턴 중 입력 보관은 하네스 몫이다.
  * 연결이 끊기면 SDK 세션 id로 한 번 다시 연결하고, 다시 끊기거나 id를 모르면 이벤트를 끝낸다.
@@ -118,16 +133,24 @@ class ClaudeSdkSession implements RunnerSession {
   private sdkMode: SdkPermissionMode = "default";
   /** 마지막으로 보낸 입력. UserPromptSubmit 훅이 사람 입력인지 가린다 */
   private lastSent: UserInput | undefined;
+  /** SDK 훅 입력에서 본 마지막 SDK 세션 JSONL 경로 */
+  private lastTranscriptPath: string | undefined;
   /** 모드 변경과 입력 전달을 순서대로 처리하는 대기 사슬. 앞 입력이 모드 변경을 기다리면 뒤 입력도 기다린다 */
   private pending: Promise<void> = Promise.resolve();
+  /** 지금 연결의 하네스 구성. 다시 연결할 때 `reconnectConfig`로 바꾼다 */
+  private config: RunnerConfig;
+  /** 이 연결에서 이미 알린 연결 실패 MCP 서버 */
+  private warnedMcpServers = new Set<string>();
 
   constructor(
     private readonly deps: ClaudeSdkRunnerDeps,
     private readonly params: RunnerOpenParams,
+    private readonly shared: RunnerShared,
   ) {
     this.sdkSessionId = resumeIdOf(params.resume);
     this.modelUsageBaseline = modelUsageBaselineOf(params.resume);
     this.model = params.model;
+    this.config = params.config;
     this.query = this.connect(this.sdkSessionId, false);
   }
 
@@ -182,6 +205,10 @@ class ClaudeSdkSession implements RunnerSession {
       runnerId: CLAUDE_SDK_RUNNER_ID,
       value: { sdkSessionId: this.sdkSessionId, ...(hasBaseline ? { modelUsage: baseline } : {}) },
     };
+  }
+
+  transcriptPath(): string | undefined {
+    return this.lastTranscriptPath;
   }
 
   async close(): Promise<void> {
@@ -262,8 +289,9 @@ class ClaudeSdkSession implements RunnerSession {
     });
   }
 
+  /** 입력 대기열(`this.input`)은 부르는 쪽이 새로 만들어 둔다. 재연결 구성을 기다리는 동안 온 입력이 새 연결로 가게 하기 위해서다 */
   private connect(resume: string | undefined, hasReconnected: boolean): SdkQuery {
-    this.input = new AsyncQueue<SDKUserMessage>();
+    this.warnedMcpServers = new Set();
     this.mapper = createEventMapper({ modelUsageBaseline: this.modelUsageBaseline });
     this.sdkMode = sdkModeOf(this.params.permissionMode());
     const query = this.deps.queryFn({ prompt: this.input, options: this.buildOptions(resume) });
@@ -274,10 +302,11 @@ class ClaudeSdkSession implements RunnerSession {
 
   private buildOptions(resume: string | undefined): Options {
     const base = this.deps.baseOptions;
-    const { config } = this.params;
+    const { config } = this;
     const allowedTools = [...(base.allowedTools ?? []), ...config.tools.map((tool) => sdkToolName(tool.name))];
     const mcpServers: Record<string, McpServerConfig> = { ...base.mcpServers, ...config.mcpServers };
     if (config.tools.length > 0) {
+      if (HARNESS_SERVER_NAME in config.mcpServers) this.noticeOnce(MCP_NAME_TAKEN_MESSAGE);
       // 연결마다 새 인스턴스: SDK가 서버 인스턴스를 그 연결의 transport에 묶는다.
       mcpServers[HARNESS_SERVER_NAME] = createHarnessMcpServer(config.tools);
     }
@@ -285,6 +314,10 @@ class ClaudeSdkSession implements RunnerSession {
       sessionId: this.params.sessionId,
       callbacks: this.params.callbacks,
       promptSource: (prompt, sdkSource) => this.promptSource(prompt, sdkSource),
+      permissionMode: this.params.permissionMode,
+      onTranscriptPath: (path) => {
+        this.lastTranscriptPath = path;
+      },
     });
     return {
       ...base,
@@ -299,7 +332,8 @@ class ClaudeSdkSession implements RunnerSession {
       ...(allowedTools.length === 0 ? {} : { allowedTools }),
       ...(Object.keys(mcpServers).length === 0 ? {} : { mcpServers }),
       hooks: mergeHooks(base.hooks, hooks),
-      ...(config.loadExternalSettings ? {} : { settingSources: [] }),
+      // Claude Code 설정(~/.claude·프로젝트 .claude)은 SDK가 읽지 않는다. 하네스가 구성으로 넘긴다(spec 2 7절).
+      settingSources: [],
       ...(config.builtinTools === undefined ? {} : { tools: config.builtinTools }),
       ...(resume === undefined ? {} : { resume }),
       canUseTool: this.canUseTool,
@@ -342,6 +376,7 @@ class ClaudeSdkSession implements RunnerSession {
         this.sdkSessionId = message.session_id;
         this.emit({ type: "runner_state" });
       }
+      this.warnFailedMcpServers(message.mcp_servers ?? []);
     }
     let events: RunnerEvent[];
     try {
@@ -367,6 +402,22 @@ class ClaudeSdkSession implements RunnerSession {
     if (message.type === "result") this.updateModelUsageBaseline();
   }
 
+  /** 실행기(앱 수명) 동안 같은 문구는 한 번만 내는 안내. 연결·세션마다 같은 구성 문제를 되풀이하지 않는다 */
+  private noticeOnce(text: string): void {
+    if (this.shared.notified.has(text)) return;
+    this.shared.notified.add(text);
+    this.emit({ type: "notice", text });
+  }
+
+  /** 연결에 실패한 MCP 서버마다 안내 한 줄. 나머지 서버로 계속하므로 error가 아니다. 연결마다 서버당 한 번 */
+  private warnFailedMcpServers(servers: readonly { name: string; status: string }[]): void {
+    for (const server of servers) {
+      if (server.status !== MCP_FAILED_STATUS || this.warnedMcpServers.has(server.name)) continue;
+      this.warnedMcpServers.add(server.name);
+      this.emit({ type: "notice", text: mcpFailedMessage(server.name) });
+    }
+  }
+
   /** 누적값이 바뀌었으면 이어가기 상태에 담도록 알린다 */
   private updateModelUsageBaseline(): void {
     const totals = this.mapper.modelUsageTotals();
@@ -382,11 +433,26 @@ class ClaudeSdkSession implements RunnerSession {
     this.turnInFlight = false;
     this.emit({ type: "error", message: errorText(error) });
     if (wasBusy) this.emitFailedTurnEnd(true);
-    if (!hasReconnected && this.sdkSessionId !== undefined) {
-      this.connect(this.sdkSessionId, true);
+    const sdkSessionId = this.sdkSessionId;
+    if (hasReconnected || sdkSessionId === undefined) {
+      this.finish();
       return;
     }
-    this.finish();
+    // 새 입력 대기열을 바로 만들어, 구성을 기다리는 동안 온 입력(대기 사슬에서 이 작업 뒤에 놓인다)이 새 연결로 가게 한다.
+    this.input = new AsyncQueue<SDKUserMessage>();
+    const { reconnectConfig } = this.params.callbacks;
+    if (reconnectConfig === undefined) {
+      this.connect(sdkSessionId, true);
+      return;
+    }
+    this.enqueue(async () => {
+      try {
+        this.config = await reconnectConfig();
+      } catch (error) {
+        this.emit({ type: "error", message: `다시 연결할 구성을 읽지 못했습니다: ${errorText(error)}` });
+      }
+      if (!this.closed) this.connect(sdkSessionId, true);
+    });
   }
 
   private readonly canUseTool: CanUseTool = async (toolName, input, options): Promise<PermissionResult> => {
@@ -401,16 +467,17 @@ class ClaudeSdkSession implements RunnerSession {
       ...(agentId === undefined ? {} : { agentId }),
     });
     return decision.behavior === "allow"
-      ? { behavior: "allow", updatedInput: input }
+      ? { behavior: "allow", updatedInput: decision.updatedInput ?? input }
       : { behavior: "deny", message: decision.message };
   };
 }
 
 /** Claude Agent SDK 실행기. 이어가기 상태는 `{ sdkSessionId }`다. */
 export function createClaudeSdkRunner(deps: ClaudeSdkRunnerDeps): Runner {
+  const shared: RunnerShared = { notified: new Set() };
   return {
     id: CLAUDE_SDK_RUNNER_ID,
     limits: [],
-    open: (params) => new ClaudeSdkSession(deps, params),
+    open: (params) => new ClaudeSdkSession(deps, params, shared),
   };
 }

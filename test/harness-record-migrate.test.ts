@@ -575,7 +575,7 @@ describe("옮기기 잠금", () => {
     await placeFixture("basic.jsonl", "sdk-1");
     await mkdir(lockPath(), { recursive: true });
 
-    expect(await migrate()).toEqual({ migrated: 0, skipped: 0, failed: 0 });
+    expect(await migrate()).toEqual({ migrated: 0, skipped: 0, failed: 0, locked: true });
     expect(warnings.some((m) => m.includes("옮기지 않았어요"))).toBe(true);
     expect(await records.open("sdk-1", CWD)).toBeUndefined();
   });

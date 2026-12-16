@@ -22,7 +22,10 @@ export type ToolPermissionRequest = {
   signal?: AbortSignal;
 };
 
-export type ToolPermissionDecision = { behavior: "allow" } | { behavior: "deny"; message: string };
+/** allow의 `updatedInput`이 있으면 실행기는 그 입력으로 도구를 실행한다(PermissionRequest 훅이 바꾼 입력) */
+export type ToolPermissionDecision =
+  | { behavior: "allow"; updatedInput?: Record<string, unknown> }
+  | { behavior: "deny"; message: string };
 
 /** 실행기가 붙일 외부 MCP 서버. 하네스 도구는 여기가 아니라 `tools`로 넘긴다. 자세한 모양은 spec 2에서 정한다 */
 export type McpServerSpec =
@@ -37,8 +40,6 @@ export interface RunnerConfig {
   disabledBuiltinTools: string[];
   /** 있으면 이 내장 도구만 쓴다 */
   builtinTools?: string[];
-  /** spec 1 동안만. 본 대화는 true, 조사 세션은 false */
-  loadExternalSettings: boolean;
 }
 
 export interface RunnerCallbacks {
@@ -46,6 +47,11 @@ export interface RunnerCallbacks {
   hook(point: HookPoint, input: HookInput): Promise<HookOutcome>;
   /** 그 지점 처리기들의 시간 제한(ms). 실행기가 자기 훅 시간 제한에 넣는다. 분배기 `timeoutMs`를 잇는다 */
   hookTimeoutMs?(point: HookPoint): number | undefined;
+  /**
+   * 실행기가 끊긴 연결을 스스로 다시 열기 전에 부른다. 돌려준 구성으로 다시 연다(spec 2 3절: 재연결 때도 구성을 다시 읽는다).
+   * 없으면 open 때의 구성을 그대로 쓴다
+   */
+  reconnectConfig?(): Promise<RunnerConfig>;
 }
 
 export interface RunnerOpenParams {
@@ -71,6 +77,8 @@ export interface RunnerSession {
   setModel(model: string): Promise<void>;
   listModels(): Promise<ModelOption[]>;
   state(): RunnerState | undefined;
+  /** 실행기 자신의 기록 파일 경로(훅 입력 `transcriptPath`). 없거나 아직 모르면 undefined */
+  transcriptPath(): string | undefined;
   close(): Promise<void>;
 }
 

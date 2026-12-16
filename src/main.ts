@@ -6,14 +6,21 @@ import { pathToFileURL } from "node:url";
 import { parseArgs as parseNodeArgs } from "node:util";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
 import type { PermissionMode } from "./harness/events.js";
+import { projectSettingFiles, resolveHarnessConfig, type ResolvedHarnessConfig } from "./harness/config/resolve.js";
+import { allSources } from "./harness/import/sources/index.js";
+import { findProjectRoot } from "./harness/config/rulebook.js";
 import { createAnthropicModelClient } from "./harness/model/anthropic.js";
+import type { AllowScope } from "./harness/permissionRules/alwaysAllow.js";
+import { saveAllowRules } from "./harness/permissionRules/save.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./harness/prompts.js";
 import { MIGRATE_FAILED_PREFIX, migrateSdkSessions } from "./harness/record/migrate.js";
 import type { MigrateResult } from "./harness/record/migrate.js";
 import { createRecordStore } from "./harness/record/store.js";
 import type { RecordStore } from "./harness/record/store.js";
 import type { Runner } from "./harness/runner.js";
-import { HarnessSession } from "./harness/session.js";
+import { createOnceWarning, HarnessSession } from "./harness/session.js";
+import { createHarnessStore } from "./harness/store/store.js";
+import type { ImportFlowDeps } from "./importFlow.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import { setActionLineStyling } from "./markdown.js";
 import { openPersona } from "./persona/bootstrap.js";
@@ -30,12 +37,12 @@ import type { PersonaRuntime } from "./persona/runtime.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
 import { createChatSdkRunner, createResearchSdkRunner } from "./runner/claudeSdk/factory.js";
 import { loadSessionList } from "./sessionList.js";
+import { countGlobalRules, runStartupFlow } from "./startupFlow.js";
 import { createInkUi } from "./ui/ink/index.js";
 import { createPlainUi } from "./ui/plain.js";
 import type { ChatUi } from "./ui/runOptions.js";
 import { addUsage, configDir, readUsage, recordUsageInBackground } from "./usageStore.js";
-import { readUserConfig, resolvePermissionMode } from "./userConfig.js";
-import { readClaudeCodeDefaultMode } from "./claudeCodeSettings.js";
+import { readUserConfig, resolvePermissionMode, userConfigAppSettings } from "./userConfig.js";
 import { readWorkspaceInfo } from "./workspaceInfo.js";
 
 export interface CliArgs {
@@ -60,10 +67,8 @@ Claude Agent SDK로 실행하는 터미널 코딩 CLI입니다. API 키는 macOS
 옵션:
   --resume [id]   이전 세션을 이어서 실행 (id를 생략하면 세션 목록에서 고름)
   --model <name>  사용할 모델 (예: claude-sonnet-5-5)
-  --permission-mode <mode>  권한 모드 (default, acceptEdits, plan, auto)
-                  생략하면 ~/.config/claud3/config.json의 permissionMode,
-                  없으면 Claude Code 설정(~/.claude/settings.json, .claude/settings.json,
-                  .claude/settings.local.json)의 permissions.defaultMode, 없으면 default
+  --permission-mode <mode>  권한 모드 (default, acceptEdits, plan, auto, bypass)
+                  생략하면 ~/.config/claud3/config.json의 permissionMode, 없으면 default
   --persona <이름>  인격을 켜고 시작 (세션에서 /persona-create <이름>으로 만듦)
   --validate-persona <파일>  인격 파일 검사 (유효 0, 형식·이름 문제 1, 파일·JSON 오류 2)
   --plain         readline 화면으로 시작 (기본은 Ink 화면)
@@ -85,6 +90,13 @@ export function readVersion(): string {
 /** Ink 화면은 입출력이 모두 터미널일 때만 쓴다. 나머지는 readline 화면으로 동작한다. */
 export function shouldUsePlainUi(params: { plain: boolean; stdinIsTty: boolean; stdoutIsTty: boolean }): boolean {
   return params.plain || !params.stdinIsTty || !params.stdoutIsTty;
+}
+
+/**
+ * 답할 사람이 있는지(stdin·stdout 모두 TTY). 시작 질문·관계 검토·성장 승인 질문이 모두 이 기준을 쓴다.
+ */
+export function isInteractive(params: { stdinIsTty: boolean; stdoutIsTty: boolean }): boolean {
+  return params.stdinIsTty && params.stdoutIsTty;
 }
 
 const RESUME_FLAG = "--resume";
@@ -135,7 +147,7 @@ export function parseArgs(argv: string[]): CliArgs {
 
 /**
  * 시작 때 자동으로 실행할 명령. 세션 고르기가 우선이고, 대기 중인 관계 제안은 파일에 남아 다음 세션에 뜬다.
- * stdin이 TTY가 아니면(interactive가 거짓) 답할 사람이 없으니 관계 검토를 띄우지 않는다.
+ * 답할 사람이 없으면(`isInteractive`가 거짓) 관계 검토를 띄우지 않는다.
  */
 export function chooseStartupCommand(input: {
   pickResume: boolean;
@@ -148,7 +160,7 @@ export function chooseStartupCommand(input: {
   return input.pendingProposal && input.interactive ? "/relationship review" : undefined;
 }
 
-/** 성장 도구의 승인 질문 창. stdin이 TTY가 아니면 답할 사람이 없으니 묶지 않는다(도구가 승인을 받지 못했다고 답한다). */
+/** 성장 도구의 승인 질문 창. 답할 사람이 없으면(`isInteractive`가 거짓) 묶지 않는다(도구가 승인을 받지 못했다고 답한다). */
 export function growthAskerFor(interactive: boolean, asker: UserQuestionPrompter): UserQuestionPrompter | undefined {
   return interactive ? asker : undefined;
 }
@@ -163,9 +175,17 @@ export interface ChatSessionParams {
   persona?: Pick<PersonaRuntime, "systemAppend" | "hookHandlers" | "snapshot">;
   /** 성장이 켜졌을 때만. 같은 처리기를 하네스 도구로 연결마다 실행기에 넣는다. */
   growthTools?: Pick<GrowthTools, "harnessTools">;
+  /** 연결마다 하네스 구성(룰북·스킬·MCP·사용자 훅·권한 규칙)을 다시 읽는다. 경고는 받은 onWarning으로(세션이 한 번만 냄). */
+  resolveConfig: (onWarning: (message: string) => void) => Promise<ResolvedHarnessConfig>;
+  /** "항상 허용" 규칙 저장 */
+  saveAllowRules: (rules: string[], scope: AllowScope) => Promise<void>;
+  /** 하위 디렉터리 룰북 파일 이름(앱 설정 rulebookNames) */
+  rulebookNames?: readonly string[];
   model?: string;
   initialMode: PermissionMode;
   onWarning: (message: string) => void;
+  /** 구성 경고 거르기(`createOnceWarning`). `/permissions`와 함께 써서 같은 경고를 한 번만 낸다 */
+  configWarning?: (message: string) => void;
 }
 
 /** 본 대화 하네스 세션. 화면은 이것만 본다. */
@@ -179,12 +199,16 @@ export function createChatSession(params: ChatSessionParams): HarnessSession {
     askUser: params.askUser,
     hookHandlers: persona === undefined ? [] : [persona.hookHandlers],
     extraTools: () => growthTools?.harnessTools() ?? [],
-    systemAppend: persona?.systemAppend ?? "",
+    personaAppend: persona?.systemAppend ?? "",
+    resolveConfig: params.resolveConfig,
+    saveAllowRules: params.saveAllowRules,
+    ...(params.rulebookNames === undefined ? {} : { rulebookNames: params.rulebookNames }),
     ...(persona === undefined ? {} : { persona: persona.snapshot().profile.name }),
     ...(params.model === undefined ? {} : { model: params.model }),
     initialMode: params.initialMode,
     initialTotalUsd: 0,
     onWarning: params.onWarning,
+    ...(params.configWarning === undefined ? {} : { configWarning: params.configWarning }),
   });
 }
 
@@ -277,13 +301,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   const cwd = process.cwd();
-  const startupMode = await resolvePermissionMode(args.permissionMode, userConfig, () =>
-    readClaudeCodeDefaultMode({ homeDir: homedir(), cwd }),
-  );
-  for (const warning of startupMode.warnings) {
-    console.error(`설정 무시: ${warning}`);
-  }
+  const startupMode = resolvePermissionMode(args.permissionMode, userConfig);
   const warn = (message: string): void => console.error(message);
+  // 구성 경고는 세션 연결과 /permissions가 같은 거르기를 써서 같은 문구를 한 번만 낸다.
+  const configWarning = createOnceWarning(warn);
+  // 하네스 공통 저장소. 연결마다 구성을 다시 읽고(캐시하지 않음), "항상 허용" 규칙을 저장한다.
+  const harnessStore = createHarnessStore({ configDir: configDir(), onWarning: warn });
+  const resolveConfig = (onWarning: (message: string) => void): Promise<ResolvedHarnessConfig> =>
+    resolveHarnessConfig({
+      store: harnessStore,
+      cwd,
+      homeDir: homedir(),
+      userConfig: userConfig.rulebookNames === undefined ? {} : { rulebookNames: userConfig.rulebookNames },
+      onWarning,
+    });
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
   const modelClient = createAnthropicModelClient({ apiKey });
   const records = createRecordStore({ configDir: configDir(), onWarning: warn });
@@ -300,6 +331,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       }),
     (line) => notices.publish(line),
   );
+  // 시작 질문(첫 실행 가져오기·처음 여는 프로젝트)·관계 검토·성장 승인 질문은 답할 사람이 있을 때만 띄운다.
+  const interactive = isInteractive({ stdinIsTty: process.stdin.isTTY === true, stdoutIsTty: process.stdout.isTTY === true });
+  // /import와 첫 실행 가져오기의 의존성. 어댑터·가져오기 경고는 알림 채널로 화면에 보낸다.
+  const publishNotice = (line: string): void => notices.publish(line);
+  const importDeps: ImportFlowDeps = {
+    store: harnessStore,
+    sources: allSources({ homeDir: homedir(), env: process.env, onWarning: publishNotice }),
+    appSettings: userConfigAppSettings(),
+    homeDir: homedir(),
+    model: modelClient,
+    records,
+    configDir: configDir(),
+    cwd,
+    onWarning: publishNotice,
+  };
   let persona: PersonaRuntime | undefined;
   let relationship: PersonaRelationship | undefined;
   let growth: PersonaGrowth | undefined;
@@ -339,7 +385,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     })
       ? createPlainUi({ input: process.stdin, output: process.stdout, historyFile })
       : createInkUi({ stdin: process.stdin, stdout: process.stdout, historyFile });
-  growthTools?.bindAsker(growthAskerFor(process.stdin.isTTY === true, ui.asker));
+  growthTools?.bindAsker(growthAskerFor(interactive, ui.asker));
   const session = createChatSession({
     runner,
     records,
@@ -349,13 +395,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     ...(persona === undefined ? {} : { persona }),
     ...(growthTools === undefined ? {} : { growthTools }),
     ...(args.model === undefined ? {} : { model: args.model }),
-    initialMode: startupMode.mode,
+    resolveConfig,
+    saveAllowRules: async (rules, scope) => saveAllowRules(harnessStore, await findProjectRoot(cwd), rules, scope),
+    ...(userConfig.rulebookNames === undefined ? {} : { rulebookNames: userConfig.rulebookNames }),
+    initialMode: startupMode,
     onWarning: warn,
+    configWarning,
   });
   const startupCommand = chooseStartupCommand({
     pickResume: args.pickResume === true,
     pendingProposal: relationship?.hasPendingProposal() ?? false,
-    interactive: process.stdin.isTTY === true,
+    interactive,
   });
   await ui.run(session, {
     commandContext: {
@@ -368,6 +418,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         : { showCondition: () => persona.conditionReport(), currentPersonaName: persona.snapshot().profile.name }),
       ...(relationship === undefined ? {} : { relationship }),
       ...(growth === undefined ? {} : { growth }),
+      importFlow: importDeps,
+      harnessSettings: { store: harnessStore, cwd, homeDir: homedir(), onWarning: configWarning },
       createConditionSheet: (name, io) =>
         createConditionSheet(name, io, {
           modelClient,
@@ -394,6 +446,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     recordUsage: (costUsd) => addUsage(costUsd),
     ...(persona === undefined ? {} : { persona }),
     notices,
+    // 연결 전에 묻는다. 끝난 뒤 화면이 세션을 열고 시작 명령(/resume·/relationship review)을 낸다.
+    beforeStart: (io) =>
+      runStartupFlow(io, {
+        store: harnessStore,
+        cwd,
+        interactive,
+        importDeps,
+        listProjectSettingFiles: projectSettingFiles,
+        globalRuleCount: () => countGlobalRules(harnessStore),
+        // 바뀐 설정 안내는 경고가 아니라 일반 안내다
+        notify: (line) => notices.publish(line, "info"),
+      }),
   });
   await waitForMigrationBeforeExit(migration, warn);
   for (const line of notices.drain()) {

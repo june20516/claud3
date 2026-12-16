@@ -126,10 +126,12 @@ function renderApp(
     startupCommand?: string;
     readWorkspace?: UiRunOptions["readWorkspace"];
     createPersona?: UiRunOptions["commandContext"]["createPersona"];
+    starting?: boolean;
   } = {},
 ) {
   const session = new FakeSession();
   const store = new InkUiStore();
+  if (overrides.starting === true) store.setStarting(true);
   const recordUsage = overrides.recordUsage ?? vi.fn(async (_costUsd: number) => SNAPSHOT);
   const options: UiRunOptions = {
     commandContext: {
@@ -528,7 +530,11 @@ describe("SessionPicker", () => {
 });
 
 describe("PermissionDialog (도구)", () => {
-  const request: PermissionRequest = { toolName: "Bash", summary: "rm -rf build" };
+  const request: PermissionRequest = {
+    toolName: "Bash",
+    summary: "rm -rf build",
+    alwaysAllow: { label: "이 프로젝트에서 `rm`로 시작하는 명령" },
+  };
 
   function renderDialog() {
     const onDecision = vi.fn((_decision: PermissionDecision) => undefined);
@@ -542,14 +548,21 @@ describe("PermissionDialog (도구)", () => {
 
     expect(text).toContain("Bash(rm -rf build) 허용할까요?");
     expect(text).toContain("이번만 허용");
-    expect(text).toContain("이 명령은 세션 동안 항상 허용");
+    expect(text).toContain("이 프로젝트에서 `rm`로 시작하는 명령");
     expect(text).toContain("거부");
   });
 
-  it("파일 도구면 항상 허용 문구가 파일 단위다", () => {
+  it("항상 허용 문구가 없으면 그 선택지를 보이지 않고 a를 무시한다", async () => {
     const onDecision = vi.fn((_decision: PermissionDecision) => undefined);
     const view = render(<PermissionDialog request={{ toolName: "Edit", summary: "a.ts" }} onDecision={onDecision} />);
-    expect(plainFrame(view.lastFrame)).toContain("이 파일은 세션 동안 항상 허용");
+    const text = plainFrame(view.lastFrame);
+    expect(text).toContain("이번만 허용");
+    expect(text).not.toContain("(a)");
+
+    await press(view.stdin, "a");
+    expect(onDecision).not.toHaveBeenCalled();
+    await press(view.stdin, `${DOWN}${ENTER}`);
+    expect(onDecision).toHaveBeenCalledWith("deny");
   });
 
   it("a는 always, y는 allow", async () => {
@@ -1071,6 +1084,41 @@ describe("App", () => {
       expect(session.replace).not.toHaveBeenCalled();
     });
 
+    it("시작 질문(beforeStart) 중에는 시작 명령을 미루고 입력을 받지 않는다", async () => {
+      const { stdin, session, store, frame } = renderApp({
+        listSessions: async () => sessionItems(2),
+        startupCommand: "/resume",
+        starting: true,
+      });
+
+      await press(stdin, "안녕");
+      await press(stdin, ENTER);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(frame()).not.toContain("이어서 열 세션");
+      expect(session.sent).toEqual([]);
+
+      store.setStarting(false);
+      await vi.waitFor(() => expect(frame()).toContain("이어서 열 세션"));
+    });
+
+    it("시작 질문 중 질문 창이 없으면 Esc·Ctrl+C가 시작 흐름을 취소한다", async () => {
+      const esc = renderApp({ starting: true });
+      const escSignal = esc.store.startupSignal();
+      await press(esc.stdin, ESCAPE);
+      expect(escSignal.aborted).toBe(true);
+      esc.unmount();
+
+      const ctrlC = renderApp({ starting: true });
+      const signal = ctrlC.store.startupSignal();
+      await press(ctrlC.stdin, CTRL_C);
+      expect(signal.aborted).toBe(true);
+      expect(ctrlC.session.close).not.toHaveBeenCalled();
+      // 취소한 뒤에도 끝나지 않으면 Ctrl+C 두 번 규칙으로 종료한다
+      await press(ctrlC.stdin, CTRL_C);
+      await press(ctrlC.stdin, CTRL_C);
+      await vi.waitFor(() => expect(ctrlC.session.close).toHaveBeenCalled());
+    });
+
     it("Ctrl+C는 목록 창을 닫는다", async () => {
       const { stdin, store } = renderApp({ listSessions: async () => sessionItems(2) });
 
@@ -1424,6 +1472,27 @@ describe("createInkUi", () => {
     await vi.waitFor(() => expect(session.start).toHaveBeenCalledWith("abc"));
     await session.close();
     await running;
+  });
+
+  it("알림 채널의 경고는 오류 notice, 안내(info)는 일반 notice로 넣는다", () => {
+    const store = new InkUiStore();
+    const session = new FakeSession();
+    const notices = createNoticeChannel();
+    connectSession(
+      store,
+      session.asSession(),
+      { commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT }, recordUsage: async () => SNAPSHOT, notices },
+      () => undefined,
+    );
+    notices.publish("경고 줄");
+    notices.publish("가져올 설정 2개가 바뀌었습니다 — /import", "info");
+    const tones = store
+      .getSnapshot()
+      .transcript.done.flatMap((item) => (item.kind === "notice" ? [[item.text, item.tone]] : []));
+    expect(tones).toEqual([
+      ["경고 줄", "error"],
+      ["가져올 설정 2개가 바뀌었습니다 — /import", "info"],
+    ]);
   });
 
   it("알림 채널로 온 줄을 화면 notice로 보인다", async () => {

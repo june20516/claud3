@@ -1,5 +1,8 @@
 /** 하네스가 정의하는 도구(질문·계획·할 일·조사 결과). 실행기가 자기 방식으로 포장해 모델에게 준다. SDK를 import하지 않는다. */
+import { join } from "node:path";
 import { parseUserQuestions } from "../userQuestions.js";
+import { parseSkillDocument, SKILL_FILE, type SkillInfo } from "./config/skills.js";
+import { readTextOrWarn } from "./config/rulebook.js";
 import { isRecord } from "./guards.js";
 import type { PermissionMode } from "./events.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
@@ -174,6 +177,37 @@ export function createSubmitResearchTool(schema: Record<string, unknown>, onSubm
     async handler(input) {
       onSubmit(input);
       return { text: RESEARCH_RECEIVED_MESSAGE };
+    },
+  };
+}
+
+function unknownSkillMessage(skills: SkillInfo[]): string {
+  const names = skills.map((skill) => skill.name);
+  return `그런 스킬이 없습니다. 있는 스킬: ${names.length > 0 ? names.join(", ") : "(없음)"}`;
+}
+
+/** 스킬 목록에서 이름으로 골라 `SKILL.md` 본문(앞머리 제외)을 돌려준다. 목록은 부를 때마다 읽는다 */
+export function createUseSkillTool(skills: () => SkillInfo[]): HarnessTool {
+  return {
+    name: "use_skill",
+    description: "시스템 지침의 스킬 목록에 있는 스킬을 불러 그 지시(SKILL.md)를 읽는다. 할 일이 스킬과 맞으면 먼저 부른다.",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string", description: "스킬 이름" } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    async handler(input) {
+      const list = skills();
+      const name = isRecord(input) && typeof input.name === "string" ? input.name : undefined;
+      const skill = list.find((item) => item.name === name);
+      if (skill === undefined) return errorResult(unknownSkillMessage(list));
+      let reason = "파일이 없습니다";
+      const text = await readTextOrWarn(join(skill.dir, SKILL_FILE), (message) => {
+        reason = message;
+      });
+      if (text === undefined) return errorResult(`스킬 "${skill.name}"의 ${SKILL_FILE}을 읽지 못했습니다: ${reason}`);
+      return { text: `# ${skill.name}\n폴더: ${skill.dir}\n\n${parseSkillDocument(text).body.trim()}` };
     },
   };
 }

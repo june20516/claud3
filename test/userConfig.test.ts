@@ -2,8 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { SelectablePermissionMode } from "../src/permissionModes.js";
-import { readUserConfig, resolvePermissionMode } from "../src/userConfig.js";
+import { readUserConfig, resolvePermissionMode, userConfigAppSettings } from "../src/userConfig.js";
 
 describe("readUserConfig", () => {
   let dir: string;
@@ -29,13 +28,18 @@ describe("readUserConfig", () => {
     expect(await readUserConfig(dir)).toEqual({ config: { permissionMode: "acceptEdits" }, warnings: [] });
   });
 
+  it("permissionMode bypass를 읽는다", async () => {
+    await writeConfig(JSON.stringify({ permissionMode: "bypass" }));
+    expect(await readUserConfig(dir)).toEqual({ config: { permissionMode: "bypass" }, warnings: [] });
+  });
+
   it("알 수 없는 권한 모드는 무시하고 경고한다", async () => {
     await writeConfig(JSON.stringify({ permissionMode: "yolo" }));
     const { config, warnings } = await readUserConfig(dir);
 
     expect(config).toEqual({});
     expect(warnings).toEqual([
-      `${join(dir, "config.json")}: 알 수 없는 권한 모드: yolo (default, acceptEdits, plan, auto)`,
+      `${join(dir, "config.json")}: 알 수 없는 권한 모드: yolo (default, acceptEdits, plan, auto, bypass)`,
     ]);
   });
 
@@ -105,23 +109,64 @@ describe("readUserConfig", () => {
     await writeConfig(JSON.stringify({ other: 1 }));
     expect(await readUserConfig(dir)).toEqual({ config: {}, warnings: [] });
   });
+
+  it("rulebookNames를 읽고, 파일 이름이 아닌 값만 경고하고 버린다", async () => {
+    await writeConfig(JSON.stringify({ rulebookNames: ["AGENTS.md", "a/b.md", "", 3, ".", "..", "a\\b", "GEMINI.md"] }));
+    const { config, warnings } = await readUserConfig(dir);
+    expect(config).toEqual({ rulebookNames: ["AGENTS.md", "GEMINI.md"] });
+    const prefix = `${join(dir, "config.json")}: `;
+    expect(warnings).toEqual([
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: a/b.md`,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: `,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: 3`,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: .`,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: ..`,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: a\\b`,
+    ]);
+  });
+
+  it("rulebookNames가 배열이 아니면 경고하고 기본값을 쓰도록 키를 넣지 않는다", async () => {
+    await writeConfig(JSON.stringify({ rulebookNames: "AGENTS.md" }));
+    const { config, warnings } = await readUserConfig(dir);
+    expect(config).toEqual({});
+    expect(warnings).toEqual([`${join(dir, "config.json")}: rulebookNames는 파일 이름 문자열 배열이어야 합니다`]);
+  });
+
+  it("빈 rulebookNames는 프로젝트 룰북을 읽지 않는다는 뜻으로 그대로 둔다", async () => {
+    await writeConfig(JSON.stringify({ rulebookNames: [] }));
+    expect(await readUserConfig(dir)).toEqual({ config: { rulebookNames: [] }, warnings: [] });
+  });
 });
 
 describe("resolvePermissionMode", () => {
-  const readNever = async (): Promise<{ mode?: SelectablePermissionMode; warnings: string[] }> => {
-    throw new Error("읽으면 안 됩니다");
-  };
-
-  it("CLI → 앱 설정 → Claude Code 설정 → default 순서", async () => {
-    const readAuto = async () => ({ mode: "auto" as const, warnings: ["경고"] });
-    expect(await resolvePermissionMode("plan", { permissionMode: "acceptEdits" }, readAuto)).toEqual({ mode: "plan", warnings: [] });
-    expect(await resolvePermissionMode(undefined, { permissionMode: "acceptEdits" }, readAuto)).toEqual({ mode: "acceptEdits", warnings: [] });
-    expect(await resolvePermissionMode(undefined, {}, readAuto)).toEqual({ mode: "auto", warnings: ["경고"] });
-    expect(await resolvePermissionMode(undefined, {}, async () => ({ warnings: [] }))).toEqual({ mode: "default", warnings: [] });
+  it("CLI → 앱 설정 → default 순서(Claude Code 설정은 읽지 않는다)", () => {
+    expect(resolvePermissionMode("plan", { permissionMode: "acceptEdits" })).toBe("plan");
+    expect(resolvePermissionMode(undefined, { permissionMode: "acceptEdits" })).toBe("acceptEdits");
+    expect(resolvePermissionMode(undefined, {})).toBe("default");
   });
 
-  it("앞 단계에서 정해지면 Claude Code 설정을 읽지 않는다", async () => {
-    await expect(resolvePermissionMode("plan", {}, readNever)).resolves.toEqual({ mode: "plan", warnings: [] });
-    await expect(resolvePermissionMode(undefined, { permissionMode: "auto" }, readNever)).resolves.toEqual({ mode: "auto", warnings: [] });
+  it("CLI의 bypass가 우선한다", () => {
+    expect(resolvePermissionMode("bypass", { permissionMode: "plan" })).toBe("bypass");
+  });
+});
+
+describe("userConfigAppSettings", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "claud3-config-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("앱 설정의 기본 권한 모드를 읽고 다른 키는 두고 쓴다", async () => {
+    await writeFile(join(dir, "config.json"), JSON.stringify({ holidays: ["2026-12-25"] }), "utf8");
+    const settings = userConfigAppSettings(dir);
+    expect(await settings.readPermissionMode()).toBeUndefined();
+    await settings.writePermissionMode("plan");
+    expect(await settings.readPermissionMode()).toBe("plan");
+    expect((await readUserConfig(dir)).config).toEqual({ holidays: ["2026-12-25"], permissionMode: "plan" });
   });
 });

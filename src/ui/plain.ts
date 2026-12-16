@@ -188,35 +188,31 @@ export interface StatusLineParams {
 
 /** 스타일 없는 상태 줄 문구. 화면마다 다른 스타일을 입힌다. */
 export function statusLineText(params: StatusLineParams): string {
-  const parts = [
-    params.model ?? "기본 모델",
-    ...(params.permissionMode === undefined ? [] : [params.permissionMode]),
+  const { before, mode, after } = statusLineSegments(params);
+  return `${before}${mode}${after}`;
+}
+
+/** 상태 줄을 모드 앞·모드·모드 뒤로 나눈다. 모드를 따로 꾸밀 화면(Ink)이 쓴다. 모드가 없으면 `mode`는 빈 문자열. */
+export function statusLineSegments(params: StatusLineParams): { before: string; mode: PermissionMode | ""; after: string } {
+  const head = params.model ?? "기본 모델";
+  const tail = [
     `세션 ${usd(params.sessionCostUsd)}`,
     ...(params.remainingCreditUsd === undefined ? [] : [`크레딧 잔여 추정 $${params.remainingCreditUsd.toFixed(2)}`]),
-  ];
-  return parts.join(" · ");
+  ].join(" · ");
+  if (params.permissionMode === undefined) {
+    return { before: `${head} · `, mode: "", after: tail };
+  }
+  return { before: `${head} · `, mode: params.permissionMode, after: ` · ${tail}` };
 }
 
 export function formatStatusLine(params: StatusLineParams): string {
-  return styleText("dim", statusLineText(params));
+  const { before, mode, after } = statusLineSegments(params);
+  if (mode !== "bypass") return styleText("dim", `${before}${mode}${after}`);
+  return `${styleText("dim", before)}${styleText("red", mode)}${styleText("dim", after)}`;
 }
 
 function usd(amount: number): string {
   return `$${amount.toFixed(4)}`;
-}
-
-const FILE_TOOLS: readonly string[] = ["Read", "Edit", "Write", "NotebookEdit"];
-const PATTERN_TOOLS: readonly string[] = ["Grep", "Glob"];
-
-/**
- * 권한 질문의 "항상 허용" 문구. 하네스는 같은 도구·같은 요약(명령 첫 줄, 파일 경로 등)에만 항상 허용하므로
- * 도구 종류에 맞춰 무엇이 허용되는지 적는다.
- */
-export function alwaysAllowLabel(toolName: string): string {
-  if (toolName === "Bash") return "이 명령은 세션 동안 항상 허용";
-  if (FILE_TOOLS.includes(toolName)) return "이 파일은 세션 동안 항상 허용";
-  if (PATTERN_TOOLS.includes(toolName)) return "이 패턴은 세션 동안 항상 허용";
-  return "같은 입력은 세션 동안 항상 허용";
 }
 
 /** 종료 안내. 기록이 있는 세션만 이어갈 id를 알린다(Ink와 같이 쓴다) */
@@ -344,6 +340,9 @@ export function formatEvent(event: HarnessEvent, { width, depth = 0, label = "" 
       return `${styleText("red", formatCompactFailed(event.message))}\n`;
     case "error":
       return `\n${styleText("red", `오류: ${event.message}`)}\n`;
+    case "notice":
+      // main 알림 통로(notices)와 같은 노란 한 줄
+      return `\n${styleText("yellow", event.text)}\n`;
     case "session_closed":
       return `\n${formatSessionClosed(event)}\n`;
   }
@@ -401,11 +400,24 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
     saveHistory?.(history);
   });
 
+  // 시작 질문(beforeStart) 중에 들어온 줄(파이프 입력 등). 다음에 묻는 쪽(ask)이 먼저 받고, 남은 줄은 시작 명령 뒤에 입력으로 처리한다.
+  const linesDuringStartup: string[] = [];
+
   type AskResult = { kind: "answer"; text: string } | { kind: "cancelled"; by: "user" | "sdk" };
 
   // 사용자의 Ctrl+C(activeQuestion.abort)나 SDK의 취소 signal로 질문이 닫힐 수 있다.
-  const ask = (question: string, sdkSignal: AbortSignal | undefined): Promise<AskResult> =>
-    new Promise((resolve) => {
+  const ask = (question: string, sdkSignal: AbortSignal | undefined): Promise<AskResult> => {
+    // 이미 abort된 질문이면 모아 둔 줄을 쓰지 않고 남겨 둔다.
+    if (sdkSignal?.aborted) {
+      return Promise.resolve({ kind: "cancelled", by: "sdk" });
+    }
+    // 시작 질문 중에 모아 둔 줄이 있으면 그것을 답으로 먼저 쓴다(파이프 입력에서 고르기 답 등).
+    const buffered = linesDuringStartup.shift();
+    if (buffered !== undefined) {
+      write(`${question}${buffered}\n`);
+      return Promise.resolve({ kind: "answer", text: buffered });
+    }
+    return new Promise((resolve) => {
       const controller = new AbortController();
       activeQuestion = controller;
       const signal = sdkSignal ? AbortSignal.any([controller.signal, sdkSignal]) : controller.signal;
@@ -422,14 +434,19 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         resolve({ kind: "answer", text: answer });
       });
     });
+  };
 
   const askPermission: PermissionPrompter = async (request) => {
-    const { toolName, summary, signal, plan } = request;
+    const { toolName, summary, signal, plan, alwaysAllow } = request;
+    const alwaysChoice = alwaysAllow === undefined ? "" : ` [a]${alwaysAllow.label}`;
     const question =
-      plan === undefined
-        ? `\n${toolName}(${summary}) 허용할까요? [y]이번만 [n]거부 [a]${alwaysAllowLabel(toolName)} › `
-        : PLAN_QUESTION;
-    const parse = plan === undefined ? parseDecision : parsePlanDecision;
+      plan === undefined ? `\n${toolName}(${summary}) 허용할까요? [y]이번만 [n]거부${alwaysChoice} › ` : PLAN_QUESTION;
+    // 항상 허용 문구가 없으면 저장할 규칙이 없으므로 a는 받지 않는다.
+    const parseTool = (answer: string): PermissionDecision | undefined => {
+      const decision = parseDecision(answer);
+      return decision === "always" && alwaysAllow === undefined ? undefined : decision;
+    };
+    const parse = plan === undefined ? parseTool : parsePlanDecision;
     if (plan !== undefined && !signal?.aborted) {
       write(formatPlanPreview(request, plan));
     }
@@ -512,22 +529,24 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
 
   const run = (
     session: HarnessSession,
-    { commandContext, recordUsage, startupCommand, readWorkspace, resume, notices }: UiRunOptions,
+    { commandContext, recordUsage, startupCommand, readWorkspace, resume, notices, beforeStart }: UiRunOptions,
   ): Promise<void> =>
     new Promise((resolve) => {
       activeSession = session;
       const multiline = new MultilineBuffer();
       const markdown = createMarkdownRenderer();
+      /** 시작 질문(beforeStart)이 끝나기 전에는 프롬프트를 띄우지 않고 입력을 받지 않는다. */
+      let starting = beforeStart !== undefined;
 
       const promptIfIdle = (): void => {
-        if (!session.isBusy) {
+        if (!session.isBusy && !starting) {
           rl.prompt();
         }
       };
 
       // 입력 중이던 줄을 보존한 채 프롬프트를 다시 그린다.
       const redrawPromptIfIdle = (): void => {
-        if (!session.isBusy) {
+        if (!session.isBusy && !starting) {
           rl.prompt(true);
         }
       };
@@ -596,19 +615,20 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         output.write(`${text}\n`);
       };
 
-      const submit = (text: string): void => {
+      /** 입력 한 건을 처리한다. 명령이면 끝날 때 resolve한다. */
+      const submit = (text: string): Promise<void> => {
         const parsed = parseInput(text);
         if (parsed.kind === "prompt") {
           session.send(text);
           promptIfIdle();
-          return;
+          return Promise.resolve();
         }
-        runCommand(parsed, { ...commandContext, print, pickSession, askQuestions: asker })
+        return runCommand(parsed, { ...commandContext, print, pickSession, askQuestions: asker })
           .catch((error: unknown) => write(errorLine(errorText(error))))
           .finally(promptIfIdle);
       };
 
-      rl.on("line", (line) => {
+      const handleLine = (line: string): void => {
         const text = multiline.push(line);
         if (text === undefined) {
           rl.setPrompt(CONTINUATION_PROMPT);
@@ -617,6 +637,14 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         }
         rl.setPrompt(PROMPT);
         submit(text);
+      };
+
+      rl.on("line", (line) => {
+        if (starting) {
+          linesDuringStartup.push(line);
+          return;
+        }
+        handleLine(line);
       });
 
       rl.on("SIGINT", () => {
@@ -631,6 +659,12 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
           rl.prompt();
           return;
         }
+        // 시작 질문 중 질문이 없을 때(소스 훑기 등)의 처음 SIGINT는 시작 흐름을 취소한다.
+        if (starting && !startupAbort.signal.aborted) {
+          startupAbort.abort();
+          write(`\n${styleText("dim", "(시작 질문을 취소했습니다)")}\n`);
+          return;
+        }
         if (session.isBusy) {
           interruptTurn(session);
           return;
@@ -642,7 +676,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         }
         lastIdleInterruptAt = now;
         write(`\n${styleText("dim", "한 번 더 누르면 종료합니다")}\n`);
-        rl.prompt();
+        promptIfIdle();
       });
 
       rl.on("close", () => {
@@ -671,16 +705,27 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
           write(`\n${styleText("yellow", text)}\n`);
           redrawPromptIfIdle();
         }) ?? (() => undefined);
+      const startupAbort = new AbortController();
+      const startupIo = { ask: asker, print, signal: startupAbort.signal };
       void startSession(session, resume, {
         ...(commandContext.migration === undefined ? {} : { migration: commandContext.migration }),
         print: (text) => write(`${styleText("dim", text)}\n`),
+        ...(beforeStart === undefined ? {} : { beforeStart: () => beforeStart(startupIo) }),
+        onReady: () => {
+          starting = false;
+          // 시작 명령의 질문(/resume 고르기 등)이 모아 둔 줄을 먼저 받고, 남은 줄은 명령이 끝난 뒤 입력으로 처리한다.
+          const commandDone =
+            startupCommand === undefined
+              ? Promise.resolve(rl.prompt())
+              : // 명령이 끝나면 submit이 프롬프트를 띄운다.
+                submit(startupCommand);
+          void commandDone.then(() => {
+            for (const line of linesDuringStartup.splice(0)) {
+              handleLine(line);
+            }
+          });
+        },
       });
-      if (startupCommand === undefined) {
-        rl.prompt();
-      } else {
-        // 명령이 끝나면 submit이 프롬프트를 띄운다.
-        submit(startupCommand);
-      }
     });
 
   return { prompter, asker, run };

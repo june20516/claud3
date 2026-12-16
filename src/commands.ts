@@ -1,5 +1,7 @@
 import type { UserQuestionPrompter } from "./harness/prompts.js";
 import type { HarnessSession } from "./harness/session.js";
+import { runPermissionsCommand, runTrustCommand, type HarnessSettingsDeps } from "./harnessSettingsCommands.js";
+import { runImportFlow, runImportSessionsFlow, type ImportFlowDeps } from "./importFlow.js";
 import {
   PERMISSION_MODES,
   PERMISSION_MODE_DESCRIPTIONS,
@@ -14,7 +16,7 @@ import type { SessionListItem } from "./sessionList.js";
 import { remainingCreditUsd } from "./usageStore.js";
 import type { UsageSnapshot } from "./usageStore.js";
 
-const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship", "growth"] as const;
+const COMMAND_NAMES = ["cost", "clear", "compact", "model", "mode", "resume", "help", "persona-create", "condition", "condition-create", "relationship", "growth", "import", "permissions", "trust"] as const;
 type CommandName = (typeof COMMAND_NAMES)[number];
 
 export type ParsedInput =
@@ -60,6 +62,10 @@ export interface CommandContext {
   relationship?: Pick<PersonaRelationship, "report" | "review" | "recompute">;
   /** 인격 성장 기록 보기. 인격을 켰을 때만 main이 제공한다. */
   growth?: Pick<PersonaGrowth, "report" | "undo">;
+  /** /import 가져오기 흐름의 의존성. main이 하네스 저장소·소스 목록·앱 설정을 묶어 제공한다. */
+  importFlow?: ImportFlowDeps;
+  /** /permissions·/trust가 보고 바꾸는 하네스 저장소와 프로젝트. main이 제공한다. */
+  harnessSettings?: HarnessSettingsDeps;
   /** 이 명령의 중단 신호. 화면이 명령마다 만들고 Esc로 abort한다. */
   commandSignal?: AbortSignal;
 }
@@ -81,17 +87,36 @@ async function waitForMigration(migration: MigrationProgress | undefined, print:
   await migration.done;
 }
 
-/** 화면이 세션을 시작한다. --resume <id>는 옮기기가 끝난 뒤 연다. */
+export interface StartSessionContext {
+  migration?: MigrationProgress;
+  print: (text: string) => void;
+  /** 연결 전에 묻는 시작 질문(첫 실행 가져오기·처음 여는 프로젝트). 끝난 뒤에 세션을 연다. */
+  beforeStart?: () => Promise<void>;
+  /** 시작 질문이 끝나 입력을 받을 수 있을 때 부른다. 화면은 여기서 시작 명령을 내고 프롬프트를 띄운다. */
+  onReady?: () => void;
+}
+
+/** 화면이 세션을 시작한다. 시작 질문을 먼저 기다리고, --resume <id>는 옮기기가 끝난 뒤 연다. */
 export async function startSession(
   session: { start(resume?: string): Promise<void> },
   resume: string | undefined,
-  context: { migration?: MigrationProgress; print: (text: string) => void },
+  context: StartSessionContext,
 ): Promise<void> {
-  // 옮기기 중이 아니면 기다리지 않고 바로 시작한다(첫 await 전이라 같은 틱에 부른다).
-  if (resume !== undefined && context.migration?.inProgress() === true) {
-    await waitForMigration(context.migration, context.print);
+  if (context.beforeStart !== undefined) {
+    try {
+      await context.beforeStart();
+    } catch (error) {
+      // 시작 질문이 실패해도 연결은 한다(질문 전 기본값으로)
+      context.print(`시작 질문을 마치지 못했습니다: ${errorText(error)}`);
+    }
   }
-  await session.start(resume);
+  // 옮기기 중이 아니면 기다리지 않고 바로 시작한다(시작 명령보다 먼저 부른다).
+  const started =
+    resume !== undefined && context.migration?.inProgress() === true
+      ? waitForMigration(context.migration, context.print).then(() => session.start(resume))
+      : session.start(resume);
+  context.onReady?.();
+  await started;
 }
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODEL_HINT = "바꾸려면: /model <ID>";
@@ -107,8 +132,15 @@ export const HELP_TEXT = [
   "  /resume          이 프로젝트의 세션 목록(최신순)에서 골라 이동",
   "  /resume <ID>     그 세션으로 바로 이동 (종료할 때 세션 ID가 출력됩니다)",
   "  /help            이 도움말",
+  "  /import          Claude Code 등 다른 도구의 설정 가져오기",
+  "  /import sessions 이 프로젝트의 Claude Code 대화 들여오기",
+  "  /permissions     지금 적용되는 권한 규칙(전역·이 프로젝트·저장소) 번호 목록",
+  "  /permissions rm <번호>  규칙 지우기 (저장소 규칙은 그 파일에서)",
+  "  /permissions global on|off  이 프로젝트에 전역 규칙 적용 여부",
+  "  /permissions new-projects ask|apply  새 프로젝트에 전역 규칙을 묻을지 바로 적용할지",
+  "  /trust [on|off]  이 프로젝트의 설정(MCP·훅·스킬·권한 규칙) 읽기 여부 보기·바꾸기",
   "  /mode            현재 권한 모드와 선택지",
-  "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto)",
+  "  /mode <이름>     권한 모드 바꾸기 (default, acceptEdits, plan, auto, bypass)",
   "  /persona-create <이름>  인격 만들기 (캐릭터 이름·링크로 조사 가능, 조사 중 Esc로 취소(Ink 화면))",
   "  /condition       오늘 인격 컨디션 (인격을 켰을 때)",
   "  /condition-create [이름]  인격 컨디션 시트 만들기",
@@ -125,7 +157,7 @@ export const HELP_TEXT = [
   "  Ctrl+C 두 번     종료 · Ctrl+D 종료",
   "  Shift+Tab        권한 모드 순환 (default → acceptEdits → plan → auto)",
   "권한 질문",
-  "  y 이번만 허용 · n 거부 · a 같은 명령·파일(도구와 요약이 같을 때)은 세션 동안 항상 허용",
+  "  y 이번만 허용 · n 거부 · a 항상 허용(질문에 보인 범위를 전역 또는 이 프로젝트 권한 규칙으로 저장)",
   "  계획 승인(plan 모드): y 승인 · e 승인+편집 자동 허용 · n 계속 계획",
   "Claude의 질문",
   "  ↑/↓·Enter 또는 숫자로 답 · 복수 선택은 Space·숫자 체크 · 직접 입력 · Esc 취소",
@@ -339,6 +371,40 @@ async function runGrowth(context: CommandContext, argument: string): Promise<voi
   await growth.undo(changeId, { ask: askQuestions, print, signal: commandSignal ?? new AbortController().signal });
 }
 
+async function runImport(context: CommandContext, argument: string): Promise<void> {
+  const { session, print, askQuestions, importFlow, commandSignal } = context;
+  const action = argument.trim();
+  if (action !== "" && action !== "sessions") {
+    print("사용법: /import [sessions]");
+    return;
+  }
+  if (session.isBusy) {
+    print(BUSY_MESSAGE);
+    return;
+  }
+  if (importFlow === undefined || askQuestions === undefined) {
+    print("이 화면에서는 가져오기를 쓸 수 없습니다");
+    return;
+  }
+  const io = { ask: askQuestions, print, signal: commandSignal ?? new AbortController().signal };
+  try {
+    if (action === "sessions") {
+      await runImportSessionsFlow(io, importFlow);
+    } else {
+      await runImportFlow(io, importFlow);
+    }
+  } catch (error) {
+    print(`가져오기를 마치지 못했습니다: ${errorText(error)}`);
+  }
+}
+
+async function runHarnessSettings(context: CommandContext, name: "permissions" | "trust", argument: string): Promise<string> {
+  if (context.harnessSettings === undefined) return "이 화면에서는 권한·신뢰 설정을 쓸 수 없습니다";
+  return name === "permissions"
+    ? runPermissionsCommand(context.harnessSettings, argument)
+    : runTrustCommand(context.harnessSettings, argument);
+}
+
 /** 인자 없는 /resume. 지금 세션을 뺀 목록에서 골라 이동한다. 화면이 고르기를 지원하지 않으면 사용법을 보인다. */
 async function pickAndResume(context: CommandContext): Promise<void> {
   const { session, print, listSessions, pickSession } = context;
@@ -452,6 +518,13 @@ export async function runCommand(
       return;
     case "growth":
       await runGrowth(context, argument);
+      return;
+    case "import":
+      await runImport(context, argument);
+      return;
+    case "permissions":
+    case "trust":
+      print(await runHarnessSettings(context, command.name, argument));
       return;
   }
 }

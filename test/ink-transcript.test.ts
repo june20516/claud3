@@ -214,6 +214,11 @@ describe("reduceTranscript", () => {
     expect(state).toEqual(initialTranscript);
   });
 
+  it("notice(훅 안내)는 info notice 한 줄을 넣는다", () => {
+    const state = reduceAll([{ type: "notice", text: "훅 안내" }]);
+    expect(state.done).toEqual([{ kind: "notice", id: 0, tone: "info", text: "훅 안내" }]);
+  });
+
   it("permission_mode는 모드를 설정하고 dim notice를 넣는다", () => {
     const state = reduceAll([{ type: "permission_mode", mode: "plan" }]);
     expect(state.permissionMode).toBe("plan");

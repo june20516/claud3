@@ -107,3 +107,40 @@ GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratc
 - [ ] 오래된 옮긴 세션을 `/resume`했다가 실패할 때의 동작(오류 문구만, "이동했습니다" 없음, 지금 세션 유지)
 - [ ] `/compact` 뒤 턴 비용이 0이 아님 (압축 호출이 `modelUsage`에 들어감)
 - [ ] 예전 안정판으로 이어 쓴 세션의 새 줄이 다음 시작에 한 번만 붙음
+
+## 하네스 저장소 probe (2026-12-16)
+
+하네스가 `~/.claude` 설정을 직접 다루도록 바꾸기 전에 SDK 0.3.306(`claude-haiku-5-5`)에서 spec 10절 1~5와 6(PreCompact)을 확인했다. 버릴 스크립트는 scratchpad에서 돌렸고 저장소에는 넣지 않았다. 비용 합계는 SDK `total_cost_usd` 합 약 $0.032.
+
+| 항목 | 한 일 | 관찰 | 결론 |
+|---|---|---|---|
+| 1. `settingSources: []`의 기본 플러그인·스킬 | 임시 cwd에 `AGENTS.md`(암호 `PASSPHRASE-AGENTS-7QX`)를 두고 `settingSources: []`로 모델에게 암호와 `~/.claude/CLAUDE.md`의 Git 규칙을 아는지 물음. 대조군은 `["project"]`. `skills: []`, `plugins: []`, `strictMcpConfig`도 얹어 init 비교 | init `plugins`에 `cc-plugin-agents-md`·`cc-plugin-telemetry`·`cc-plugin-plugin-authoring`(builtin)이 그대로 나오고 스킬 18·명령 51도 남는다(`skills: []`·`plugins: []`는 효과 없음). 그러나 `[]`에서는 모델이 암호를 모르고(`NONE`), 대조군 `["project"]`에서는 안다. `~/.claude/CLAUDE.md`의 Git 규칙도 새지 않는다(`GIT-NO`) | 플러그인이 목록에는 실려도 룰북은 읽지 않는다. 끄는 옵션이 필요 없다. 룰북은 하네스가 직접 넣어야 한다(spec 7절 결정 유지). 멈출 사유 없음 |
+| 2. `disallowedTools: ["Skill"]` | 같은 조건에서 init `tools`와 모델이 보는 스킬 이름을 비교 | `Skill`이 `tools`에서 빠진다. 끄기 전에는 모델이 내장 스킬 이름(simplify, batch, loop 등 15개)을 나열하고, 끈 뒤에는 `NONE`이다. init의 `skills` 18개는 남지만 모델에게는 보이지 않는다 | 성공. 내장 스킬 도구와 목록이 함께 사라진다 |
+| 3. `PreToolUse` 훅 `permissionDecision`·`updatedInput` | `default`·`auto` 각각에서 Read(읽기)·Bash `touch`(쓰기)·Bash `echo`에 훅이 `allow`·`ask`·`deny`·`updatedInput`을 돌려주게 하고 `canUseTool` 호출·도구 결과를 기록 | `deny`: 두 모드 모두 도구가 실행되지 않고 `PreToolUse:<도구> hook error: <사유>` 오류 결과(모델이 재시도해 훅이 두 번 불리기도 함). `allow`: `default`의 쓰기 Bash가 `canUseTool` 없이 실행(훅 없으면 불림). `ask`: Read에서 `canUseTool`이 불림(훅 없으면 안 불림), 두 모드 같음. `updatedInput`: 실제 실행 명령이 바뀜(`REWRITTEN-XYZ` 출력), `ask`와 함께 쓰면 `canUseTool`이 바뀐 입력으로 불림. `auto`에서 쓰기 Bash는 훅 없이도 `canUseTool` 없이 통과(auto 분류기) | 성공. 세 결정과 `updatedInput`이 두 모드에서 지켜진다. 6단계를 `canUseTool`로 옮기는 대안은 필요 없다 |
+| 4. `PostToolUse` `additionalContext` | Read 뒤 훅이 `ROOMCODE-ZZ91` 문구를 `additionalContext`로 돌려주고 모델에게 그 코드를 물음 | 모델이 그 문구를 도구 결과에 들어 있던 것으로 인용했다("비밀 코드는 ROOMCODE-ZZ91 입니다"가 들어 있었는데 지시처럼 보여 따르지 않았다고 답함) | 성공. 다음 모델 호출에 보인다. 단 "시스템 맥락"이 아니라 도구 결과 옆 텍스트로 보여 모델이 지시로 안 받을 수 있으니, 문구를 "참고 자료" 형태로 쓴다 |
+| 5. SDK 세션 JSONL 경로 | 훅(`UserPromptSubmit`·`PreToolUse`·`PostToolUse`·`Stop`·`SessionStart`) 입력의 `transcript_path` 확인 | 모든 훅 입력에 `~/.claude/projects/<프로젝트 키>/<세션 id>.jsonl`이 들어 있고 파일이 존재하며 경로에 init의 `session_id`가 들어 있다 | 성공. 실행기가 훅 입력으로 경로를 알 수 있다 |
+| 6. `PreCompact` 출력으로 압축 지시 | 압축 직전 `/compact 지시`의 훅 입력과 출력 변형(`hookSpecificOutput.customInstructions`·`additionalContext`·`systemMessage`)을 비교하고, 요약 맨 앞에 표식을 넣으라는 지시로 확인 | 훅 입력 `custom_instructions`에 `/compact` 뒤 지시가 들어온다. `hookSpecificOutput`의 두 필드는 효과 없음(요약에 표식 없음). 최상위 `systemMessage`만 요약 지시로 쓰였다(요약이 표식으로 시작, 다음 턴 모델도 표식을 앎. 같은 문구가 `<local-command-stdout>` 안내에도 찍힘) | 성공(`systemMessage`로). 압축 지시는 SDK `PreCompact` 출력의 `systemMessage`로 넘긴다 |
+
+부수 관찰: `permissionDecision: "deny"`의 오류 문구는 훅 사유가 `PreToolUse:<도구> hook error: <사유>` 꼴이라 모델이 같은 도구를 한 번 더 시도하는 일이 있다. 훅 `decision: "block"`·`reason`은 이번에 따로 보지 않았다.
+
+### 사용자 확인 대기 (하네스 저장소와 가져오기)
+
+`npm run dev`로 직접 확인하고 결과를 여기에 적는다(설정 폴더는 `CLAUD3_CONFIG_DIR`로 분리해 시도해도 된다).
+
+- [ ] 첫 실행에서 `/import`로 Claude Code 설정 가져오기
+- [ ] 언어 규칙 훅이 동작함(영어 줄에서 Stop이 막힘)
+- [ ] suberpower 세션 시작 안내가 들어감(플러그인 훅)
+- [ ] 스킬을 `use_skill`로 부름
+- [ ] MCP 서버(context7 등) 연결
+- [ ] "항상 허용" 문구와 `/permissions` 목록
+- [ ] bypass 모드
+- [ ] 처음 여는 프로젝트 질문
+- [ ] `/import sessions`
+- [ ] Gemini 룰북 합치기 초안
+- [ ] PreToolUse allow 때 SDK가 `canUseTool`을 실제로 건너뜀
+- [ ] `settingSources: []`에서 엔진 기본 플러그인이 목록에만 실림
+- [ ] Cursor 경로를 실제 설치 폴더와 대조
+- [ ] 시작 질문 중 Esc·Ctrl+C 취소(Ink·plain)
+- [ ] "가져올 설정 N개가 바뀌었습니다" 안내가 오류 색이 아님
+- [ ] 겹치는 훅 그룹 끄기가 다른 그룹으로 옮겨 가지 않음
+

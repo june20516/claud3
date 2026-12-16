@@ -1,8 +1,11 @@
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { AsyncQueue } from "../src/asyncQueue.js";
 import type { HarnessEvent, RunnerEvent, TokenUsage } from "../src/harness/events.js";
-import type { HookHandlers, HookInput } from "../src/harness/hooks.js";
-import { PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "../src/harness/permissions.js";
+import type { HookHandlers, HookInput, HookPoint } from "../src/harness/hooks.js";
+import { HOOK_DENIED_MESSAGE, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "../src/harness/permissions.js";
 import { estimateCostUsd } from "../src/harness/pricing.js";
 import type { PermissionPrompter } from "../src/harness/prompts.js";
 import type { RecordEntry, RecordHeader } from "../src/harness/record/types.js";
@@ -15,8 +18,22 @@ import type {
   RunnerState,
   UserInput,
 } from "../src/harness/runner.js";
-import { HarnessSession, type HarnessSessionDeps } from "../src/harness/session.js";
+import {
+  createOnceWarning,
+  HarnessSession,
+  IDLE_PROMPT_MESSAGE,
+  PLAN_PROMPT_MESSAGE,
+  QUESTION_PROMPT_MESSAGE,
+  permissionPromptMessage,
+  type HarnessSessionDeps,
+} from "../src/harness/session.js";
 import type { HarnessTool } from "../src/harness/tools.js";
+import { emptyHarnessConfig, type ResolvedHarnessConfig } from "../src/harness/config/resolve.js";
+import { skillsSection } from "../src/harness/config/skills.js";
+import { ruleDeniedMessage } from "../src/harness/permissionRules/decide.js";
+import { collectRules } from "../src/harness/permissionRules/match.js";
+import type { RuleLists } from "../src/harness/store/types.js";
+import type { UserHookSet } from "../src/harness/userHooks/handlers.js";
 
 const CWD = "/work/app";
 const RUNNER_ID = "fake-runner";
@@ -36,8 +53,13 @@ class FakeRunnerSession implements RunnerSession {
     this.queue.close();
   });
   stateValue: RunnerState | undefined;
+  transcriptPathValue: string | undefined = "/sdk/h.jsonl";
 
   constructor(readonly params: RunnerOpenParams) {}
+
+  transcriptPath(): string | undefined {
+    return this.transcriptPathValue;
+  }
 
   send(input: UserInput): void {
     this.sent.push(input);
@@ -120,6 +142,10 @@ class FakeRecordStore implements RecordStore {
     return this.saved.has(sessionId);
   }
 
+  pathOf(sessionId: string, cwd: string): string {
+    return `/records${cwd}/${sessionId}.jsonl`;
+  }
+
   get last(): WrittenRecord {
     const record = this.written.at(-1);
     if (!record) throw new Error("기록이 만들어지지 않았습니다");
@@ -159,7 +185,9 @@ function setup(overrides: Partial<HarnessSessionDeps> = {}) {
     prompter,
     hookHandlers: [],
     extraTools: () => [],
-    systemAppend: "",
+    personaAppend: "",
+    resolveConfig: async () => emptyHarnessConfig(CWD),
+    saveAllowRules: async () => undefined,
     initialMode: "default",
     initialTotalUsd: 0,
     newSessionId: () => `h${++nextId}`,
@@ -183,7 +211,23 @@ function turnEnd(model = "claude-opus-5-5", usage: TokenUsage = USAGE): RunnerEv
 }
 
 function hookInput(partial: Partial<HookInput> & Pick<HookInput, "point">): HookInput {
-  return { sessionId: "h1", cwd: CWD, ...partial } as HookInput;
+  return { sessionId: "h1", cwd: CWD, permissionMode: "default", ...partial } as HookInput;
+}
+
+/** 지점의 입력을 모으는 처리기. order에 지점 이름을 남긴다 */
+function recordingHandlers(points: HookPoint[], order: string[] = []) {
+  const inputs: HookInput[] = [];
+  const handlers: HookHandlers = {};
+  for (const point of points) {
+    handlers[point] = {
+      run: async (input) => {
+        inputs.push(input);
+        order.push(input.point === "Notification" ? `${input.point}:${input.notificationType}` : input.point);
+        return {};
+      },
+    };
+  }
+  return { inputs, handlers, order };
 }
 
 function toolNamed(tools: HarnessTool[], name: string): HarnessTool {
@@ -224,22 +268,31 @@ describe("시작", () => {
     expect(records.last.reopened).toBe(false);
   });
 
-  it("구성: 하네스 도구 세 개와 extraTools, 세 내장 도구 끄기, systemAppend, 외부 설정 읽기", async () => {
+  it("구성: 하네스 도구 네 개(use_skill 포함)와 extraTools, 내장 도구 끄기(Skill 포함), 구성의 MCP", async () => {
     const extra: HarnessTool = {
       name: "propose_profile_change",
       description: "d",
       inputSchema: {},
       handler: async () => ({ text: "ok" }),
     };
-    const { runner, session } = setup({ extraTools: () => [extra], systemAppend: "인격 소개" });
+    const mcp = { type: "stdio" as const, command: "srv" };
+    const { runner, session } = setup({
+      extraTools: () => [extra],
+      resolveConfig: async () => ({ ...emptyHarnessConfig(CWD), mcpServers: { srv: mcp } }),
+    });
     await session.start();
 
     const { config } = runner.last.params;
-    expect(config.tools.map((tool) => tool.name)).toEqual(["ask_user", "submit_plan", "update_todos", "propose_profile_change"]);
-    expect(config.disabledBuiltinTools).toEqual(["AskUserQuestion", "ExitPlanMode", "TodoWrite"]);
-    expect(config.systemAppend).toBe("인격 소개");
-    expect(config.mcpServers).toEqual({});
-    expect(config.loadExternalSettings).toBe(true);
+    expect(config.tools.map((tool) => tool.name)).toEqual([
+      "ask_user",
+      "submit_plan",
+      "update_todos",
+      "use_skill",
+      "propose_profile_change",
+    ]);
+    expect(config.disabledBuiltinTools).toEqual(["AskUserQuestion", "ExitPlanMode", "TodoWrite", "Skill"]);
+    expect(config.mcpServers).toEqual({ srv: mcp });
+    expect(config).not.toHaveProperty("loadExternalSettings");
   });
 });
 
@@ -632,7 +685,10 @@ describe("권한 모드와 훅", () => {
 
     expect(await callbacks.hook("PreToolUse", bash)).toEqual({});
     await session.setPermissionMode("plan");
-    expect(await callbacks.hook("PreToolUse", bash)).toEqual({ block: { reason: PLAN_MODE_DENIED_MESSAGE } });
+    expect(await callbacks.hook("PreToolUse", bash)).toEqual({
+      block: { reason: PLAN_MODE_DENIED_MESSAGE },
+      permissionDecision: "deny",
+    });
     expect(await callbacks.hook("PreToolUse", read)).toEqual({});
   });
 
@@ -1120,5 +1176,734 @@ describe("교체와 닫기", () => {
       { type: "session_closed", sessionId: "h1", totalCostUsd: 0.5, resumable: false },
     ]);
     expect(runner.last.sent).toEqual([]);
+  });
+});
+
+describe("하네스가 부르는 훅 지점", () => {
+  const QUESTIONS = [
+    { question: "어느 쪽?", header: "방향", options: [{ label: "왼쪽", description: "" }, { label: "오른쪽", description: "" }], multiSelect: false },
+  ];
+
+  it("권한 카드를 띄우기 직전 Notification(permission_prompt)을 부른다. 공통 필드도 채운다", async () => {
+    const order: string[] = [];
+    const { inputs, handlers } = recordingHandlers(["Notification"], order);
+    const prompter = vi.fn<PermissionPrompter>(async () => {
+      // Notification은 기다리지 않고 부르므로, 앞 처리기(사용자 훅)를 지나 이 처리기에 닿을 틈을 준다.
+      await tick();
+      order.push("card");
+      return "allow";
+    });
+    const { runner, session } = setup({ hookHandlers: [handlers], prompter });
+    await session.start();
+    await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: { command: "ls" }, summary: "ls" });
+
+    expect(order).toEqual(["Notification:permission_prompt", "card"]);
+    expect(inputs[0]).toEqual({
+      point: "Notification",
+      sessionId: "h1",
+      cwd: CWD,
+      permissionMode: "default",
+      transcriptPath: "/sdk/h.jsonl",
+      harnessTranscriptPath: `/records${CWD}/h1.jsonl`,
+      message: permissionPromptMessage("Bash"),
+      notificationType: "permission_prompt",
+    });
+  });
+
+  it("ask_user 질문 창과 submit_plan 승인 카드 직전에도 Notification(permission_prompt)을 부른다", async () => {
+    const order: string[] = [];
+    const { inputs, handlers } = recordingHandlers(["Notification"], order);
+    // Notification은 기다리지 않고 부르므로, 앞 처리기(사용자 훅)를 지나 이 처리기에 닿을 틈을 준다.
+    const askUser = vi.fn(async () => {
+      await tick();
+      order.push("question");
+      return { "어느 쪽?": "왼쪽" };
+    });
+    const prompter = vi.fn<PermissionPrompter>(async () => {
+      await tick();
+      order.push("card");
+      return "deny";
+    });
+    const { runner, session } = setup({ hookHandlers: [handlers], askUser, prompter, initialMode: "plan" });
+    await session.start();
+    const { tools } = runner.last.params.config;
+    await toolNamed(tools, "ask_user").handler({ questions: QUESTIONS }, new AbortController().signal);
+    await toolNamed(tools, "submit_plan").handler({ plan: "1. 고친다" }, new AbortController().signal);
+
+    expect(order).toEqual(["Notification:permission_prompt", "question", "Notification:permission_prompt", "card"]);
+    expect(inputs.map((input) => (input.point === "Notification" ? input.message : ""))).toEqual([
+      QUESTION_PROMPT_MESSAGE,
+      PLAN_PROMPT_MESSAGE,
+    ]);
+  });
+
+  it("Notification 처리기를 기다리지 않고 카드를 띄운다", async () => {
+    const never: HookHandlers = { Notification: { run: () => new Promise(() => {}) } };
+    const { runner, prompter, session } = setup({ hookHandlers: [never] });
+    await session.start();
+    const decision = await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" });
+    expect(decision).toEqual({ behavior: "allow" });
+    expect(prompter).toHaveBeenCalledTimes(1);
+  });
+
+  it("턴이 끝나 입력을 기다리면 Notification(idle_prompt), 보관한 입력을 보내면 부르지 않는다", async () => {
+    const { inputs, handlers } = recordingHandlers(["Notification"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    session.send("첫째");
+    session.send("둘째");
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(inputs).toEqual([]);
+
+    runner.last.emit(turnEnd());
+    await tick();
+    expect(inputs).toEqual([
+      expect.objectContaining({ point: "Notification", notificationType: "idle_prompt", message: IDLE_PROMPT_MESSAGE }),
+    ]);
+  });
+
+  it("오류로 끝난 턴이면 StopFailure(error unknown, errorDetails 오류 문구)를 부른 뒤 idle_prompt", async () => {
+    const order: string[] = [];
+    const { inputs, handlers } = recordingHandlers(["Notification", "StopFailure"], order);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    session.send("질문");
+    runner.last.emit({ type: "turn_end", usage: ZERO, model: "opus", isError: true, errorMessage: "API 오류" });
+    await tick();
+
+    expect(order).toEqual(["StopFailure", "Notification:idle_prompt"]);
+    expect(inputs[0]).toMatchObject({ point: "StopFailure", error: "unknown", errorDetails: "API 오류" });
+  });
+
+  it("PermissionRequest 처리기 결과가 allow·deny면 카드 없이 그대로, 없으면 카드로 묻는다", async () => {
+    let behavior: "allow" | "deny" | undefined = "allow";
+    const inputs: HookInput[] = [];
+    const permissionRequest: HookHandlers = {
+      PermissionRequest: {
+        run: async (input) => {
+          inputs.push(input);
+          return behavior === undefined ? {} : { permissionRequest: { behavior } };
+        },
+      },
+    };
+    const { runner, prompter, session } = setup({ hookHandlers: [permissionRequest] });
+    await session.start();
+    const { callbacks } = runner.last.params;
+    const request = { toolName: "Bash", toolUseId: "t1", input: { command: "ls" }, summary: "ls" };
+
+    expect(await callbacks.canUseTool(request)).toEqual({ behavior: "allow" });
+    behavior = "deny";
+    expect(await callbacks.canUseTool(request)).toEqual({ behavior: "deny", message: HOOK_DENIED_MESSAGE });
+    expect(prompter).not.toHaveBeenCalled();
+    behavior = undefined;
+    expect(await callbacks.canUseTool(request)).toEqual({ behavior: "allow" });
+    expect(prompter).toHaveBeenCalledTimes(1);
+    expect(inputs[0]).toMatchObject({ point: "PermissionRequest", toolName: "Bash", toolInput: { command: "ls" } });
+  });
+
+  it("실행기 훅 입력에 harnessTranscriptPath를 더해 처리기에 넘긴다", async () => {
+    const { inputs, handlers } = recordingHandlers(["UserPromptSubmit"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    await runner.last.params.callbacks.hook(
+      "UserPromptSubmit",
+      hookInput({ point: "UserPromptSubmit", prompt: "x", source: "human", transcriptPath: "/sdk/x.jsonl" }),
+    );
+    expect(inputs[0]).toMatchObject({ transcriptPath: "/sdk/x.jsonl", harnessTranscriptPath: `/records${CWD}/h1.jsonl` });
+  });
+
+  it("Stop 입력에 lastAssistantMessage가 없으면 하네스가 기록한 마지막 본 대화 글을 넣는다", async () => {
+    const { inputs, handlers } = recordingHandlers(["Stop"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    session.send("질문");
+    runner.last.emit({ type: "text_delta", text: "본 대화 답" }, { type: "text_delta", text: "서브 글", agentId: "a1" });
+    await tick();
+    const { callbacks } = runner.last.params;
+    await callbacks.hook("Stop", hookInput({ point: "Stop", stopHookActive: false }));
+    await callbacks.hook("Stop", hookInput({ point: "Stop", stopHookActive: true, lastAssistantMessage: "SDK 값" }));
+
+    expect(inputs[0]).toMatchObject({ point: "Stop", stopHookActive: false, lastAssistantMessage: "본 대화 답" });
+    expect(inputs[1]).toMatchObject({ point: "Stop", stopHookActive: true, lastAssistantMessage: "SDK 값" });
+  });
+
+  it("처리기 결과의 systemMessage는 notice 이벤트로 화면에 낸다", async () => {
+    const handlers: HookHandlers = {
+      SessionStart: { run: async () => ({ systemMessage: "훅 안내" }) },
+      StopFailure: { run: async () => ({ systemMessage: "실패 안내" }) },
+    };
+    const { runner, events, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    await runner.last.params.callbacks.hook("SessionStart", hookInput({ point: "SessionStart", source: "startup" }));
+    session.send("질문");
+    runner.last.emit({ type: "turn_end", usage: ZERO, model: "opus", isError: true });
+    await tick();
+    expect(ofType(events, "notice")).toEqual([
+      { type: "notice", text: "훅 안내" },
+      { type: "notice", text: "실패 안내" },
+    ]);
+  });
+
+  describe("PreToolUse 훅의 ask (R32)", () => {
+    const askHook: HookHandlers = {
+      PreToolUse: { run: async (input) => (input.point === "PreToolUse" && input.toolUseId === "t1" ? { permissionDecision: "ask" } : {}) },
+    };
+    const preToolUse = (toolUseId: string, toolName = "Bash", toolInput: Record<string, unknown> = { command: "ls" }) =>
+      hookInput({ point: "PreToolUse", toolName, toolInput, toolUseId });
+
+    it("acceptEdits의 프로젝트 안 편집도 훅이 ask면 카드로 묻는다", async () => {
+      const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "acceptEdits" });
+      await session.start();
+      const { callbacks } = runner.last.params;
+      const input = { file_path: `${CWD}/a.ts` };
+      await callbacks.hook("PreToolUse", preToolUse("t1", "Edit", input));
+      expect(await callbacks.canUseTool({ toolName: "Edit", toolUseId: "t1", input, summary: "a.ts" })).toEqual({ behavior: "allow" });
+      expect(prompter).toHaveBeenCalledTimes(1);
+      expect(prompter.mock.calls[0]?.[0].alwaysAllow).toBeUndefined();
+    });
+
+    it("bypass에서도 훅이 ask면 카드로 묻고, ask가 아닌 호출은 묻지 않는다", async () => {
+      const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "bypass" });
+      await session.start();
+      const { callbacks } = runner.last.params;
+      await callbacks.hook("PreToolUse", preToolUse("t1"));
+      await callbacks.hook("PreToolUse", preToolUse("t2"));
+      await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t2", input: { command: "ls" }, summary: "ls" });
+      expect(prompter).not.toHaveBeenCalled();
+      await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: { command: "ls" }, summary: "ls" });
+      expect(prompter).toHaveBeenCalledTimes(1);
+    });
+
+    it("기억한 ask는 그 도구가 끝나거나 턴이 끝나면 지운다", async () => {
+      const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "bypass" });
+      await session.start();
+      const { callbacks } = runner.last.params;
+      const request = { toolName: "Bash", toolUseId: "t1", input: { command: "ls" }, summary: "ls" };
+
+      session.send("질문");
+      await callbacks.hook("PreToolUse", preToolUse("t1"));
+      runner.last.emit({ type: "tool_end", toolUseId: "t1", isError: false, summary: "" });
+      await tick();
+      await callbacks.canUseTool(request);
+      expect(prompter).not.toHaveBeenCalled();
+
+      await callbacks.hook("PreToolUse", preToolUse("t1"));
+      runner.last.emit(turnEnd());
+      await tick();
+      await callbacks.canUseTool(request);
+      expect(prompter).not.toHaveBeenCalled();
+    });
+  });
+
+  it("turn_end 없이 replace로 연결이 바뀌면 기억한 ask를 남기지 않는다", async () => {
+    const askHook: HookHandlers = { PreToolUse: { run: async () => ({ permissionDecision: "ask" }) } };
+    const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "bypass" });
+    await session.start();
+    await runner.last.params.callbacks.hook(
+      "PreToolUse",
+      hookInput({ point: "PreToolUse", toolName: "Bash", toolInput: {}, toolUseId: "t1" }),
+    );
+    await session.replace();
+    await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" });
+    expect(prompter).not.toHaveBeenCalled();
+  });
+
+  it("close하면 기억한 ask를 남기지 않는다", async () => {
+    const askHook: HookHandlers = { PreToolUse: { run: async () => ({ permissionDecision: "ask" }) } };
+    const { runner, prompter, session } = setup({ hookHandlers: [askHook], initialMode: "bypass" });
+    await session.start();
+    const { callbacks } = runner.last.params;
+    await callbacks.hook("PreToolUse", hookInput({ point: "PreToolUse", toolName: "Bash", toolInput: {}, toolUseId: "t1" }));
+    await session.close();
+    await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" });
+    expect(prompter).not.toHaveBeenCalled();
+  });
+
+  it("PermissionRequest 입력에 같은 호출의 PreToolUse에서 본 agentId·agentType을 넣는다 (R33)", async () => {
+    const { inputs, handlers } = recordingHandlers(["PermissionRequest"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    const { callbacks } = runner.last.params;
+    await callbacks.hook(
+      "PreToolUse",
+      hookInput({ point: "PreToolUse", toolName: "Bash", toolInput: {}, toolUseId: "t1", agentId: "ag-1", agentType: "Explore" }),
+    );
+    await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" });
+    await callbacks.canUseTool({ toolName: "Bash", toolUseId: "t9", input: {}, summary: "" });
+    expect(inputs[0]).toMatchObject({ point: "PermissionRequest", agentId: "ag-1", agentType: "Explore" });
+    expect(inputs[1]).not.toHaveProperty("agentId");
+  });
+
+  it("PermissionRequest 결과가 deny이고 message가 있으면 그 사유로 거절한다", async () => {
+    const deny: HookHandlers = { PermissionRequest: { run: async () => ({ permissionRequest: { behavior: "deny", message: "금지" } }) } };
+    const { runner, session } = setup({ hookHandlers: [deny] });
+    await session.start();
+    expect(
+      await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input: {}, summary: "" }),
+    ).toEqual({ behavior: "deny", message: "금지" });
+  });
+
+  it("Stop 보충 글은 이번 턴의 본 대화 글만 쓴다(앞 턴 글은 쓰지 않음)", async () => {
+    const { inputs, handlers } = recordingHandlers(["Stop"]);
+    const { runner, session } = setup({ hookHandlers: [handlers] });
+    await session.start();
+    session.send("첫째");
+    runner.last.emit({ type: "text_delta", text: "앞 턴 답" }, turnEnd());
+    await tick();
+    session.send("둘째");
+    await tick();
+    await runner.last.params.callbacks.hook("Stop", hookInput({ point: "Stop", stopHookActive: false }));
+    expect(inputs[0]).not.toHaveProperty("lastAssistantMessage");
+  });
+});
+
+describe("하네스 구성 연결", () => {
+  function configWith(partial: Partial<ResolvedHarnessConfig>, projectRoot = CWD): ResolvedHarnessConfig {
+    return { ...emptyHarnessConfig(projectRoot), ...partial };
+  }
+
+  function withRules(lists: RuleLists[], partial: Partial<ResolvedHarnessConfig> = {}, projectRoot = CWD): ResolvedHarnessConfig {
+    return configWith({ ...partial, rules: { lists, repository: [], collected: collectRules(lists) } }, projectRoot);
+  }
+
+  function preToolUse(toolName: string, toolInput: Record<string, unknown>, toolUseId = "t1"): HookInput {
+    return hookInput({ point: "PreToolUse", toolName, toolInput, toolUseId });
+  }
+
+  it("시스템 append는 룰북 → 스킬 목록 → 인격 소개 순서이고 빈 것은 뺀다", async () => {
+    const skills = [{ name: "deploy", description: "배포한다", dir: "/skills/deploy", origin: "app" }];
+    const { runner, session } = setup({
+      personaAppend: "인격 소개",
+      resolveConfig: async () => configWith({ rulebook: { text: "룰북", files: [] }, skills }),
+    });
+    await session.start();
+    expect(runner.last.params.config.systemAppend).toBe(`룰북\n\n${skillsSection(skills)}\n\n인격 소개`);
+
+    const empty = setup({ personaAppend: "인격 소개" });
+    await empty.session.start();
+    expect(empty.runner.last.params.config.systemAppend).toBe("인격 소개");
+  });
+
+  it("use_skill은 지금 구성의 스킬 목록을 본다", async () => {
+    const skills = [{ name: "deploy", description: "배포한다", dir: "/없는/폴더", origin: "app" }];
+    const { runner, session } = setup({ resolveConfig: async () => configWith({ skills }) });
+    await session.start();
+    const result = await toolNamed(runner.last.params.config.tools, "use_skill").handler({ name: "없음" }, new AbortController().signal);
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("deploy");
+  });
+
+  it("연결마다 resolveConfig를 다시 불러 /clear 뒤 바뀐 룰북을 넣는다", async () => {
+    let rulebook = "처음 룰북";
+    const resolveConfig = vi.fn(async () => configWith({ rulebook: { text: rulebook, files: [] } }));
+    const { runner, session } = setup({ resolveConfig });
+    await session.start();
+    expect(runner.last.params.config.systemAppend).toBe("처음 룰북");
+
+    rulebook = "바뀐 룰북";
+    await session.replace();
+    expect(resolveConfig).toHaveBeenCalledTimes(2);
+    expect(runner.last.params.config.systemAppend).toBe("바뀐 룰북");
+  });
+
+  it("resolveConfig가 실패하면 경고하고 빈 구성으로 연결한다", async () => {
+    const { runner, warnings, session } = setup({
+      personaAppend: "인격",
+      resolveConfig: async () => {
+        throw new Error("디스크 오류");
+      },
+    });
+    await session.start();
+    expect(runner.sessions).toHaveLength(1);
+    expect(runner.last.params.config.systemAppend).toBe("인격");
+    expect(runner.last.params.config.mcpServers).toEqual({});
+    expect(warnings.some((warning) => warning.includes("디스크 오류"))).toBe(true);
+  });
+
+  it("구성을 기다리는 동안 더 나중의 교체가 시작되면 앞의 것은 연결하지 않는다", async () => {
+    let release: () => void = () => {};
+    let calls = 0;
+    const { runner, session } = setup({
+      resolveConfig: async () => {
+        calls += 1;
+        if (calls === 2) await new Promise<void>((resolve) => (release = resolve));
+        return emptyHarnessConfig(CWD);
+      },
+    });
+    await session.start();
+    const first = session.replace();
+    await tick();
+    const second = session.replace();
+    release();
+    expect(await first).toBe(false);
+    expect(await second).toBe(true);
+    expect(runner.sessions).toHaveLength(2);
+  });
+
+  it("규칙 allow면 PreToolUse 결과가 allow, deny면 deny와 사유", async () => {
+    const lists = [{ allow: ["Bash(npm test *)"], ask: [], deny: ["Bash(rm *)"] }];
+    const { runner, session } = setup({ resolveConfig: async () => withRules(lists) });
+    await session.start();
+    const { hook } = runner.last.params.callbacks;
+
+    expect(await hook("PreToolUse", preToolUse("Bash", { command: "npm test -- a" }))).toMatchObject({ permissionDecision: "allow" });
+    const denied = await hook("PreToolUse", preToolUse("Bash", { command: "rm -rf x" }, "t2"));
+    expect(denied.permissionDecision).toBe("deny");
+    expect(denied.block?.reason).toContain("Bash(rm *)");
+    expect(await hook("PreToolUse", preToolUse("Bash", { command: "ls" }, "t3"))).not.toHaveProperty("permissionDecision");
+  });
+
+  it("하네스 도구(use_skill·extraTools 포함)는 PreToolUse에서 허용한다", async () => {
+    const extra: HarnessTool = { name: "propose_profile_change", description: "d", inputSchema: {}, handler: async () => ({ text: "ok" }) };
+    const { runner, session } = setup({ extraTools: () => [extra] });
+    await session.start();
+    const { hook } = runner.last.params.callbacks;
+    for (const name of ["ask_user", "submit_plan", "update_todos", "use_skill", "propose_profile_change"]) {
+      expect(await hook("PreToolUse", preToolUse(name, {}))).toMatchObject({ permissionDecision: "allow" });
+    }
+  });
+
+  it("규칙 패턴의 상대 경로는 projectRoot, 도구 입력 경로는 cwd 기준이다", async () => {
+    const lists = [{ allow: ["Read(app/**)"], ask: [], deny: [] }];
+    const { runner, session } = setup({ resolveConfig: async () => withRules(lists, {}, "/work") });
+    await session.start();
+    const { hook } = runner.last.params.callbacks;
+    // cwd가 /work/app이므로 a.ts는 /work/app/a.ts, 규칙 app/**는 /work/app/**
+    expect(await hook("PreToolUse", preToolUse("Read", { file_path: "a.ts" }))).toMatchObject({ permissionDecision: "allow" });
+  });
+
+  it("규칙 ask면 PreToolUse가 ask를 내고 게이트는 항상 허용 없이 카드로 묻는다", async () => {
+    const lists = [{ allow: [], ask: ["Bash(git push *)"], deny: [] }];
+    const { runner, prompter, session } = setup({ resolveConfig: async () => withRules(lists), initialMode: "bypass" });
+    await session.start();
+    const { hook, canUseTool } = runner.last.params.callbacks;
+    const input = { command: "git push origin x" };
+    expect(await hook("PreToolUse", preToolUse("Bash", input))).toMatchObject({ permissionDecision: "ask" });
+    await canUseTool({ toolName: "Bash", toolUseId: "t1", input, summary: "git push" });
+    expect(prompter).toHaveBeenCalledTimes(1);
+    expect(prompter.mock.calls[0]?.[0].alwaysAllow).toBeUndefined();
+  });
+
+  it("항상 허용은 구성의 scope로 saveAllowRules에 저장하고 이 연결에서도 바로 허용한다", async () => {
+    const saveAllowRules = vi.fn(async (_rules: string[], _scope: "global" | "project") => undefined);
+    const prompter = vi.fn<PermissionPrompter>(async () => "always");
+    const { runner, session } = setup({
+      saveAllowRules,
+      prompter,
+      resolveConfig: async () => configWith({ scope: "project" }),
+    });
+    await session.start();
+    const { hook, canUseTool } = runner.last.params.callbacks;
+    const input = { command: "npm run build" };
+    await expect(canUseTool({ toolName: "Bash", toolUseId: "t1", input, summary: "npm run build" })).resolves.toEqual({
+      behavior: "allow",
+    });
+    expect(saveAllowRules).toHaveBeenCalledWith(["Bash(npm run *)"], "project");
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t2"))).toMatchObject({ permissionDecision: "allow" });
+  });
+
+  it("잘못된 권한 규칙은 연결 때 규칙마다 한 번만 경고한다", async () => {
+    const lists = [{ allow: ["Bash("], ask: [], deny: ["WebFetch(x)"] }];
+    const { warnings, session } = setup({ resolveConfig: async () => withRules(lists) });
+    await session.start();
+    await session.replace();
+    const ruleWarnings = warnings.filter((warning) => warning.startsWith("권한 규칙 "));
+    expect(ruleWarnings).toEqual([
+      "권한 규칙 Bash(을 읽지 못해 무시했습니다: 형식이 맞지 않습니다",
+      "권한 규칙 WebFetch(x)을 읽지 못해 무시했습니다: 형식이 맞지 않습니다",
+    ]);
+  });
+
+  it("사용자 훅과 인격 처리기가 같은 분배기에서 순서대로(사용자 훅 먼저) 불린다", async () => {
+    const persona: HookHandlers = { UserPromptSubmit: { run: async () => ({ additionalContext: "인격 맥락" }) } };
+    const hooks: UserHookSet = {
+      groups: { UserPromptSubmit: [{ origin: "app", hooks: [{ type: "command", command: "echo 사용자 맥락" }] }] },
+      env: () => process.env,
+    };
+    const cwd = tmpdir();
+    const { runner, session } = setup({ cwd, hookHandlers: [persona], resolveConfig: async () => configWith({ hooks }) });
+    await session.start();
+    const outcome = await runner.last.params.callbacks.hook(
+      "UserPromptSubmit",
+      hookInput({ point: "UserPromptSubmit", prompt: "안녕", source: "human", cwd }),
+    );
+    expect(outcome.additionalContext).toBe("사용자 맥락\n\n인격 맥락");
+    await session.close();
+  });
+
+  it("세션을 닫으면 실행 중인 사용자 훅(async 포함) 프로세스를 끝낸다", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "claud3-session-hook-"));
+    const pidFile = join(dir, "pid");
+    const hooks: UserHookSet = {
+      groups: {
+        UserPromptSubmit: [{ origin: "app", hooks: [{ type: "command", command: `echo $$ > ${pidFile}; exec sleep 30`, async: true }] }],
+      },
+      env: () => process.env,
+    };
+    const { runner, session } = setup({ cwd: dir, resolveConfig: async () => configWith({ hooks }) });
+    await session.start();
+    await runner.last.params.callbacks.hook(
+      "UserPromptSubmit",
+      hookInput({ point: "UserPromptSubmit", prompt: "a", source: "human", cwd: dir }),
+    );
+    await vi.waitFor(async () => expect((await readFile(pidFile, "utf8")).trim()).not.toBe(""));
+    const pid = Number((await readFile(pidFile, "utf8")).trim());
+
+    await session.close();
+    expect(() => process.kill(pid, 0)).toThrow();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("구성 경고(resolveConfig onWarning·읽기 실패)는 세션 동안 같은 문구당 한 번만 낸다", async () => {
+    let fail = false;
+    const { warnings, session } = setup({
+      resolveConfig: async (onWarning) => {
+        onWarning("MCP 서버 \"x\"가 겹쳐 project 쪽은 쓰지 않습니다");
+        if (fail) throw new Error("디스크 오류");
+        return emptyHarnessConfig(CWD);
+      },
+    });
+    await session.start();
+    await session.replace();
+    fail = true;
+    await session.replace();
+    await session.replace();
+    expect(warnings.filter((warning) => warning.includes("겹쳐"))).toHaveLength(1);
+    expect(warnings.filter((warning) => warning.includes("디스크 오류"))).toHaveLength(1);
+  });
+
+  it("저장에 실패한 항상 허용 규칙은 /clear·재연결 뒤에도 세션 동안 구성에 다시 합친다", async () => {
+    const prompter = vi.fn<PermissionPrompter>(async () => "always");
+    const { runner, session } = setup({
+      prompter,
+      saveAllowRules: async () => {
+        throw new Error("저장 실패");
+      },
+    });
+    await session.start();
+    const input = { command: "npm run build" };
+    await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input, summary: "npm run build" });
+
+    await session.replace();
+    const { hook, reconnectConfig } = runner.last.params.callbacks;
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t2"))).toMatchObject({ permissionDecision: "allow" });
+    await reconnectConfig?.();
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t3"))).toMatchObject({ permissionDecision: "allow" });
+  });
+
+  it("저장에 성공한 항상 허용은 저장소에서 지우면 /clear·재연결 뒤 더는 허용하지 않는다 (R93)", async () => {
+    let stored: string[] = [];
+    const prompter = vi.fn<PermissionPrompter>(async () => "always");
+    const { runner, session } = setup({
+      prompter,
+      resolveConfig: async () => withRules([{ allow: [...stored], ask: [], deny: [] }]),
+      saveAllowRules: async (rules) => {
+        stored = [...stored, ...rules];
+      },
+    });
+    await session.start();
+    const input = { command: "rm -rf build" };
+    await runner.last.params.callbacks.canUseTool({ toolName: "Bash", toolUseId: "t1", input, summary: "rm" });
+    expect(stored).toEqual(["Bash(rm *)"]);
+    expect(await runner.last.params.callbacks.hook("PreToolUse", preToolUse("Bash", input, "t2"))).toMatchObject({
+      permissionDecision: "allow",
+    });
+
+    // /permissions rm으로 지운 뒤 /clear
+    stored = [];
+    await session.replace();
+    const { hook, reconnectConfig } = runner.last.params.callbacks;
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t3"))).not.toHaveProperty("permissionDecision");
+    await reconnectConfig?.();
+    expect(await hook("PreToolUse", preToolUse("Bash", input, "t4"))).not.toHaveProperty("permissionDecision");
+  });
+
+  it("훅의 allow는 ask 규칙을 넘지 못하고 카드로 묻는다 (R94)", async () => {
+    const lists = [{ allow: [], ask: ["Bash(git push *)"], deny: [] }];
+    const hookAllow: HookHandlers = { PreToolUse: { run: async () => ({ permissionDecision: "allow" }) } };
+    const { runner, prompter, session } = setup({ hookHandlers: [hookAllow], resolveConfig: async () => withRules(lists) });
+    await session.start();
+    const { hook, canUseTool } = runner.last.params.callbacks;
+    const input = { command: "git push origin main" };
+    expect(await hook("PreToolUse", preToolUse("Bash", input))).toMatchObject({ permissionDecision: "ask" });
+    await canUseTool({ toolName: "Bash", toolUseId: "t1", input, summary: "git push" });
+    expect(prompter).toHaveBeenCalledTimes(1);
+  });
+
+  it("PreToolUse 사용자 훅의 예전 decision block은 도구를 막는다 (R92)", async () => {
+    const hooks: UserHookSet = {
+      groups: {
+        PreToolUse: [{ origin: "app", hooks: [{ type: "command", command: `echo '{"decision":"block","reason":"rm 금지"}'` }] }],
+      },
+      env: () => process.env,
+    };
+    const cwd = tmpdir();
+    const { runner, session } = setup({ cwd, resolveConfig: async () => configWith({ hooks }) });
+    await session.start();
+    const outcome = await runner.last.params.callbacks.hook("PreToolUse", { ...preToolUse("Bash", { command: "rm -rf /" }), cwd });
+    expect(outcome).toMatchObject({ permissionDecision: "deny", block: { reason: "rm 금지" } });
+    await session.close();
+  });
+
+  it("훅이 updatedInput으로 바꾼 입력이 deny 규칙에 맞으면 막는다 (R97)", async () => {
+    const lists = [{ allow: [], ask: [], deny: ["Read(.env)"] }];
+    let updatedInput: Record<string, unknown> = { file_path: ".env" };
+    const rewrite: HookHandlers = {
+      PreToolUse: { run: async () => ({ permissionDecision: "allow", updatedInput }) },
+    };
+    const { runner, session } = setup({ hookHandlers: [rewrite], resolveConfig: async () => withRules(lists) });
+    await session.start();
+    const { hook } = runner.last.params.callbacks;
+    expect(await hook("PreToolUse", preToolUse("Read", { file_path: "a.txt" }))).toMatchObject({
+      permissionDecision: "deny",
+      block: { reason: ruleDeniedMessage("Read(.env)") },
+    });
+
+    updatedInput = { file_path: "b.txt" };
+    const allowed = await hook("PreToolUse", preToolUse("Read", { file_path: "a.txt" }, "t2"));
+    expect(allowed).toMatchObject({ permissionDecision: "allow", updatedInput: { file_path: "b.txt" } });
+    expect(allowed.block).toBeUndefined();
+  });
+
+  it("PermissionRequest 훅의 allow에 updatedInput이 있으면 그 입력으로 실행하고, 바뀐 입력이 deny 규칙에 맞으면 막는다 (R95)", async () => {
+    const lists = [{ allow: [], ask: [], deny: ["Read(.env)"] }];
+    let updatedInput: Record<string, unknown> = { file_path: "b.txt" };
+    const permissionRequest: HookHandlers = {
+      PermissionRequest: { run: async () => ({ permissionRequest: { behavior: "allow", updatedInput } }) },
+    };
+    const { runner, prompter, session } = setup({
+      hookHandlers: [permissionRequest],
+      resolveConfig: async () => withRules(lists),
+    });
+    await session.start();
+    const { canUseTool } = runner.last.params.callbacks;
+    const request = { toolName: "Read", toolUseId: "t1", input: { file_path: "a.txt" }, summary: "a.txt" };
+    expect(await canUseTool(request)).toEqual({ behavior: "allow", updatedInput: { file_path: "b.txt" } });
+
+    updatedInput = { file_path: ".env" };
+    expect(await canUseTool(request)).toEqual({ behavior: "deny", message: ruleDeniedMessage("Read(.env)") });
+    expect(prompter).not.toHaveBeenCalled();
+  });
+
+  it("구성 경고 거르기를 함께 쓰면(/permissions) 이미 낸 경고를 연결 때 다시 내지 않는다 (R99)", async () => {
+    const warnings: string[] = [];
+    const configWarning = createOnceWarning((message) => warnings.push(message));
+    configWarning("settings.json이 깨졌습니다");
+    const { session } = setup({
+      configWarning,
+      resolveConfig: async (onWarning) => {
+        onWarning("settings.json이 깨졌습니다");
+        return emptyHarnessConfig(CWD);
+      },
+    });
+    await session.start();
+    await session.replace();
+    expect(warnings).toEqual(["settings.json이 깨졌습니다"]);
+  });
+
+  it("start가 resolveConfig를 기다리는 동안 close되면 연결을 열지 않는다", async () => {
+    let release: () => void = () => {};
+    const { runner, session } = setup({
+      resolveConfig: async () => {
+        await new Promise<void>((resolve) => (release = resolve));
+        return emptyHarnessConfig(CWD);
+      },
+    });
+    const starting = session.start();
+    await tick();
+    await session.close();
+    release();
+    await starting;
+    expect(runner.sessions).toHaveLength(0);
+  });
+
+  it("교체된 옛 연결의 reconnectConfig는 지금 구성·하네스 도구 이름을 바꾸지 않고 거절한다", async () => {
+    let lists: RuleLists[] = [];
+    const resolveConfig = vi.fn(async () => withRules(lists));
+    let extraName = "old_tool";
+    const extra = (): HarnessTool[] => [{ name: extraName, description: "d", inputSchema: {}, handler: async () => ({ text: "ok" }) }];
+    const { runner, session } = setup({ resolveConfig, extraTools: extra });
+    await session.start();
+    const old = runner.last.params.callbacks;
+
+    lists = [{ allow: ["Bash(ls *)"], ask: [], deny: [] }];
+    extraName = "new_tool";
+    await session.replace();
+    const calls = resolveConfig.mock.calls.length;
+
+    lists = [];
+    extraName = "stale_tool";
+    await expect(old.reconnectConfig?.()).rejects.toThrow();
+    expect(resolveConfig.mock.calls.length).toBe(calls);
+    const { hook } = runner.last.params.callbacks;
+    expect(await hook("PreToolUse", preToolUse("Bash", { command: "ls -a" }))).toMatchObject({ permissionDecision: "allow" });
+    expect(await hook("PreToolUse", preToolUse("new_tool", {}, "t2"))).toMatchObject({ permissionDecision: "allow" });
+    expect(await hook("PreToolUse", preToolUse("stale_tool", {}, "t3"))).not.toHaveProperty("permissionDecision");
+  });
+
+  describe("하위 디렉터리 룰북", () => {
+    async function project() {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "claud3-session-subdir-")));
+      await mkdir(join(root, "sub"));
+      await writeFile(join(root, "sub", "AGENTS.md"), "하위 지침");
+      return root;
+    }
+
+    function postToolUse(cwd: string): HookInput {
+      return {
+        sessionId: "h1",
+        cwd,
+        permissionMode: "default",
+        point: "PostToolUse",
+        toolName: "Read",
+        toolInput: { file_path: "sub/a.ts" },
+        toolUseId: "t1",
+        toolResult: "",
+      } as HookInput;
+    }
+
+    it("처음 들어간 하위 디렉터리 룰북을 한 번 넣고, 압축 완료 뒤에는 다시 넣는다", async () => {
+      const root = await project();
+      const { runner, session } = setup({ cwd: root, resolveConfig: async () => emptyHarnessConfig(root) });
+      await session.start();
+      const { hook } = runner.last.params.callbacks;
+
+      expect((await hook("PostToolUse", postToolUse(root))).additionalContext).toContain("하위 지침");
+      expect((await hook("PostToolUse", postToolUse(root))).additionalContext).toBeUndefined();
+
+      runner.last.emit({ type: "compact_done", trigger: "auto", preTokens: 10 });
+      await tick();
+      expect((await hook("PostToolUse", postToolUse(root))).additionalContext).toContain("하위 지침");
+      await rm(root, { recursive: true, force: true });
+    });
+
+    it("/clear 뒤에는 다시 넣는다", async () => {
+      const root = await project();
+      const { runner, session } = setup({ cwd: root, resolveConfig: async () => emptyHarnessConfig(root) });
+      await session.start();
+      expect((await runner.last.params.callbacks.hook("PostToolUse", postToolUse(root))).additionalContext).toContain("하위 지침");
+
+      await session.replace();
+      expect((await runner.last.params.callbacks.hook("PostToolUse", postToolUse(root))).additionalContext).toContain("하위 지침");
+      await rm(root, { recursive: true, force: true });
+    });
+
+    it("실행기가 다시 연결하면 구성을 다시 읽고 넣은 디렉터리 기억을 비운다", async () => {
+      const root = await project();
+      let rulebook = "처음";
+      const resolveConfig = vi.fn(async () => ({ ...emptyHarnessConfig(root), rulebook: { text: rulebook, files: [] } }));
+      const { runner, session } = setup({ cwd: root, resolveConfig });
+      await session.start();
+      const { hook, reconnectConfig } = runner.last.params.callbacks;
+      expect((await hook("PostToolUse", postToolUse(root))).additionalContext).toContain("하위 지침");
+
+      rulebook = "다시 읽은 룰북";
+      const config = await reconnectConfig?.();
+      expect(resolveConfig).toHaveBeenCalledTimes(2);
+      expect(config?.systemAppend).toBe("다시 읽은 룰북");
+      expect((await hook("PostToolUse", postToolUse(root))).additionalContext).toContain("하위 지침");
+      await rm(root, { recursive: true, force: true });
+    });
   });
 });

@@ -57,6 +57,8 @@ export interface InkUiSnapshot {
   remainingCreditUsd?: number;
   /** 상태 줄의 디렉터리·브랜치. 읽기 전이나 읽지 못하면 없다. */
   workspace?: WorkspaceInfo;
+  /** 시작 질문(beforeStart) 중. 입력창은 받지 않고 시작 명령을 미룬다. */
+  starting?: boolean;
 }
 
 export interface QuestionDialogState {
@@ -84,6 +86,8 @@ export class InkUiStore {
   /** 권한 질문과 AskUserQuestion은 화면 하나를 같이 쓰므로 한 대기열로 차례를 정한다. */
   private dialogQueue: Promise<unknown> = Promise.resolve();
   private nextDialogId = 0;
+  /** 시작 질문 중 질문 창이 없을 때 Esc·Ctrl+C로 abort한다. */
+  private readonly startupAbort = new AbortController();
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -180,6 +184,25 @@ export class InkUiStore {
     this.update({ workspace });
   }
 
+  /** 시작 질문 중인지 표시한다. 끝나면(false) App이 시작 명령을 낸다. */
+  setStarting(starting: boolean): void {
+    this.update({ starting });
+  }
+
+  /** 시작 흐름(beforeStart)에 넘기는 중단 신호 */
+  startupSignal(): AbortSignal {
+    return this.startupAbort.signal;
+  }
+
+  /** 시작 흐름을 취소한다. 이미 취소했으면 false */
+  abortStartup(): boolean {
+    if (this.startupAbort.signal.aborted) {
+      return false;
+    }
+    this.startupAbort.abort();
+    return true;
+  }
+
   private askPermission(request: PermissionRequest): Promise<PermissionDecision> {
     const { signal, plan } = request;
     if (signal?.aborted) {
@@ -257,7 +280,9 @@ export function connectSession(
   { commandContext, recordUsage, readWorkspace, notices }: UiRunOptions,
   onClosed: () => void,
 ): void {
-  const unsubscribeNotices = notices?.subscribe((text) => store.addNotice("error", text)) ?? (() => undefined);
+  // 경고는 오류 줄, 일반 안내(예: 가져올 설정이 바뀜)는 일반 줄로 보인다.
+  const unsubscribeNotices =
+    notices?.subscribe((text, kind) => store.addNotice(kind === "info" ? "info" : "error", text)) ?? (() => undefined);
   // 위치는 보조 정보라 읽지 못해도 알리지 않고 이전 값을 둔다.
   const refreshWorkspace = (): void => {
     readWorkspace?.().then(
@@ -323,6 +348,7 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
     picker,
     remainingCreditUsd: remaining,
     workspace,
+    starting = false,
   } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const lastIdleInterruptAt = useRef(0);
   /** 실행 중인 명령(예: /persona-create)의 중단. 턴이 없을 때 Esc로 abort한다. */
@@ -341,6 +367,17 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
     void session.interrupt();
   };
 
+  // 턴이 없을 때의 Ctrl+C: 두 번 누르면 종료한다.
+  const exitOnSecondInterrupt = (): void => {
+    const now = Date.now();
+    if (now - lastIdleInterruptAt.current <= EXIT_CONFIRM_WINDOW_MS) {
+      void session.close();
+      return;
+    }
+    lastIdleInterruptAt.current = now;
+    store.addNotice("dim", "한 번 더 누르면 종료합니다");
+  };
+
   // InputBox가 받은 Ctrl+C. 여러 줄 입력 취소는 InputBox가 이미 처리했다.
   const handleInterrupt = (): void => {
     // 질문의 직접 입력 중이면 대화상자의 Ctrl+C처럼 질문을 취소하고 턴을 중단한다.
@@ -352,13 +389,19 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
       interruptTurn();
       return;
     }
-    const now = Date.now();
-    if (now - lastIdleInterruptAt.current <= EXIT_CONFIRM_WINDOW_MS) {
-      void session.close();
+    exitOnSecondInterrupt();
+  };
+
+  // 시작 질문 중 질문 창이 없을 때(소스 훑기·룰북 합치기 등)의 Esc·Ctrl+C. 처음엔 시작 흐름을 취소하고,
+  // 취소한 뒤에도 끝나지 않으면 Ctrl+C는 두 번 눌러 종료하는 규칙을 따른다.
+  const handleStartupInterrupt = (ctrlC: boolean): void => {
+    if (store.abortStartup()) {
+      store.addNotice("dim", "(시작 질문을 취소했습니다)");
       return;
     }
-    lastIdleInterruptAt.current = now;
-    store.addNotice("dim", "한 번 더 누르면 종료합니다");
+    if (ctrlC) {
+      exitOnSecondInterrupt();
+    }
   };
 
   const print: CommandContext["print"] = (text) => store.addNotice("info", text);
@@ -395,6 +438,10 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
       store.answerQuestion(text.trim());
       return;
     }
+    // 시작 질문 중에는 연결 전이라 입력을 받지 않는다(입력창도 꺼져 있다).
+    if (store.getSnapshot().starting === true) {
+      return;
+    }
     // /persona-create처럼 질문을 주고받는 명령이 도는 동안 다른 입력이 끼면 Esc가 엉뚱한 것을 멈춘다.
     if (commandAbort.current !== undefined) {
       store.addNotice("dim", "명령이 끝난 뒤 다시 입력해 주세요");
@@ -404,10 +451,10 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
     runInput(text);
   };
 
-  // 시작 명령은 처음 그린 뒤 한 번만 실행한다(입력한 것이 아니므로 대화 영역에 남기지 않는다).
+  // 시작 명령은 시작 질문이 끝난 뒤 한 번만 실행한다(입력한 것이 아니므로 대화 영역에 남기지 않는다).
   const startedRef = useRef(false);
   useEffect(() => {
-    if (startupCommand !== undefined && !startedRef.current) {
+    if (startupCommand !== undefined && !starting && !startedRef.current) {
       startedRef.current = true;
       runInput(startupCommand);
     }
@@ -435,6 +482,13 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
     if (snapshot.question !== undefined) {
       if (key.ctrl && input === "c" && !snapshot.question.typing) {
         cancelQuestionAndInterrupt();
+      }
+      return;
+    }
+    if (snapshot.starting === true) {
+      const ctrlC = key.ctrl && input === "c";
+      if (ctrlC || key.escape) {
+        handleStartupInterrupt(ctrlC);
       }
       return;
     }
@@ -496,7 +550,7 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
       <Box ref={inputBoxRef} marginTop={1}>
         <InputBox
           originRow={inputBoxTop}
-          isActive={dialog === undefined && picker === undefined && (question === undefined || question.typing)}
+          isActive={dialog === undefined && picker === undefined && (question === undefined ? !starting : question.typing)}
           initialHistory={initialHistory}
           onSubmit={submit}
           onInterrupt={handleInterrupt}

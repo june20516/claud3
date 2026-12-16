@@ -7,10 +7,10 @@ import {
 } from "../src/runner/claudeSdk/factory.js";
 
 describe("buildBaseOptions", () => {
-  it("settingSources와 includePartialMessages를 설정", () => {
+  it("Claude Code 설정을 읽지 않고(settingSources 빈 목록) includePartialMessages를 설정", () => {
     const options = buildBaseOptions({ apiKey: "sk-test" });
     expect(options).toMatchObject({
-      settingSources: ["user", "project", "local"],
+      settingSources: [],
       includePartialMessages: true,
     });
   });
@@ -42,7 +42,7 @@ describe("buildResearchOptions", () => {
     const options = buildResearchOptions({ apiKey: "sk-test" });
     expect(options.persistSession).toBe(false);
     expect(options.env?.ANTHROPIC_API_KEY).toBe("sk-test");
-    expect("settingSources" in options).toBe(false);
+    expect(options.settingSources).toEqual([]);
   });
 });
 

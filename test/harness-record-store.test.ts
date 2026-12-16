@@ -37,6 +37,15 @@ afterEach(async () => {
 });
 
 describe("기록 쓰기와 열기", () => {
+  it("pathOf는 그 세션의 기록 파일 경로를 돌려준다(파일이 없어도)", async () => {
+    const store = makeStore();
+    expect(store.pathOf("s9", CWD)).toBe(pathOf("s9"));
+    const writer = store.create(headerOf("s9"));
+    writer.append(userEntry("1", "안녕"));
+    await writer.flush();
+    expect(await readFile(store.pathOf("s9", CWD), "utf8")).toContain("안녕");
+  });
+
   it("쓴 항목을 그대로 읽고 title은 마지막 값이다", async () => {
     const store = makeStore();
     const writer = store.create(headerOf("s1", { persona: "유리" }));

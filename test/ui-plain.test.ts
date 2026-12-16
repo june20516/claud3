@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { stripVTControlCharacters } from "node:util";
+import { stripVTControlCharacters, styleText } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { HELP_TEXT } from "../src/commands.js";
 import type { CommandContext } from "../src/commands.js";
@@ -16,7 +16,6 @@ import {
   HISTORY_HEADER,
   MultilineBuffer,
   agentLabel,
-  alwaysAllowLabel,
   createPlainUi,
   formatEvent,
   formatStatusLine,
@@ -171,6 +170,10 @@ describe("formatEvent", () => {
     expect(formatEvent({ type: "token_usage", input: 1, cacheRead: 0, cacheWrite: 0, output: 1 })).toBe("");
   });
 
+  it("notice(훅 안내)는 한 줄", () => {
+    expect(stripVTControlCharacters(formatEvent({ type: "notice", text: "훅 안내" }))).toBe("\n훅 안내\n");
+  });
+
   it("permission_mode는 '권한 모드: <설명>' 한 줄", () => {
     expect(stripVTControlCharacters(formatEvent({ type: "permission_mode", mode: "plan" }))).toBe(
       "\n권한 모드: plan — 계획만 세우고 도구 실행 안 함\n",
@@ -286,13 +289,28 @@ describe("createPlainUi prompter", () => {
     expect(questionCount()).toBe(0);
   });
 
-  it("항상 허용 문구는 도구 종류에 맞춘다(같은 도구·같은 요약 단위)", () => {
-    expect(alwaysAllowLabel("Bash")).toBe("이 명령은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("Edit")).toBe("이 파일은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("Write")).toBe("이 파일은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("Read")).toBe("이 파일은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("Grep")).toBe("이 패턴은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("WebFetch")).toBe("같은 입력은 세션 동안 항상 허용");
+  it("요청에 항상 허용 문구가 있으면 [a]로 보이고 a는 always", async () => {
+    const { input, state, ui } = createTestUi();
+
+    const decision = ui.prompter({ toolName: "Bash", summary: "ls", alwaysAllow: { label: "이 프로젝트에서 `ls`로 시작하는 명령" } });
+    await vi.waitFor(() =>
+      expect(state.written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 [a]이 프로젝트에서 `ls`로 시작하는 명령 › "),
+    );
+    input.write("a\n");
+
+    await expect(decision).resolves.toBe("always");
+  });
+
+  it("항상 허용 문구가 없으면 [a]를 보이지 않고 a는 다시 묻는다", async () => {
+    const { input, state, ui, questionCount } = createTestUi();
+
+    const decision = ui.prompter({ toolName: "Bash", summary: "ls" });
+    await vi.waitFor(() => expect(state.written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 › "));
+    input.write("a\n");
+    await vi.waitFor(() => expect(questionCount()).toBe(2));
+    input.write("y\n");
+
+    await expect(decision).resolves.toBe("allow");
   });
 
   it("잘못된 답 'x' 후 'y' → 다시 묻고 allow", async () => {
@@ -305,7 +323,7 @@ describe("createPlainUi prompter", () => {
     const ui = createPlainUi({ input, output });
 
     const decision = ui.prompter({ toolName: "Bash", summary: "ls" });
-    await vi.waitFor(() => expect(written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 [a]이 명령은 세션 동안 항상 허용 › "));
+    await vi.waitFor(() => expect(written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 › "));
     input.write("x\n");
     await vi.waitFor(() => expect(written.split("허용할까요?").length - 1).toBe(2));
     input.write("y\n");
@@ -421,6 +439,23 @@ describe("formatStatusLine", () => {
   it("모델 · 세션 비용 · 크레딧 잔여 추정", () => {
     const text = formatStatusLine({ model: "m", sessionCostUsd: 0.0123, remainingCreditUsd: 99.5 });
     expect(text).toContain("m · 세션 $0.0123 · 크레딧 잔여 추정 $99.50");
+  });
+
+  it("bypass 모드만 빨강으로 칠한다", () => {
+    const original = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = "1";
+    try {
+      const red = formatStatusLine({ model: "m", permissionMode: "bypass", sessionCostUsd: 0 });
+      const plan = formatStatusLine({ model: "m", permissionMode: "plan", sessionCostUsd: 0 });
+
+      expect(red).toContain(styleText("red", "bypass"));
+      expect(red).not.toBe(stripVTControlCharacters(red));
+      expect(plan).not.toContain(styleText("red", "plan"));
+      expect(stripVTControlCharacters(red)).toBe("m · bypass · 세션 $0.0000");
+    } finally {
+      if (original === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = original;
+    }
   });
 
   it("권한 모드가 있으면 모델 다음에 표시한다", () => {
@@ -586,6 +621,7 @@ interface RunUiOverrides {
   listSessions?: CommandContext["listSessions"];
   startupCommand?: string;
   readWorkspace?: UiRunOptions["readWorkspace"];
+  beforeStart?: UiRunOptions["beforeStart"];
 }
 
 function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
@@ -611,9 +647,10 @@ function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
     ...(overrides.readWorkspace === undefined ? {} : { readWorkspace: overrides.readWorkspace }),
     ...(overrides.resume === undefined ? {} : { resume: overrides.resume }),
     ...(overrides.notices === undefined ? {} : { notices: overrides.notices }),
+    ...(overrides.beforeStart === undefined ? {} : { beforeStart: overrides.beforeStart }),
   });
   const plain = (): string => stripVTControlCharacters(state.written);
-  return { input, state, plain, session, recordUsage, running, ui };
+  return { input, output, state, plain, session, recordUsage, running, ui };
 }
 
 describe("createPlainUi 세션 고르기", () => {
@@ -657,6 +694,134 @@ describe("createPlainUi 세션 고르기", () => {
     input.write("2\n");
 
     await vi.waitFor(() => expect(session.replace).toHaveBeenCalledWith("223e4567-e89b-12d3-a456-426614174000"));
+  });
+});
+
+describe("createPlainUi 시작 질문(beforeStart)", () => {
+  it("beforeStart가 묻는 동안 프롬프트를 띄우지 않고, 끝난 뒤 세션을 시작하고 시작 명령을 낸다", async () => {
+    const listSessions = async () => [{ sessionId: "123e4567-e89b-12d3-a456-426614174000", title: "작업", lastModified: Date.now() }];
+    const answers: (string | undefined)[] = [];
+    const { input, plain, session } = createRunUi({
+      listSessions,
+      startupCommand: "/resume",
+      beforeStart: async ({ ask, print }) => {
+        print("시작 안내");
+        const result = await ask({
+          questions: [{ question: "신뢰할까요?", header: "프로젝트", options: [{ label: "신뢰", description: "" }, { label: "신뢰하지 않음", description: "" }], multiSelect: false }],
+        });
+        answers.push(result?.["신뢰할까요?"]);
+      },
+    });
+
+    await vi.waitFor(() => expect(plain()).toContain("신뢰할까요?"));
+    expect(plain()).toContain("시작 안내");
+    expect(session.start).not.toHaveBeenCalled();
+    expect(plain()).not.toContain("이어서 열 세션");
+    expect(plain()).not.toMatch(/^> /m);
+    input.write("1\n");
+
+    await vi.waitFor(() => expect(session.start).toHaveBeenCalled());
+    expect(answers).toEqual(["신뢰"]);
+    await vi.waitFor(() => expect(plain()).toContain("이어서 열 세션"));
+  });
+
+  it("시작 질문 중 SIGINT는 시작 흐름을 취소하고 프롬프트를 띄우지 않는다", async () => {
+    let seenSignal: AbortSignal | undefined;
+    const { input, plain, session } = createRunUi(
+      {
+        beforeStart: ({ signal }) =>
+          new Promise<void>((resolve) => {
+            seenSignal = signal;
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          }),
+      },
+      true,
+    );
+    await vi.waitFor(() => expect(seenSignal).toBeDefined());
+    input.write("\u0003");
+    await vi.waitFor(() => expect(seenSignal?.aborted).toBe(true));
+    await vi.waitFor(() => expect(session.start).toHaveBeenCalled());
+    expect(session.close).not.toHaveBeenCalled();
+  });
+
+  it("시작 중 SIGINT 뒤에도 끝나지 않으면 프롬프트 없이 두 번 규칙으로 종료한다", async () => {
+    const { input, plain, session } = createRunUi({ beforeStart: () => new Promise<void>(() => undefined) }, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    input.write("\u0003");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    input.write("\u0003");
+    await vi.waitFor(() => expect(plain()).toContain("한 번 더 누르면 종료합니다"));
+    expect(plain()).not.toMatch(/> $/);
+    input.write("\u0003");
+    await vi.waitFor(() => expect(session.close).toHaveBeenCalled());
+  });
+
+  it("시작 중 모아 둔 줄은 시작 명령의 질문(/resume 고르기)이 먼저 받고, 남은 줄만 대화로 보낸다", async () => {
+    const SECOND = "223e4567-e89b-12d3-a456-426614174000";
+    const listSessions = async () => [
+      { sessionId: "123e4567-e89b-12d3-a456-426614174000", title: "최근", lastModified: Date.now() },
+      { sessionId: SECOND, title: "예전", lastModified: Date.now() - 60_000 },
+    ];
+    let finish: () => void = () => undefined;
+    const { input, session } = createRunUi({
+      listSessions,
+      startupCommand: "/resume",
+      beforeStart: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    });
+    input.write("2\n안녕\n");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    finish();
+    await vi.waitFor(() => expect(session.replace).toHaveBeenCalledWith(SECOND));
+    await vi.waitFor(() => expect(session.sent).toEqual(["안녕"]));
+  });
+
+  it("모아 둔 줄은 이미 abort된 질문의 답으로 쓰지 않고 남겨 둔다", async () => {
+    let finish: () => void = () => undefined;
+    const answers: unknown[] = [];
+    const controller = new AbortController();
+    const { input, output, session } = createRunUi({
+      beforeStart: async ({ ask }) => {
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        answers.push(
+          await ask({
+            questions: [{ question: "고를까요?", header: "시작", options: [{ label: "예", description: "" }], multiSelect: false }],
+            signal: controller.signal,
+          }),
+        );
+      },
+    });
+    // 첫 모아 둔 줄(빈 줄)은 답이 아니라 다시 묻는데, 그 빈 답이 출력되는 순간 질문이 abort된다
+    output.on("data", (chunk: Buffer) => {
+      if (/› \n$/.test(stripVTControlCharacters(chunk.toString()))) controller.abort();
+    });
+    input.write("\n안녕\n");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    finish();
+    await vi.waitFor(() => expect(answers).toEqual([undefined]));
+    await vi.waitFor(() => expect(session.sent).toEqual(["안녕"]));
+  });
+
+  it("beforeStart 동안 들어온 줄은 모았다가 끝난 뒤 보낸다", async () => {
+    let finish: () => void = () => undefined;
+    const { input, plain, session } = createRunUi({
+      beforeStart: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    });
+
+    input.write("안녕\n");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(session.sent).toEqual([]);
+    expect(plain()).not.toContain("> ");
+    finish();
+    await vi.waitFor(() => expect(session.sent).toEqual(["안녕"]));
+    expect(session.start).toHaveBeenCalled();
   });
 });
 

@@ -1,7 +1,7 @@
 import { Box, Text, useInput } from "ink";
 import { useReducer, useRef } from "react";
 import type { PermissionDecision, PermissionRequest } from "../../harness/prompts.js";
-import { alwaysAllowLabel, parseDecision, parsePlanDecision } from "../plain.js";
+import { parseDecision, parsePlanDecision } from "../plain.js";
 
 interface Choice {
   label: string;
@@ -9,12 +9,10 @@ interface Choice {
   decision: PermissionDecision;
 }
 
-function toolChoices(toolName: string): readonly Choice[] {
-  return [
-    { label: "이번만 허용", shortcut: "y", decision: "allow" },
-    { label: alwaysAllowLabel(toolName), shortcut: "a", decision: "always" },
-    { label: "거부", shortcut: "n", decision: "deny" },
-  ];
+/** 요청에 항상 허용 문구가 있을 때만 "항상 허용" 선택지를 넣는다. */
+function toolChoices(alwaysAllow: PermissionRequest["alwaysAllow"]): readonly Choice[] {
+  const always: Choice[] = alwaysAllow ? [{ label: alwaysAllow.label, shortcut: "a", decision: "always" }] : [];
+  return [{ label: "이번만 허용", shortcut: "y", decision: "allow" }, ...always, { label: "거부", shortcut: "n", decision: "deny" }];
 }
 
 const PLAN_CHOICES: readonly Choice[] = [
@@ -34,8 +32,11 @@ export interface PermissionDialogProps {
  */
 export function PermissionDialog({ request, onDecision }: PermissionDialogProps) {
   const isPlan = request.plan !== undefined;
-  const choices = isPlan ? PLAN_CHOICES : toolChoices(request.toolName);
-  const parse = isPlan ? parsePlanDecision : parseDecision;
+  const choices = isPlan ? PLAN_CHOICES : toolChoices(request.alwaysAllow);
+  const parse = (input: string): PermissionDecision | undefined => {
+    const decision = isPlan ? parsePlanDecision(input) : parseDecision(input);
+    return choices.some((choice) => choice.decision === decision) ? decision : undefined;
+  };
   const title = isPlan ? "계획을 승인할까요?" : `${request.toolName}(${request.summary}) 허용할까요?`;
   // 한 청크의 여러 키(↓↓ Enter)가 렌더 없이 연달아 오므로 선택은 ref에서 읽고 바꾼다.
   const selectedRef = useRef(0);

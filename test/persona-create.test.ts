@@ -104,6 +104,7 @@ function fakeQueries(
         setModel: async () => {},
         listModels: async () => [],
         state: () => undefined,
+        transcriptPath: () => undefined,
         close: async () => void (record.closes += 1),
       };
     },
@@ -286,7 +287,7 @@ describe("createPersona", () => {
     const call = queries.research[0]!;
     const { config } = call.params;
     expect(config.builtinTools).toEqual(["WebSearch", "WebFetch"]);
-    expect(config.loadExternalSettings).toBe(false);
+    expect(config).not.toHaveProperty("loadExternalSettings");
     expect(config.disabledBuiltinTools).toEqual([]);
     expect(config.mcpServers).toEqual({});
     expect(config.tools.map((tool) => tool.name)).toEqual(["submit_research"]);
@@ -315,7 +316,7 @@ describe("createPersona", () => {
       expect(await callbacks.canUseTool(request(allowed))).toEqual({ behavior: "allow" });
     }
     expect(await callbacks.canUseTool(request("Bash"))).toMatchObject({ behavior: "deny" });
-    expect(await callbacks.hook("Stop", { point: "Stop", sessionId: "s", cwd: "/" })).toEqual({});
+    expect(await callbacks.hook("Stop", { point: "Stop", sessionId: "s", cwd: "/", permissionMode: "default", stopHookActive: false })).toEqual({});
   });
 
   it("영상 링크는 글만 읽힌다고 먼저 알린다", async () => {
