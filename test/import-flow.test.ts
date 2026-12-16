@@ -16,6 +16,7 @@ import {
   runImportSessionsFlow,
   type ImportFlowDeps,
 } from "../src/importFlow.js";
+import { bothChangedDiff } from "../src/importDiff.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 import {
   fakeSource,
@@ -330,6 +331,34 @@ describe("runImportFlow", () => {
     expect(output()).toContain("  앱에서 빠짐: allow B");
   });
 
+  it("둘 다 바뀐 권한은 앱에만 있는 규칙과 기본 모드 차이도 보인다", async () => {
+    const source = fakeSource("a", sourceDir, [permissionEntry({ allow: ["A", "B"], ask: [], deny: [] }, "plan")]);
+    await importDirectly(source, source.entries[0] as FakeEntry);
+    settings.mode = "auto";
+    source.entries = [permissionEntry({ allow: ["A"], ask: [], deny: [] }, "plan")];
+
+    const { io: flowIo } = io(["항목별로 고르기", "내 것 유지"]);
+    await runImportFlow(flowIo, deps([source]));
+
+    expect(output()).toContain("  앱에만: allow B");
+    expect(output()).toContain("  기본 모드 — 앱: auto · 소스: plan");
+  });
+
+  it("둘 다 바뀐 스킬의 앱 폴더가 없으면 앱 쪽을 (없음)으로 보인다", async () => {
+    const alpha = await skill("alpha", "처음");
+    const source = fakeSource("a", sourceDir, [alpha]);
+    await importDirectly(source, alpha);
+    await rm(join(store.paths.skillsDir, "alpha"), { recursive: true, force: true });
+    source.entries = [await skill("alpha", "바뀜")];
+
+    const { io: flowIo } = io(["항목별로 고르기", "내 것 유지"]);
+    await runImportFlow(flowIo, deps([source]));
+
+    expect(output()).toContain("  앱: (없음)");
+    expect(output()).toContain("  소스: 파일 1개");
+    expect(output()).not.toContain("앱 쪽 폴더를 읽지 못했습니다");
+  });
+
   it("둘 다 바뀐 스킬은 바뀐 파일 목록을 보인다", async () => {
     const alpha = await skill("alpha", "처음");
     const source = fakeSource("a", sourceDir, [alpha]);
@@ -562,3 +591,22 @@ describe("runImportSessionsFlow", () => {
     expect(await records.open("11111111-aaaa", "/work/app")).toBeUndefined();
   });
 });
+
+describe("bothChangedDiff", () => {
+  it("플러그인 기록의 복사본 이름이 폴더 이름으로 쓸 수 없는 값이면 앱 쪽을 (없음)으로 본다", async () => {
+    // 이름 검사가 없으면 읽게 될 자리에 파일을 둔다
+    await put(join(store.paths.vendorDir, "..", "escaped", "secret.md"), "밖\n");
+    const pluginDir = join(sourceDir, "plugins", "p");
+    await put(join(pluginDir, "README.md"), "플러그인\n");
+    for (const appFingerprint of ["../escaped", "", ".."]) {
+      const lines = await bothChangedDiff({
+        store,
+        appSettings: settings,
+        record: { kind: "plugin", name: "p", source: "a", sourcePath: pluginDir, importedFingerprint: "p@1", appFingerprint },
+        payload: { kind: "plugin", name: "p", version: "2", dir: pluginDir, skillDirs: [] },
+      });
+      expect(lines).toEqual(["  앱: (없음)", "  소스: 파일 1개"]);
+    }
+  });
+});
+

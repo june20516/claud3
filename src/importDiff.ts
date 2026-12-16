@@ -110,14 +110,31 @@ async function sameContent(a: string, b: string): Promise<boolean> {
   return left.equals(right);
 }
 
-async function dirDiff(appDir: string, sourceDir: string): Promise<string[]> {
+function isMissing(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/** 앱 폴더가 없을 때: MCP·훅처럼 앱 쪽을 `(없음)`으로 */
+async function missingAppDir(sourceDir: string): Promise<string[]> {
+  return sideBySide([], [`파일 ${(await listFiles(sourceDir)).length}개`]);
+}
+
+/** 경로 구분자가 없고 `.`·`..`가 아닌 이름(apply.ts `assertPlainName`과 같은 검사) */
+function isPlainName(value: string): boolean {
+  return value !== "" && value !== "." && value !== ".." && !/[\\/]/.test(value);
+}
+
+/** appDir이 undefined면 앱 쪽 폴더가 없는 것으로 본다 */
+async function dirDiff(appDir: string | undefined, sourceDir: string): Promise<string[]> {
+  if (appDir === undefined) return missingAppDir(sourceDir);
   let appFiles: string[];
-  let sourceFiles: string[];
   try {
-    [appFiles, sourceFiles] = await Promise.all([listFiles(appDir), listFiles(sourceDir)]);
-  } catch {
+    appFiles = await listFiles(appDir);
+  } catch (error) {
+    if (isMissing(error)) return missingAppDir(sourceDir);
     return ["  앱 쪽 폴더를 읽지 못했습니다"];
   }
+  const sourceFiles = await listFiles(sourceDir);
   const changed: string[] = [];
   for (const file of appFiles.filter((candidate) => sourceFiles.includes(candidate))) {
     if (!(await sameContent(join(appDir, file), join(sourceDir, file)))) changed.push(file);
@@ -161,9 +178,13 @@ export async function bothChangedDiff({ store, appSettings, record, payload }: B
       case "permission":
         return await permissionDiff(store, appSettings, record.source, payload);
       case "skill":
-        return await dirDiff(join(store.paths.skillsDir, record.name), payload.dir);
+        return await dirDiff(isPlainName(record.name) ? join(store.paths.skillsDir, record.name) : undefined, payload.dir);
       case "plugin":
-        return await dirDiff(join(store.paths.vendorDir, record.appFingerprint), payload.dir);
+        // 복사본 이름이 폴더 이름으로 쓸 수 없으면 vendor 밖을 읽지 않게 앱 쪽을 없는 것으로 본다
+        return await dirDiff(
+          isPlainName(record.appFingerprint) ? join(store.paths.vendorDir, record.appFingerprint) : undefined,
+          payload.dir,
+        );
       case "rulebook": {
         const lineCount = (text: string) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
         return [`  줄 수 — 앱: ${lineCount(await store.readRulebook())} · 소스: ${lineCount(payload.text)}`];
