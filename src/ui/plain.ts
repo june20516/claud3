@@ -515,22 +515,24 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
 
   const run = (
     session: HarnessSession,
-    { commandContext, recordUsage, startupCommand, readWorkspace, resume, notices }: UiRunOptions,
+    { commandContext, recordUsage, startupCommand, readWorkspace, resume, notices, beforeStart }: UiRunOptions,
   ): Promise<void> =>
     new Promise((resolve) => {
       activeSession = session;
       const multiline = new MultilineBuffer();
       const markdown = createMarkdownRenderer();
+      /** 시작 질문(beforeStart)이 끝나기 전에는 프롬프트를 띄우지 않고 입력을 받지 않는다. */
+      let starting = beforeStart !== undefined;
 
       const promptIfIdle = (): void => {
-        if (!session.isBusy) {
+        if (!session.isBusy && !starting) {
           rl.prompt();
         }
       };
 
       // 입력 중이던 줄을 보존한 채 프롬프트를 다시 그린다.
       const redrawPromptIfIdle = (): void => {
-        if (!session.isBusy) {
+        if (!session.isBusy && !starting) {
           rl.prompt(true);
         }
       };
@@ -611,7 +613,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
           .finally(promptIfIdle);
       };
 
-      rl.on("line", (line) => {
+      const handleLine = (line: string): void => {
         const text = multiline.push(line);
         if (text === undefined) {
           rl.setPrompt(CONTINUATION_PROMPT);
@@ -620,6 +622,16 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         }
         rl.setPrompt(PROMPT);
         submit(text);
+      };
+
+      // 시작 질문 중에 들어온 줄(파이프 입력 등)은 버리지 않고 모았다가 질문이 끝난 뒤 차례로 처리한다.
+      const linesDuringStartup: string[] = [];
+      rl.on("line", (line) => {
+        if (starting) {
+          linesDuringStartup.push(line);
+          return;
+        }
+        handleLine(line);
       });
 
       rl.on("SIGINT", () => {
@@ -674,16 +686,24 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
           write(`\n${styleText("yellow", text)}\n`);
           redrawPromptIfIdle();
         }) ?? (() => undefined);
+      const startupIo = { ask: asker, print, signal: new AbortController().signal };
       void startSession(session, resume, {
         ...(commandContext.migration === undefined ? {} : { migration: commandContext.migration }),
         print: (text) => write(`${styleText("dim", text)}\n`),
+        ...(beforeStart === undefined ? {} : { beforeStart: () => beforeStart(startupIo) }),
+        onReady: () => {
+          starting = false;
+          if (startupCommand === undefined) {
+            rl.prompt();
+          } else {
+            // 명령이 끝나면 submit이 프롬프트를 띄운다.
+            submit(startupCommand);
+          }
+          for (const line of linesDuringStartup.splice(0)) {
+            handleLine(line);
+          }
+        },
       });
-      if (startupCommand === undefined) {
-        rl.prompt();
-      } else {
-        // 명령이 끝나면 submit이 프롬프트를 띄운다.
-        submit(startupCommand);
-      }
     });
 
   return { prompter, asker, run };

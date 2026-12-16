@@ -621,6 +621,7 @@ interface RunUiOverrides {
   listSessions?: CommandContext["listSessions"];
   startupCommand?: string;
   readWorkspace?: UiRunOptions["readWorkspace"];
+  beforeStart?: UiRunOptions["beforeStart"];
 }
 
 function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
@@ -646,6 +647,7 @@ function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
     ...(overrides.readWorkspace === undefined ? {} : { readWorkspace: overrides.readWorkspace }),
     ...(overrides.resume === undefined ? {} : { resume: overrides.resume }),
     ...(overrides.notices === undefined ? {} : { notices: overrides.notices }),
+    ...(overrides.beforeStart === undefined ? {} : { beforeStart: overrides.beforeStart }),
   });
   const plain = (): string => stripVTControlCharacters(state.written);
   return { input, state, plain, session, recordUsage, running, ui };
@@ -692,6 +694,53 @@ describe("createPlainUi 세션 고르기", () => {
     input.write("2\n");
 
     await vi.waitFor(() => expect(session.replace).toHaveBeenCalledWith("223e4567-e89b-12d3-a456-426614174000"));
+  });
+});
+
+describe("createPlainUi 시작 질문(beforeStart)", () => {
+  it("beforeStart가 묻는 동안 프롬프트를 띄우지 않고, 끝난 뒤 세션을 시작하고 시작 명령을 낸다", async () => {
+    const listSessions = async () => [{ sessionId: "123e4567-e89b-12d3-a456-426614174000", title: "작업", lastModified: Date.now() }];
+    const answers: (string | undefined)[] = [];
+    const { input, plain, session } = createRunUi({
+      listSessions,
+      startupCommand: "/resume",
+      beforeStart: async ({ ask, print }) => {
+        print("시작 안내");
+        const result = await ask({
+          questions: [{ question: "신뢰할까요?", header: "프로젝트", options: [{ label: "신뢰", description: "" }, { label: "신뢰하지 않음", description: "" }], multiSelect: false }],
+        });
+        answers.push(result?.["신뢰할까요?"]);
+      },
+    });
+
+    await vi.waitFor(() => expect(plain()).toContain("신뢰할까요?"));
+    expect(plain()).toContain("시작 안내");
+    expect(session.start).not.toHaveBeenCalled();
+    expect(plain()).not.toContain("이어서 열 세션");
+    expect(plain()).not.toMatch(/^> /m);
+    input.write("1\n");
+
+    await vi.waitFor(() => expect(session.start).toHaveBeenCalled());
+    expect(answers).toEqual(["신뢰"]);
+    await vi.waitFor(() => expect(plain()).toContain("이어서 열 세션"));
+  });
+
+  it("beforeStart 동안 들어온 줄은 모았다가 끝난 뒤 보낸다", async () => {
+    let finish: () => void = () => undefined;
+    const { input, plain, session } = createRunUi({
+      beforeStart: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    });
+
+    input.write("안녕\n");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(session.sent).toEqual([]);
+    expect(plain()).not.toContain("> ");
+    finish();
+    await vi.waitFor(() => expect(session.sent).toEqual(["안녕"]));
+    expect(session.start).toHaveBeenCalled();
   });
 });
 

@@ -126,10 +126,12 @@ function renderApp(
     startupCommand?: string;
     readWorkspace?: UiRunOptions["readWorkspace"];
     createPersona?: UiRunOptions["commandContext"]["createPersona"];
+    starting?: boolean;
   } = {},
 ) {
   const session = new FakeSession();
   const store = new InkUiStore();
+  if (overrides.starting === true) store.setStarting(true);
   const recordUsage = overrides.recordUsage ?? vi.fn(async (_costUsd: number) => SNAPSHOT);
   const options: UiRunOptions = {
     commandContext: {
@@ -1080,6 +1082,23 @@ describe("App", () => {
 
       await vi.waitFor(() => expect(frame()).toContain("세션 선택을 취소했습니다"));
       expect(session.replace).not.toHaveBeenCalled();
+    });
+
+    it("시작 질문(beforeStart) 중에는 시작 명령을 미루고 입력을 받지 않는다", async () => {
+      const { stdin, session, store, frame } = renderApp({
+        listSessions: async () => sessionItems(2),
+        startupCommand: "/resume",
+        starting: true,
+      });
+
+      await press(stdin, "안녕");
+      await press(stdin, ENTER);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(frame()).not.toContain("이어서 열 세션");
+      expect(session.sent).toEqual([]);
+
+      store.setStarting(false);
+      await vi.waitFor(() => expect(frame()).toContain("이어서 열 세션"));
     });
 
     it("Ctrl+C는 목록 창을 닫는다", async () => {

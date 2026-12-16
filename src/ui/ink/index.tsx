@@ -31,6 +31,9 @@ export function createInkUi({ stdin, stdout, historyFile }: InkUiOptions): ChatU
     asker: store.asker,
     run: (session, options) =>
       new Promise((resolve) => {
+        const { beforeStart } = options;
+        // 시작 질문이 끝날 때까지 입력창을 끄고 시작 명령을 미룬다(질문은 질문 창으로 뜬다). 첫 렌더 전에 표시한다.
+        if (beforeStart !== undefined) store.setStarting(true);
         // Ctrl+C는 App이 직접 처리한다(질문 중 거부, 턴 중단, 두 번 눌러 종료).
         const instance = render(
           <App
@@ -58,9 +61,16 @@ export function createInkUi({ stdin, stdout, historyFile }: InkUiOptions): ChatU
             .then(() => resolve());
         });
         const { migration } = options.commandContext;
+        const startupIo = {
+          ask: store.asker,
+          print: (text: string) => store.addNotice("info", text),
+          signal: new AbortController().signal,
+        };
         void startSession(session, options.resume, {
           ...(migration === undefined ? {} : { migration }),
           print: (text) => store.addNotice("dim", text),
+          ...(beforeStart === undefined ? {} : { beforeStart: () => beforeStart(startupIo) }),
+          onReady: () => store.setStarting(false),
         });
       }),
   };

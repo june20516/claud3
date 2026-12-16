@@ -57,6 +57,8 @@ export interface InkUiSnapshot {
   remainingCreditUsd?: number;
   /** 상태 줄의 디렉터리·브랜치. 읽기 전이나 읽지 못하면 없다. */
   workspace?: WorkspaceInfo;
+  /** 시작 질문(beforeStart) 중. 입력창은 받지 않고 시작 명령을 미룬다. */
+  starting?: boolean;
 }
 
 export interface QuestionDialogState {
@@ -178,6 +180,11 @@ export class InkUiStore {
 
   setWorkspace(workspace: WorkspaceInfo): void {
     this.update({ workspace });
+  }
+
+  /** 시작 질문 중인지 표시한다. 끝나면(false) App이 시작 명령을 낸다. */
+  setStarting(starting: boolean): void {
+    this.update({ starting });
   }
 
   private askPermission(request: PermissionRequest): Promise<PermissionDecision> {
@@ -323,6 +330,7 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
     picker,
     remainingCreditUsd: remaining,
     workspace,
+    starting = false,
   } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const lastIdleInterruptAt = useRef(0);
   /** 실행 중인 명령(예: /persona-create)의 중단. 턴이 없을 때 Esc로 abort한다. */
@@ -395,6 +403,10 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
       store.answerQuestion(text.trim());
       return;
     }
+    // 시작 질문 중에는 연결 전이라 입력을 받지 않는다(입력창도 꺼져 있다).
+    if (store.getSnapshot().starting === true) {
+      return;
+    }
     // /persona-create처럼 질문을 주고받는 명령이 도는 동안 다른 입력이 끼면 Esc가 엉뚱한 것을 멈춘다.
     if (commandAbort.current !== undefined) {
       store.addNotice("dim", "명령이 끝난 뒤 다시 입력해 주세요");
@@ -404,10 +416,10 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
     runInput(text);
   };
 
-  // 시작 명령은 처음 그린 뒤 한 번만 실행한다(입력한 것이 아니므로 대화 영역에 남기지 않는다).
+  // 시작 명령은 시작 질문이 끝난 뒤 한 번만 실행한다(입력한 것이 아니므로 대화 영역에 남기지 않는다).
   const startedRef = useRef(false);
   useEffect(() => {
-    if (startupCommand !== undefined && !startedRef.current) {
+    if (startupCommand !== undefined && !starting && !startedRef.current) {
       startedRef.current = true;
       runInput(startupCommand);
     }
@@ -496,7 +508,7 @@ export function App({ store, session, commandContext, initialHistory, saveHistor
       <Box ref={inputBoxRef} marginTop={1}>
         <InputBox
           originRow={inputBoxTop}
-          isActive={dialog === undefined && picker === undefined && (question === undefined || question.typing)}
+          isActive={dialog === undefined && picker === undefined && (question === undefined ? !starting : question.typing)}
           initialHistory={initialHistory}
           onSubmit={submit}
           onInterrupt={handleInterrupt}

@@ -2,7 +2,7 @@
  * 하네스 구성 해석 (spec 2 3절): 저장소·플러그인 복사본·프로젝트 설정을 읽어 룰북·스킬·MCP·훅·권한 규칙을 합친다.
  * 연결할 때마다 다시 읽는다(캐시하지 않는다).
  */
-import { stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { HookPoint } from "../hooks.js";
 import { isRecord } from "../guards.js";
@@ -326,6 +326,45 @@ function addHookGroups(
   }
 }
 
+/** 신뢰한 프로젝트에서 읽는 스킬 폴더(프로젝트 루트 기준, 읽는 순서) */
+const PROJECT_SKILL_DIRS = [join(".agents", "skills"), join(".claude", "skills")];
+/** 신뢰한 프로젝트에서 읽는 MCP 파일 */
+const PROJECT_MCP_FILE = ".mcp.json";
+/** 신뢰한 프로젝트에서 훅·권한 규칙을 읽는 설정 파일(읽는 순서) */
+const PROJECT_SETTINGS_FILES = [join(".claude", "settings.json"), join(".claude", "settings.local.json")];
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 숨김 파일이 아닌 항목이 있는 폴더인지 */
+async function hasEntries(dir: string): Promise<boolean> {
+  try {
+    return (await readdir(dir)).some((name) => !name.startsWith("."));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 신뢰하면 구성 해석이 이 프로젝트에서 읽을 파일·폴더(절대 경로): 스킬 폴더 → `.mcp.json` → `.claude/settings*.json`.
+ * 있는 것만 돌려준다(빈 스킬 폴더는 뺀다). 룰북은 신뢰와 상관없이 읽으므로 넣지 않는다
+ */
+export async function projectSettingFiles(projectRoot: string): Promise<string[]> {
+  const files: string[] = [];
+  for (const dir of PROJECT_SKILL_DIRS) {
+    if (await hasEntries(join(projectRoot, dir))) files.push(join(projectRoot, dir));
+  }
+  for (const file of [PROJECT_MCP_FILE, ...PROJECT_SETTINGS_FILES]) {
+    if (await isFile(join(projectRoot, file))) files.push(join(projectRoot, file));
+  }
+  return files;
+}
+
 /** 읽은 것이 없는 구성. 구성을 읽지 못했을 때 이것으로 연결한다(질문 전 기본값과 같이 전역 규칙 적용·신뢰하지 않음) */
 export function emptyHarnessConfig(projectRoot: string): ResolvedHarnessConfig {
   return {
@@ -370,10 +409,7 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
     ...plugins.map((plugin) => ({ dir: join(plugin.root, "skills"), origin: `plugin:${plugin.name}` })),
   ];
   if (trusted) {
-    skillDirs.push(
-      { dir: join(projectRoot, ".agents", "skills"), origin: "project" },
-      { dir: join(projectRoot, ".claude", "skills"), origin: "project" },
-    );
+    skillDirs.push(...PROJECT_SKILL_DIRS.map((dir) => ({ dir: join(projectRoot, dir), origin: "project" })));
   }
   const skills = await discoverSkills(skillDirs, {
     onWarning,
@@ -381,12 +417,12 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
   });
 
   // 프로젝트 쪽 설정 파일은 신뢰한 프로젝트에서만 읽는다
-  const projectSettings = trusted
-    ? [
-        await readProjectSettingsFile(join(projectRoot, ".claude", "settings.json"), onWarning),
-        await readProjectSettingsFile(join(projectRoot, ".claude", "settings.local.json"), onWarning),
-      ]
-    : [];
+  const projectSettings: ProjectClaudeSettings[] = [];
+  if (trusted) {
+    for (const file of PROJECT_SETTINGS_FILES) {
+      projectSettings.push(await readProjectSettingsFile(join(projectRoot, file), onWarning));
+    }
+  }
 
   // MCP: 앱 → 플러그인 → (신뢰) 프로젝트 `.mcp.json`
   const mcpServers: Record<string, McpServerSpec> = {};
@@ -401,7 +437,7 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
     addMcpServers(mcpServers, renamed, origin, onWarning);
   });
   if (trusted) {
-    const projectMcp = await readJson(join(projectRoot, ".mcp.json"), validateLooseMcp, onWarning);
+    const projectMcp = await readJson(join(projectRoot, PROJECT_MCP_FILE), validateLooseMcp, onWarning);
     addMcpServers(mcpServers, projectMcp?.mcpServers ?? {}, "project", onWarning);
   }
 

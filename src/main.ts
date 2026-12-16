@@ -6,7 +6,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs as parseNodeArgs } from "node:util";
 import { MissingApiKeyError, readApiKey } from "./auth.js";
 import type { PermissionMode } from "./harness/events.js";
-import { resolveHarnessConfig, type ResolvedHarnessConfig } from "./harness/config/resolve.js";
+import { projectSettingFiles, resolveHarnessConfig, type ResolvedHarnessConfig } from "./harness/config/resolve.js";
+import { allSources } from "./harness/import/sources/index.js";
 import { findProjectRoot } from "./harness/config/rulebook.js";
 import { createAnthropicModelClient } from "./harness/model/anthropic.js";
 import type { AllowScope } from "./harness/permissionRules/alwaysAllow.js";
@@ -19,6 +20,7 @@ import type { RecordStore } from "./harness/record/store.js";
 import type { Runner } from "./harness/runner.js";
 import { HarnessSession } from "./harness/session.js";
 import { createHarnessStore } from "./harness/store/store.js";
+import type { ImportFlowDeps } from "./importFlow.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
 import { setActionLineStyling } from "./markdown.js";
 import { openPersona } from "./persona/bootstrap.js";
@@ -35,11 +37,12 @@ import type { PersonaRuntime } from "./persona/runtime.js";
 import type { SelectablePermissionMode } from "./permissionModes.js";
 import { createChatSdkRunner, createResearchSdkRunner } from "./runner/claudeSdk/factory.js";
 import { loadSessionList } from "./sessionList.js";
+import { countGlobalRules, runStartupFlow } from "./startupFlow.js";
 import { createInkUi } from "./ui/ink/index.js";
 import { createPlainUi } from "./ui/plain.js";
 import type { ChatUi } from "./ui/runOptions.js";
 import { addUsage, configDir, readUsage, recordUsageInBackground } from "./usageStore.js";
-import { readUserConfig, resolvePermissionMode } from "./userConfig.js";
+import { readUserConfig, resolvePermissionMode, userConfigAppSettings } from "./userConfig.js";
 import { readWorkspaceInfo } from "./workspaceInfo.js";
 
 export interface CliArgs {
@@ -316,6 +319,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       }),
     (line) => notices.publish(line),
   );
+  // 시작 질문(첫 실행 가져오기·처음 여는 프로젝트)과 관계 검토는 답할 사람이 있을 때(stdin·stdout 모두 TTY)만 띄운다.
+  const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
+  // /import와 첫 실행 가져오기의 의존성. 어댑터·가져오기 경고는 알림 채널로 화면에 보낸다.
+  const publishNotice = (line: string): void => notices.publish(line);
+  const importDeps: ImportFlowDeps = {
+    store: harnessStore,
+    sources: allSources({ homeDir: homedir(), env: process.env, onWarning: publishNotice }),
+    appSettings: userConfigAppSettings(),
+    homeDir: homedir(),
+    model: modelClient,
+    records,
+    configDir: configDir(),
+    cwd,
+    onWarning: publishNotice,
+  };
   let persona: PersonaRuntime | undefined;
   let relationship: PersonaRelationship | undefined;
   let growth: PersonaGrowth | undefined;
@@ -374,7 +392,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const startupCommand = chooseStartupCommand({
     pickResume: args.pickResume === true,
     pendingProposal: relationship?.hasPendingProposal() ?? false,
-    interactive: process.stdin.isTTY === true,
+    interactive,
   });
   await ui.run(session, {
     commandContext: {
@@ -387,6 +405,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         : { showCondition: () => persona.conditionReport(), currentPersonaName: persona.snapshot().profile.name }),
       ...(relationship === undefined ? {} : { relationship }),
       ...(growth === undefined ? {} : { growth }),
+      importFlow: importDeps,
       createConditionSheet: (name, io) =>
         createConditionSheet(name, io, {
           modelClient,
@@ -413,6 +432,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     recordUsage: (costUsd) => addUsage(costUsd),
     ...(persona === undefined ? {} : { persona }),
     notices,
+    // 연결 전에 묻는다. 끝난 뒤 화면이 세션을 열고 시작 명령(/resume·/relationship review)을 낸다.
+    beforeStart: (io) =>
+      runStartupFlow(io, {
+        store: harnessStore,
+        cwd,
+        interactive,
+        importDeps,
+        listProjectSettingFiles: projectSettingFiles,
+        globalRuleCount: () => countGlobalRules(harnessStore),
+        notify: publishNotice,
+      }),
   });
   await waitForMigrationBeforeExit(migration, warn);
   for (const line of notices.drain()) {

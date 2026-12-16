@@ -111,13 +111,13 @@ function labelOf(pending: Pending): string {
 
 // ---------- 묻기 ----------
 
-type Option = string | { label: string; description: string };
+export type ChoiceOption = string | { label: string; description: string };
 
 /**
  * 한 질문을 묻고 고른 label을 돌려준다. 선택지에 없는 답(직접 쓴 글)이면 다시 묻는다.
  * 취소하거나 명령이 중단되면 undefined
  */
-async function askChoice(io: ImportFlowIo, header: string, text: string, options: Option[]): Promise<string | undefined> {
+export async function askChoice(io: ImportFlowIo, header: string, text: string, options: ChoiceOption[]): Promise<string | undefined> {
   const normalized = options.map((option) => (typeof option === "string" ? { label: option, description: "" } : option));
   while (!io.signal.aborted) {
     const answers = await io.ask({ questions: [{ question: text, header, options: normalized, multiSelect: false }], signal: io.signal });

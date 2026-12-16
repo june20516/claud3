@@ -723,6 +723,62 @@ describe("startSession", () => {
     await starting;
     expect(session.start).toHaveBeenCalledWith("abc");
   });
+
+  it("beforeStart가 끝난 뒤 onReady를 부르고 세션을 시작한다", async () => {
+    const session = fakeSession();
+    const order: string[] = [];
+    let finish: () => void = () => undefined;
+    const beforeStart = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = () => {
+            order.push("beforeStart 끝");
+            resolve();
+          };
+        }),
+    );
+    session.start.mockImplementation(async () => {
+      order.push("start");
+    });
+
+    const starting = startSession(session, undefined, {
+      print: () => undefined,
+      beforeStart,
+      onReady: () => order.push("onReady"),
+    });
+    await vi.waitFor(() => expect(beforeStart).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(session.start).not.toHaveBeenCalled();
+    finish();
+    await starting;
+
+    expect(order).toEqual(["beforeStart 끝", "start", "onReady"]);
+  });
+
+  it("beforeStart가 던지면 이유를 한 줄로 내고 그대로 시작한다", async () => {
+    const session = fakeSession();
+    const printed: string[] = [];
+    const onReady = vi.fn();
+
+    await startSession(session, undefined, {
+      print: (t) => printed.push(t),
+      beforeStart: async () => {
+        throw new Error("깨짐");
+      },
+      onReady,
+    });
+
+    expect(printed).toEqual(["시작 질문을 마치지 못했습니다: 깨짐"]);
+    expect(session.start).toHaveBeenCalledWith(undefined);
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+
+  it("beforeStart가 없어도 onReady를 부른다", async () => {
+    const session = fakeSession();
+    const onReady = vi.fn();
+    await startSession(session, undefined, { print: () => undefined, onReady });
+    expect(onReady).toHaveBeenCalledOnce();
+  });
 });
 
 describe("/import", () => {

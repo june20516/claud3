@@ -22,6 +22,18 @@ export interface UiRunOptions {
   notices?: NoticeSource;
   /** --persona로 켠 인격. 화면이 구독해 캐릭터 패널을 그린다. */
   persona?: Pick<PersonaRuntime, "snapshot" | "subscribe">;
+  /**
+   * 연결 전에 묻는 시작 질문(첫 실행 가져오기·처음 여는 프로젝트). 화면은 이것이 끝난 뒤 세션을 열고 시작 명령을 낸다.
+   * 그동안 입력은 받지 않는다(plain: 프롬프트를 띄우지 않음, Ink: 입력창 대신 질문 창).
+   */
+  beforeStart?: (io: StartupIo) => Promise<void>;
+}
+
+/** 시작 질문이 쓰는 화면 기능 */
+export interface StartupIo {
+  ask: UserQuestionPrompter;
+  print: (text: string) => void;
+  signal: AbortSignal;
 }
 
 export interface ChatUi {

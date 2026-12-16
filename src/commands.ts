@@ -84,17 +84,36 @@ async function waitForMigration(migration: MigrationProgress | undefined, print:
   await migration.done;
 }
 
-/** 화면이 세션을 시작한다. --resume <id>는 옮기기가 끝난 뒤 연다. */
+export interface StartSessionContext {
+  migration?: MigrationProgress;
+  print: (text: string) => void;
+  /** 연결 전에 묻는 시작 질문(첫 실행 가져오기·처음 여는 프로젝트). 끝난 뒤에 세션을 연다. */
+  beforeStart?: () => Promise<void>;
+  /** 시작 질문이 끝나 입력을 받을 수 있을 때 부른다. 화면은 여기서 시작 명령을 내고 프롬프트를 띄운다. */
+  onReady?: () => void;
+}
+
+/** 화면이 세션을 시작한다. 시작 질문을 먼저 기다리고, --resume <id>는 옮기기가 끝난 뒤 연다. */
 export async function startSession(
   session: { start(resume?: string): Promise<void> },
   resume: string | undefined,
-  context: { migration?: MigrationProgress; print: (text: string) => void },
+  context: StartSessionContext,
 ): Promise<void> {
-  // 옮기기 중이 아니면 기다리지 않고 바로 시작한다(첫 await 전이라 같은 틱에 부른다).
-  if (resume !== undefined && context.migration?.inProgress() === true) {
-    await waitForMigration(context.migration, context.print);
+  if (context.beforeStart !== undefined) {
+    try {
+      await context.beforeStart();
+    } catch (error) {
+      // 시작 질문이 실패해도 연결은 한다(질문 전 기본값으로)
+      context.print(`시작 질문을 마치지 못했습니다: ${errorText(error)}`);
+    }
   }
-  await session.start(resume);
+  // 옮기기 중이 아니면 기다리지 않고 바로 시작한다(시작 명령보다 먼저 부른다).
+  const started =
+    resume !== undefined && context.migration?.inProgress() === true
+      ? waitForMigration(context.migration, context.print).then(() => session.start(resume))
+      : session.start(resume);
+  context.onReady?.();
+  await started;
 }
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODEL_HINT = "바꾸려면: /model <ID>";
