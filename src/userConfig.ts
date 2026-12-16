@@ -13,6 +13,8 @@ export interface UserConfig {
   permissionMode?: SelectablePermissionMode;
   /** 개인 휴가 날짜(`YYYY-MM-DD`). 인격 컨디션이 휴일처럼 다룬다. */
   holidays?: string[];
+  /** 디렉터리마다 읽을 룰북 파일 이름. 없으면 하네스 기본값(`AGENTS.md`, `CLAUDE.md`)을 쓴다. */
+  rulebookNames?: string[];
 }
 
 export interface UserConfigResult {
@@ -60,6 +62,10 @@ export async function readUserConfig(dir: string = configDir()): Promise<UserCon
   if (holidays !== undefined) {
     config.holidays = holidays;
   }
+  const rulebookNames = readRulebookNames(record.rulebookNames, filePath, warnings);
+  if (rulebookNames !== undefined) {
+    config.rulebookNames = rulebookNames;
+  }
   return { config, warnings };
 }
 
@@ -97,6 +103,26 @@ function readHolidays(value: unknown, filePath: string, warnings: string[]): str
     }
   }
   return dates.size > 0 ? [...dates] : undefined;
+}
+
+/** 경로가 아닌 파일 이름만 받는다. 잘못된 값은 그 값만 경고하고 버린다. 배열이 아니면 undefined(기본값을 쓴다). */
+function readRulebookNames(value: unknown, filePath: string, warnings: string[]): string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    warnings.push(`${filePath}: rulebookNames는 파일 이름 문자열 배열이어야 합니다`);
+    return undefined;
+  }
+  const names = new Set<string>();
+  for (const item of value) {
+    if (typeof item === "string" && item !== "" && !/[\\/]/.test(item)) {
+      names.add(item);
+    } else {
+      warnings.push(`${filePath}: rulebookNames의 파일 이름이 아닙니다: ${displayValue(item)}`);
+    }
+  }
+  return [...names];
 }
 
 export interface StartupModeResult {

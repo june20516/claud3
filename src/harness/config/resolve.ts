@@ -1,0 +1,348 @@
+/**
+ * 하네스 구성 해석 (spec 2 3절): 저장소·플러그인 복사본·프로젝트 설정을 읽어 룰북·스킬·MCP·훅·권한 규칙을 합친다.
+ * 연결할 때마다 다시 읽는다(캐시하지 않는다).
+ */
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
+import type { HookPoint } from "../hooks.js";
+import { isRecord } from "../guards.js";
+import { collectRules, type CollectedRules } from "../permissionRules/match.js";
+import type { McpServerSpec } from "../runner.js";
+import { readJsonFile, type Validated } from "../store/jsonFile.js";
+import type { HarnessStore } from "../store/store.js";
+import {
+  HOOK_EVENT_NAMES,
+  parseRuleLists,
+  validateHooksFile,
+  validateMcpFile,
+  type HookMatcherGroup,
+  type HooksFile,
+  type McpFile,
+  type RuleLists,
+  type SourceRecord,
+} from "../store/types.js";
+import { buildHookEnv, type ResolvedHookGroup, type UserHookSet } from "../userHooks/handlers.js";
+import { DEFAULT_RULEBOOK_NAMES, findProjectRoot, readRulebookChain } from "./rulebook.js";
+import { discoverSkills, type SkillDir, type SkillInfo } from "./skills.js";
+
+/** 구성 해석이 보는 앱 설정 부분. 하네스는 `src/userConfig.ts`(persona를 import함)를 import하지 않는다 */
+export interface HarnessUserConfig {
+  rulebookNames?: string[];
+}
+
+export interface ResolveHarnessConfigParams {
+  store: HarnessStore;
+  cwd: string;
+  homeDir: string;
+  userConfig: HarnessUserConfig;
+  onWarning: (message: string) => void;
+}
+
+export interface ResolvedHarnessConfig {
+  projectRoot: string;
+  rulebook: { text: string; files: string[] };
+  skills: SkillInfo[];
+  mcpServers: Record<string, McpServerSpec>;
+  hooks: UserHookSet;
+  rules: { lists: RuleLists[]; collected: CollectedRules };
+  trusted: boolean;
+  applyGlobal: boolean;
+  /** "항상 허용" 규칙을 저장할 곳. applyGlobal이면 전역 */
+  scope: "global" | "project";
+}
+
+type Warn = (message: string) => void;
+
+/** 복사본이 있는 켜진 플러그인 */
+interface VendoredPlugin {
+  name: string;
+  root: string;
+  dataDir: string;
+}
+
+/** `sources.json`에서 끈 항목의 이름(종류별) */
+interface DisabledNames {
+  skill: Set<string>;
+  mcp: Set<string>;
+  hook: Set<string>;
+}
+
+/** 훅 항목 이름(spec 2절): `<이벤트>/<matcher>/<첫 명령 앞 40자>` */
+export function hookItemName(event: HookPoint, group: HookMatcherGroup): string {
+  const command = group.hooks[0]?.command ?? "";
+  return `${event}/${group.matcher ?? ""}/${[...command].slice(0, 40).join("")}`;
+}
+
+/** 플러그인 MCP 서버 이름(spec 5절). `.`·공백은 `_`로 */
+export function pluginMcpServerName(plugin: string, server: string): string {
+  return `plugin_${plugin}_${server}`.replace(/[.\s]/g, "_");
+}
+
+/** 플러그인 기록의 지문은 `<이름>@<버전>`이고 복사본 폴더 이름과 같다(spec 4절) */
+function pluginNameOf(record: SourceRecord): string {
+  const fingerprint = record.appFingerprint;
+  const at = fingerprint.lastIndexOf("@");
+  return at > 0 ? fingerprint.slice(0, at) : record.name;
+}
+
+function disabledNames(records: SourceRecord[]): DisabledNames {
+  const names: DisabledNames = { skill: new Set(), mcp: new Set(), hook: new Set() };
+  for (const record of records) {
+    if (record.disabled !== true) continue;
+    if (record.kind === "skill" || record.kind === "mcp" || record.kind === "hook") names[record.kind].add(record.name);
+  }
+  return names;
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function vendoredPlugins(
+  store: HarnessStore,
+  records: SourceRecord[],
+  onWarning: Warn,
+): Promise<VendoredPlugin[]> {
+  const plugins: VendoredPlugin[] = [];
+  for (const record of records) {
+    if (record.kind !== "plugin" || record.disabled === true) continue;
+    const name = pluginNameOf(record);
+    const folder = record.appFingerprint;
+    // 지문이 폴더 이름이므로 vendor/ 밖을 가리키는 값은 쓰지 않는다
+    if (folder === "" || folder === "." || folder === ".." || /[\\/]/.test(folder)) {
+      onWarning(`플러그인 "${record.name}"의 기록이 복사본 폴더를 가리키지 않아 넣지 않습니다: ${folder}`);
+      continue;
+    }
+    const root = join(store.paths.vendorDir, folder);
+    if (!(await isDirectory(root))) {
+      onWarning(`플러그인 "${name}"의 복사본(${root})이 없어 넣지 않습니다`);
+      continue;
+    }
+    plugins.push({ name, root, dataDir: join(store.paths.pluginDataDir, name) });
+  }
+  return plugins;
+}
+
+/** 경고 앞에 파일 경로를 붙인다 */
+function report(path: string, warnings: string[], onWarning: Warn): void {
+  for (const message of warnings) onWarning(`${path}: ${message}`);
+}
+
+/** JSON 파일을 읽어 검증한다. 없으면 undefined */
+async function readJson<T>(
+  path: string,
+  validate: (value: unknown) => Validated<T> | undefined,
+  onWarning: Warn,
+): Promise<T | undefined> {
+  const result = await readJsonFile<T | undefined>(path, validate, undefined);
+  report(path, result.warnings, onWarning);
+  return result.value;
+}
+
+/** 이미 읽은 값을 검증한다. 모양이 틀리면 경고하고 undefined */
+function validateValue<T>(
+  value: unknown,
+  validate: (value: unknown) => Validated<T> | undefined,
+  label: string,
+  onWarning: Warn,
+): T | undefined {
+  const result = validate(value);
+  if (result === undefined) {
+    onWarning(`${label}: 모양이 맞지 않아 뺍니다`);
+    return undefined;
+  }
+  report(label, result.warnings, onWarning);
+  return result.value;
+}
+
+function anyRecord(value: unknown): Validated<Record<string, unknown>> | undefined {
+  return isRecord(value) ? { value, warnings: [] } : undefined;
+}
+
+/** `.mcp.json`은 `{ mcpServers: {...} }`이거나 서버 맵 자체다 */
+function validateLooseMcp(value: unknown): Validated<McpFile> | undefined {
+  if (isRecord(value) && !isRecord(value.mcpServers)) return validateMcpFile({ mcpServers: value });
+  return validateMcpFile(value);
+}
+
+/**
+ * 플러그인의 훅·MCP. 전용 파일(`hooks/hooks.json`·`.mcp.json`)이 있으면 그것,
+ * 없으면 `plugin.json`의 필드(내용이거나 플러그인 폴더 기준 파일 경로)를 읽는다.
+ */
+async function readPluginPart<T>(
+  plugin: VendoredPlugin,
+  manifest: Record<string, unknown>,
+  part: { file: string; key: "hooks" | "mcpServers"; validate: (value: unknown) => Validated<T> | undefined },
+  onWarning: Warn,
+): Promise<T | undefined> {
+  const own = await readJson(join(plugin.root, part.file), part.validate, onWarning);
+  if (own !== undefined) return own;
+  const field = manifest[part.key];
+  if (field === undefined) return undefined;
+  if (typeof field === "string") return readJson(join(plugin.root, field), part.validate, onWarning);
+  return validateValue({ [part.key]: field }, part.validate, join(plugin.root, ".claude-plugin", "plugin.json"), onWarning);
+}
+
+interface PluginContents {
+  hooks: HooksFile;
+  mcp: McpFile;
+}
+
+async function readPluginContents(plugin: VendoredPlugin, onWarning: Warn): Promise<PluginContents> {
+  const manifest = (await readJson(join(plugin.root, ".claude-plugin", "plugin.json"), anyRecord, onWarning)) ?? {};
+  const hooksPart = { file: join("hooks", "hooks.json"), key: "hooks" as const, validate: validateHooksFile };
+  const mcpPart = { file: ".mcp.json", key: "mcpServers" as const, validate: validateLooseMcp };
+  const hooks = await readPluginPart(plugin, manifest, hooksPart, onWarning);
+  const mcp = await readPluginPart(plugin, manifest, mcpPart, onWarning);
+  return { hooks: hooks ?? { hooks: {} }, mcp: mcp ?? { mcpServers: {} } };
+}
+
+/** 프로젝트 `.claude/settings.json`·`settings.local.json`의 훅과 권한 규칙 */
+interface ProjectClaudeSettings {
+  hooks: HooksFile;
+  permissions: RuleLists;
+}
+
+async function readProjectSettingsFile(path: string, onWarning: Warn): Promise<ProjectClaudeSettings> {
+  const raw = (await readJson(path, anyRecord, onWarning)) ?? {};
+  const hooks = raw.hooks === undefined ? undefined : validateValue({ hooks: raw.hooks }, validateHooksFile, path, onWarning);
+  const warnings: string[] = [];
+  const permissions = isRecord(raw.permissions)
+    ? parseRuleLists(raw.permissions, "permissions", warnings)
+    : { allow: [], ask: [], deny: [] };
+  report(path, warnings, onWarning);
+  return { hooks: hooks ?? { hooks: {} }, permissions };
+}
+
+/** MCP 서버를 차례로 더한다. 이름이 이미 있으면 앞 것이 이기고 경고한다 */
+function addMcpServers(
+  target: Record<string, McpServerSpec>,
+  servers: Record<string, McpServerSpec>,
+  origin: string,
+  onWarning: Warn,
+): void {
+  for (const [name, spec] of Object.entries(servers)) {
+    if (name in target) {
+      onWarning(`MCP 서버 "${name}"가 겹쳐 ${origin} 쪽은 쓰지 않습니다`);
+      continue;
+    }
+    target[name] = spec;
+  }
+}
+
+function addHookGroups(
+  target: Partial<Record<HookPoint, ResolvedHookGroup[]>>,
+  file: HooksFile,
+  extra: Omit<ResolvedHookGroup, "matcher" | "hooks">,
+  isDisabled: (event: HookPoint, group: HookMatcherGroup) => boolean,
+): void {
+  for (const event of HOOK_EVENT_NAMES) {
+    for (const group of file.hooks[event] ?? []) {
+      if (isDisabled(event, group)) continue;
+      const resolved: ResolvedHookGroup = { ...extra, hooks: group.hooks };
+      if (group.matcher !== undefined) resolved.matcher = group.matcher;
+      (target[event] ??= []).push(resolved);
+    }
+  }
+}
+
+export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): Promise<ResolvedHarnessConfig> {
+  const { store, cwd, homeDir, onWarning } = params;
+  const projectRoot = await findProjectRoot(cwd);
+  const project = await store.readProject(projectRoot);
+  // 질문 전(null)에는 신뢰하지 않고 전역 규칙은 적용한다(spec 5절 TTY가 아닐 때와 같음)
+  const trusted = project.trusted ?? false;
+  const applyGlobal = project.applyGlobal ?? true;
+
+  const records = Object.values((await store.readSources()).items);
+  const disabled = disabledNames(records);
+  const plugins = await vendoredPlugins(store, records, onWarning);
+  const pluginContents = await Promise.all(plugins.map((plugin) => readPluginContents(plugin, onWarning)));
+
+  // 룰북은 신뢰와 상관없이 읽는다
+  const rulebook = await readRulebookChain({
+    globalRulebook: store.paths.rulebook,
+    projectRoot,
+    cwd,
+    names: params.userConfig.rulebookNames ?? DEFAULT_RULEBOOK_NAMES,
+    homeDir,
+  });
+
+  // 스킬: 앱 → 플러그인 → (신뢰) 프로젝트
+  const skillDirs: SkillDir[] = [
+    { dir: store.paths.skillsDir, origin: "app" },
+    ...plugins.map((plugin) => ({ dir: join(plugin.root, "skills"), origin: `plugin:${plugin.name}` })),
+  ];
+  if (trusted) {
+    skillDirs.push(
+      { dir: join(projectRoot, ".agents", "skills"), origin: "project" },
+      { dir: join(projectRoot, ".claude", "skills"), origin: "project" },
+    );
+  }
+  const skills = await discoverSkills(skillDirs, {
+    onWarning,
+    isDisabled: (skill) => skill.origin !== "project" && disabled.skill.has(skill.name),
+  });
+
+  // 프로젝트 쪽 설정 파일은 신뢰한 프로젝트에서만 읽는다
+  const projectSettings = trusted
+    ? [
+        await readProjectSettingsFile(join(projectRoot, ".claude", "settings.json"), onWarning),
+        await readProjectSettingsFile(join(projectRoot, ".claude", "settings.local.json"), onWarning),
+      ]
+    : [];
+
+  // MCP: 앱 → 플러그인 → (신뢰) 프로젝트 `.mcp.json`
+  const mcpServers: Record<string, McpServerSpec> = {};
+  const enabledOnly = (servers: Record<string, McpServerSpec>) =>
+    Object.fromEntries(Object.entries(servers).filter(([name]) => !disabled.mcp.has(name)));
+  addMcpServers(mcpServers, enabledOnly((await store.readMcp()).mcpServers), "app", onWarning);
+  plugins.forEach((plugin, index) => {
+    const servers = pluginContents[index]?.mcp.mcpServers ?? {};
+    const renamed = Object.fromEntries(
+      Object.entries(servers).map(([server, spec]) => [pluginMcpServerName(plugin.name, server), spec]),
+    );
+    addMcpServers(mcpServers, enabledOnly(renamed), `plugin:${plugin.name}`, onWarning);
+  });
+  if (trusted) {
+    const projectMcp = await readJson(join(projectRoot, ".mcp.json"), validateLooseMcp, onWarning);
+    addMcpServers(mcpServers, projectMcp?.mcpServers ?? {}, "project", onWarning);
+  }
+
+  // 훅: 앱 → 플러그인 → (신뢰) 프로젝트 settings.json → settings.local.json
+  const groups: UserHookSet["groups"] = {};
+  const hookDisabled = (event: HookPoint, group: HookMatcherGroup) => disabled.hook.has(hookItemName(event, group));
+  addHookGroups(groups, await store.readHooks(), { origin: "app" }, hookDisabled);
+  plugins.forEach((plugin, index) => {
+    const hooks = pluginContents[index]?.hooks ?? { hooks: {} };
+    addHookGroups(groups, hooks, { origin: "plugin", pluginRoot: plugin.root, pluginData: plugin.dataDir }, hookDisabled);
+  });
+  for (const settings of projectSettings) {
+    addHookGroups(groups, settings.hooks, { origin: "project" }, () => false);
+  }
+
+  // 권한 규칙: (applyGlobal) 전역 → 이 프로젝트 → (신뢰) 프로젝트 settings.json → settings.local.json
+  const lists: RuleLists[] = [];
+  if (applyGlobal) {
+    const { allow, ask, deny } = await store.readPermissions();
+    lists.push({ allow, ask, deny });
+  }
+  lists.push(project.permissions);
+  for (const settings of projectSettings) lists.push(settings.permissions);
+
+  return {
+    projectRoot,
+    rulebook,
+    skills,
+    mcpServers,
+    hooks: { groups, env: (group) => buildHookEnv(projectRoot, group) },
+    rules: { lists, collected: collectRules(lists) },
+    trusted,
+    applyGlobal,
+    scope: applyGlobal ? "global" : "project",
+  };
+}

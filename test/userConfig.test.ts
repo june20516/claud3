@@ -110,6 +110,30 @@ describe("readUserConfig", () => {
     await writeConfig(JSON.stringify({ other: 1 }));
     expect(await readUserConfig(dir)).toEqual({ config: {}, warnings: [] });
   });
+
+  it("rulebookNames를 읽고, 파일 이름이 아닌 값만 경고하고 버린다", async () => {
+    await writeConfig(JSON.stringify({ rulebookNames: ["AGENTS.md", "a/b.md", "", 3, "GEMINI.md"] }));
+    const { config, warnings } = await readUserConfig(dir);
+    expect(config).toEqual({ rulebookNames: ["AGENTS.md", "GEMINI.md"] });
+    const prefix = `${join(dir, "config.json")}: `;
+    expect(warnings).toEqual([
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: a/b.md`,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: `,
+      `${prefix}rulebookNames의 파일 이름이 아닙니다: 3`,
+    ]);
+  });
+
+  it("rulebookNames가 배열이 아니면 경고하고 기본값을 쓰도록 키를 넣지 않는다", async () => {
+    await writeConfig(JSON.stringify({ rulebookNames: "AGENTS.md" }));
+    const { config, warnings } = await readUserConfig(dir);
+    expect(config).toEqual({});
+    expect(warnings).toEqual([`${join(dir, "config.json")}: rulebookNames는 파일 이름 문자열 배열이어야 합니다`]);
+  });
+
+  it("빈 rulebookNames는 프로젝트 룰북을 읽지 않는다는 뜻으로 그대로 둔다", async () => {
+    await writeConfig(JSON.stringify({ rulebookNames: [] }));
+    expect(await readUserConfig(dir)).toEqual({ config: { rulebookNames: [] }, warnings: [] });
+  });
 });
 
 describe("resolvePermissionMode", () => {
