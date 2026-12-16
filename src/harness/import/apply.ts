@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { importTarget, isInsideDir, mapImportSpecs } from "../config/rulebook.js";
-import { hookItemNames, pluginItemRecordName } from "../config/resolve.js";
+import { hookGroupNames, hookItemNames, pluginItemRecordName } from "../config/resolve.js";
 import { discoverSkills } from "../config/skills.js";
 import type { McpServerSpec } from "../runner.js";
 import { isMissingFile, writeFileAtomic } from "../store/jsonFile.js";
@@ -27,7 +27,10 @@ import {
   isPluginSubRecord,
   KEPT_AFTER_GONE,
   locateHookGroup,
+  matchRecord,
   NEVER_IMPORTED,
+  otherSourcesRules,
+  withoutName,
   permissionImportPath,
   readPermissionSnapshot,
   recordKey,
@@ -112,18 +115,28 @@ async function copyTree(from: string, to: string, seen = new Set<string>()): Pro
   }
 }
 
-/** 임시 폴더에 다 만든 뒤 target 자리로 옮긴다. 실패하면 임시 폴더를 지우고 던진다 */
+/**
+ * 임시 폴더에 다 만든 뒤 target 자리로 옮긴다. 옛 폴더는 옆 이름으로 비켜 두었다가 새 폴더가 자리 잡은 뒤 지운다.
+ * 중간에 실패하면 임시 폴더를 지우고 옛 폴더를 되돌린 뒤 던진다
+ */
 async function replaceDir(store: HarnessStore, target: string, build: (dir: string) => Promise<void>): Promise<void> {
   const temp = tempPath(store);
+  const aside = `${temp}-old`;
+  let moved = false;
   try {
     await build(temp);
-    await rm(target, { recursive: true, force: true });
     await mkdir(dirname(target), { recursive: true });
+    if (await exists(target)) {
+      await rename(target, aside);
+      moved = true;
+    }
     await rename(temp, target);
   } catch (error) {
     await rm(temp, { recursive: true, force: true }).catch(() => undefined);
+    if (moved) await rename(aside, target).catch(() => undefined);
     throw error;
   }
+  if (moved) await rm(aside, { recursive: true, force: true }).catch(() => undefined);
 }
 
 // ---------- 기록 ----------
@@ -143,8 +156,9 @@ async function saveRecord(
   extra?: (file: SourcesFile) => void,
 ): Promise<void> {
   await store.updateSources((file) => {
-    const found = findRecord(file, source.id, item.kind, item.name);
-    const record: SourceRecord = { kind: item.kind, name: item.name, source: source.id, ...fields };
+    const found = matchRecord(file, source.id, item);
+    // 훅 꼬리가 바뀐 같은 항목이면 기록 이름을 그대로 둔다(R68)
+    const record: SourceRecord = { kind: item.kind, name: found?.record.name ?? item.name, source: source.id, ...fields };
     if (found?.record.disabled !== undefined) record.disabled = found.record.disabled;
     file.items[found?.key ?? recordKey(source.id, item.id)] = record;
     extra?.(file);
@@ -233,18 +247,22 @@ async function writeMcp(context: WriteContext, payload: Extract<ImportPayload, {
 }
 
 async function writeHook(context: WriteContext, payload: Extract<ImportPayload, { kind: "hook" }>): Promise<ApplyResult> {
-  const { event, group } = payload;
+  const { event } = payload;
+  const group = withoutName(payload.group);
   const fingerprint = fingerprintJson({ event, group });
-  const existing = context.existing;
+  // 앱 그룹에 기록 이름을 남겨 위치와 무관하게 가리킨다(R68)
+  const recordName = context.existing?.name ?? context.item.name;
+  const named: HookMatcherGroup = { ...group, name: recordName };
   await context.store.updateHooks((file) => {
     const groups = [...(file.hooks[event] ?? [])];
-    const at = isImported(existing) ? locateHookGroup(file, existing.name) : undefined;
-    if (at && at.event === event) {
-      groups[at.index] = group;
-    } else if (!groups.some((candidate) => fingerprintJson({ event, group: candidate }) === fingerprint)) {
-      // 같은 그룹이 이미 있으면(기록만 잃은 경우) 다시 넣지 않는다
-      groups.push(group);
-    }
+    const at = locateHookGroup(file, recordName);
+    // 이름 없는 같은 내용의 그룹이 있으면(기록만 잃은 경우) 그 그룹에 이름을 붙인다
+    const same = groups.findIndex(
+      (candidate) => candidate.name === undefined && fingerprintJson({ event, group: candidate }) === fingerprint,
+    );
+    if (at && at.event === event) groups[at.index] = named;
+    else if (same >= 0) groups[same] = named;
+    else groups.push(named);
     file.hooks[event] = groups;
     return file;
   });
@@ -258,24 +276,71 @@ async function writeHook(context: WriteContext, payload: Extract<ImportPayload, 
 
 const RULE_KEYS = ["allow", "ask", "deny"] as const;
 
-/** 지난번에 가져왔는데 이번 소스에 없는 규칙은 빼고, 새 규칙은 중복 없이 더한다. 앱이 직접 넣은 규칙은 둔다 */
-function mergeRules(app: RuleLists, previous: RuleLists | undefined, incoming: RuleLists): RuleLists {
-  const result: RuleLists = { allow: [], ask: [], deny: [] };
-  for (const key of RULE_KEYS) {
-    const dropped = (previous?.[key] ?? []).filter((rule) => !incoming[key].includes(rule));
-    const kept = app[key].filter((rule) => !dropped.includes(rule));
-    for (const rule of incoming[key]) if (!kept.includes(rule)) kept.push(rule);
-    result[key] = kept;
-  }
-  return result;
+function emptyRules(): RuleLists {
+  return { allow: [], ask: [], deny: [] };
 }
 
-function removeRules(app: RuleLists, imported: RuleLists): RuleLists {
-  return {
-    allow: app.allow.filter((rule) => !imported.allow.includes(rule)),
-    ask: app.ask.filter((rule) => !imported.ask.includes(rule)),
-    deny: app.deny.filter((rule) => !imported.deny.includes(rule)),
-  };
+/**
+ * 지난번에 이 소스가 더했는데 이번 소스에 없는 규칙은 빼고(다른 소스 파일에 있으면 둠), 새 규칙은 중복 없이 더한다.
+ * 이미 앱에 있던 규칙은 이 소스가 더한 것으로 치지 않는다(R69). 돌려주는 `added`가 다음 정리의 기준이다
+ */
+function mergeRules(
+  app: RuleLists,
+  previousAdded: RuleLists,
+  incoming: RuleLists,
+  others: RuleLists,
+): { lists: RuleLists; added: RuleLists; handedOver: RuleLists } {
+  const lists = emptyRules();
+  const added = emptyRules();
+  const handedOver = emptyRules();
+  for (const key of RULE_KEYS) {
+    // 이 소스가 더했지만 이제 주지 않는 규칙 중 다른 소스가 주는 것은 지우지 않고 그 소스에 넘긴다
+    handedOver[key] = previousAdded[key].filter((rule) => !incoming[key].includes(rule) && others[key].includes(rule));
+    const dropped = previousAdded[key].filter((rule) => !incoming[key].includes(rule) && !others[key].includes(rule));
+    const kept = app[key].filter((rule) => !dropped.includes(rule));
+    const stillAdded = previousAdded[key].filter((rule) => incoming[key].includes(rule) && kept.includes(rule));
+    const fresh: string[] = [];
+    for (const rule of incoming[key]) {
+      if (kept.includes(rule)) continue;
+      kept.push(rule);
+      fresh.push(rule);
+    }
+    lists[key] = kept;
+    added[key] = [...stillAdded, ...fresh];
+  }
+  return { lists, added, handedOver };
+}
+
+/** 넘길 규칙을 그 규칙을 주는 다른 소스의 권한 파일 `added`에 더한다(그 소스를 지울 때 함께 지워지게) */
+async function handOverRules(store: HarnessStore, sourceId: string, rules: RuleLists): Promise<void> {
+  if (RULE_KEYS.every((key) => rules[key].length === 0)) return;
+  const suffix = ".permissions.json";
+  const names = await readdir(store.paths.importsDir).catch(() => []);
+  const pending = { allow: [...rules.allow], ask: [...rules.ask], deny: [...rules.deny] };
+  for (const name of names) {
+    if (!name.endsWith(suffix) || name === `${sourceId}${suffix}`) continue;
+    const other = name.slice(0, -suffix.length);
+    const snapshot = await readPermissionSnapshot(store, other);
+    if (!snapshot) continue;
+    let changed = false;
+    for (const key of RULE_KEYS) {
+      const mine = pending[key].filter((rule) => snapshot.lists[key].includes(rule));
+      if (mine.length === 0) continue;
+      snapshot.added[key] = [...snapshot.added[key], ...mine.filter((rule) => !snapshot.added[key].includes(rule))];
+      pending[key] = pending[key].filter((rule) => !mine.includes(rule));
+      changed = true;
+    }
+    if (changed) await writeFileAtomic(permissionImportPath(store, other), `${JSON.stringify(snapshot, null, 2)}\n`);
+  }
+}
+
+/** 이 소스가 더한 규칙 중 다른 소스 파일에 없는 것만 지운다(R69) */
+function removeRules(app: RuleLists, added: RuleLists, others: RuleLists): RuleLists {
+  const lists = emptyRules();
+  for (const key of RULE_KEYS) {
+    lists[key] = app[key].filter((rule) => !added[key].includes(rule) || others[key].includes(rule));
+  }
+  return lists;
 }
 
 async function writePermission(
@@ -284,8 +349,19 @@ async function writePermission(
 ): Promise<ApplyResult> {
   const { store, source } = context;
   const previous = await readPermissionSnapshot(store, source.id);
-  await store.updatePermissions((file) => ({ ...file, ...mergeRules(file, previous?.lists, payload.lists) }));
-  const snapshot = payload.defaultMode ? { lists: payload.lists, defaultMode: payload.defaultMode } : { lists: payload.lists };
+  const others = await otherSourcesRules(store, source.id);
+  let added = emptyRules();
+  let handedOver = emptyRules();
+  await store.updatePermissions((file) => {
+    const merged = mergeRules(file, previous?.added ?? emptyRules(), payload.lists, others);
+    added = merged.added;
+    handedOver = merged.handedOver;
+    return { ...file, ...merged.lists };
+  });
+  await handOverRules(store, source.id, handedOver);
+  const snapshot = payload.defaultMode
+    ? { lists: payload.lists, added, defaultMode: payload.defaultMode }
+    : { lists: payload.lists, added };
   await writeFileAtomic(permissionImportPath(store, source.id), `${JSON.stringify(snapshot, null, 2)}\n`);
   if (payload.defaultMode) await context.appSettings.writePermissionMode(payload.defaultMode);
   const fingerprint = fingerprintJson({ lists: payload.lists, defaultMode: payload.defaultMode ?? null });
@@ -352,12 +428,17 @@ export function quotePluginVarsInCommand(command: string, vars: PluginVars): str
   return result;
 }
 
+/**
+ * 변수를 바꾸고, 그룹마다 바꾸기 전 명령으로 지은 이름(`hookItemNames`)을 `name`으로 남긴다.
+ * 복사본 경로가 이름에 들어가지 않아 새 버전에서도 이름이 같다(끄기가 이어진다)
+ */
 function substituteHooks(file: HooksFile, vars: PluginVars): HooksFile {
   const hooks: HooksFile["hooks"] = {};
   for (const event of HOOK_EVENT_NAMES) {
-    const groups = file.hooks[event];
+    const groups = file.hooks[event]?.map(withoutName);
     if (!groups) continue;
-    hooks[event] = groups.map((group) => {
+    const names = hookItemNames(event, groups);
+    hooks[event] = groups.map((group, index) => {
       const next: HookMatcherGroup = {
         hooks: group.hooks.map((hook): HookCommandSpec => {
           const command: HookCommandSpec = { ...hook, command: quotePluginVarsInCommand(hook.command, vars) };
@@ -366,6 +447,7 @@ function substituteHooks(file: HooksFile, vars: PluginVars): HooksFile {
         }),
       };
       if (group.matcher !== undefined) next.matcher = group.matcher;
+      next.name = names[index] ?? "";
       return next;
     });
   }
@@ -420,9 +502,9 @@ async function pluginSubRecords(
   }
   for (const event of HOOK_EVENT_NAMES) {
     const groups = hooks.hooks[event] ?? [];
-    const names = hookItemNames(event, groups);
+    const names = hookGroupNames(event, groups);
     groups.forEach((group, index) => {
-      add(`hook:${event}:${index}`, "hook", names[index] ?? "", fingerprintJson({ event, group }));
+      add(`hook:${event}:${index}`, "hook", names[index] ?? "", fingerprintJson({ event, group: withoutName(group) }));
     });
   }
   for (const [name, server] of Object.entries(mcpServers)) {
@@ -458,6 +540,7 @@ async function removeStaleCopies(store: HarnessStore, plugin: string): Promise<v
 async function writePlugin(context: WriteContext, payload: PluginPayload): Promise<ApplyResult> {
   const { store, source, item } = context;
   assertPlainName(payload.name, "플러그인");
+  assertNoOtherOwner(context, "플러그인");
   const folder = `${payload.name}@${payload.version}`;
   assertPlainName(folder, "플러그인 복사본");
   const root = join(store.paths.vendorDir, folder);
@@ -513,6 +596,26 @@ function toSpec(path: string): string {
   return path.split(sep).join("/");
 }
 
+/** dir 아래에서 keep에 없는 파일을 지우고, 비게 된 하위 폴더도 지운다 */
+async function pruneFiles(dir: string, keep: Set<string>): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const path = join(dir, name);
+    const info = await stat(path).catch(() => undefined);
+    if (info?.isDirectory()) {
+      await pruneFiles(path, keep);
+      if ((await readdir(path)).length === 0) await rm(path, { recursive: true, force: true });
+    } else if (!keep.has(path)) {
+      await rm(path, { force: true });
+    }
+  }
+}
+
 async function readOptional(path: string): Promise<string | undefined> {
   try {
     return await readFile(path, "utf8");
@@ -561,6 +664,8 @@ async function writeRulebook(context: WriteContext, payload: Extract<ImportPaylo
     if (target === undefined) continue;
     await writeFileAtomic(target, rewrite(file.text, dirname(original), dirname(target)));
   }
+  // 새 목록에 없는 옛 참조 파일은 지운다
+  await pruneFiles(rulesDir, new Set(targets.values()));
   if (next !== current) await store.writeRulebook(next);
   await writeFileAtomic(rulebookImportPath(store, source.id), payload.text);
   const fingerprint = fingerprintJson({ text: payload.text, files: payload.files });
@@ -598,7 +703,8 @@ async function removeAppItem(store: HarnessStore, record: SourceRecord): Promise
       return;
     case "permission": {
       const snapshot = await readPermissionSnapshot(store, record.source);
-      if (snapshot) await store.updatePermissions((file) => ({ ...file, ...removeRules(file, snapshot.lists) }));
+      const others = await otherSourcesRules(store, record.source);
+      if (snapshot) await store.updatePermissions((file) => ({ ...file, ...removeRules(file, snapshot.added, others) }));
       await rm(permissionImportPath(store, record.source), { force: true });
       return;
     }
@@ -652,14 +758,14 @@ async function applySourceItem(params: ApplyItemParams, item: SourceItem): Promi
   const { store, source, choice } = params;
   if (!hasItemKind(item)) return { ok: false, reason: "세션은 세션 가져오기로 들여옵니다" };
   const sources = await store.readSources();
-  const existing = findRecord(sources, source.id, item.kind, item.name)?.record;
+  const existing = matchRecord(sources, source.id, item)?.record;
 
   switch (choice) {
     case "skip":
       return { ok: true };
     case "ignore":
       await store.updateSources((file) => {
-        const found = findRecord(file, source.id, item.kind, item.name);
+        const found = matchRecord(file, source.id, item);
         const base: SourceRecord = found?.record ?? {
           kind: item.kind,
           name: item.name,
@@ -676,7 +782,7 @@ async function applySourceItem(params: ApplyItemParams, item: SourceItem): Promi
       if (!isImported(existing)) return { ok: false, reason: "가져온 적 없는 항목이라 유지할 앱 쪽 항목이 없습니다" };
       // 앱은 두고 소스 지문만 받는다. 이후 상태는 "앱에서 고침"(표시만)이다
       await store.updateSources((file) => {
-        const found = findRecord(file, source.id, item.kind, item.name);
+        const found = matchRecord(file, source.id, item);
         if (found) {
           const { ignored: _ignored, ...rest } = found.record;
           file.items[found.key] = { ...rest, importedFingerprint: item.fingerprint };

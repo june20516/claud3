@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { resolveHarnessConfig } from "../src/harness/config/resolve.js";
 import { applyItem, type ApplyChoice, type RulebookMerger } from "../src/harness/import/apply.js";
 import { createClaudeCodeSource } from "../src/harness/import/sources/claudeCode.js";
 import { pendingCount, scanSources, type SourceScan } from "../src/harness/import/status.js";
@@ -332,5 +333,79 @@ describe("실제 Claude Code 어댑터", () => {
     }
     expect(settings.mode).toBe("bypass");
     expect(pendingCount(scans)).toBe(0);
+  });
+});
+
+describe("겹치는 훅 이름 재현 (R68)", () => {
+  const g1 = { matcher: "Bash", hooks: [{ type: "command", command: "guard.sh" }] };
+  const g2 = { matcher: "Bash", hooks: [{ type: "command", command: "guard.sh", timeout: 5 }] };
+
+  async function writeSettings(groups: unknown[]): Promise<void> {
+    await put(join(home, ".claude", "settings.json"), JSON.stringify({ hooks: { PreToolUse: groups } }));
+  }
+
+  function hookItems(scans: SourceScan[]) {
+    return (scans[0]?.items ?? []).filter((entry) => entry.item.kind === "hook");
+  }
+
+  const resolveNow = () =>
+    resolveHarnessConfig({ store, cwd: root, homeDir: home, userConfig: {}, onWarning: () => undefined });
+
+  async function disable(name: string): Promise<void> {
+    await store.updateSources((file) => {
+      for (const record of Object.values(file.items)) if (record.name === name) record.disabled = true;
+      return file;
+    });
+  }
+
+  it("같은 이름 그룹 중 둘째만 가져와도 가져온 직후 same이고 끄기가 적용된다", async () => {
+    await writeSettings([g1, g2]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const second = hookItems(await scan(source))[1]?.item;
+    if (!second) throw new Error("항목 없음");
+    await apply(source, second);
+
+    const after = hookItems(await scan(source));
+    expect(after.map((entry) => entry.status)).toEqual(["new", "same"]);
+    await disable(second.name);
+    expect((await resolveNow()).hooks.groups.PreToolUse ?? []).toHaveLength(0);
+  });
+
+  it("소스에서 앞 그룹이 빠지면 남은 그룹의 기록·상태는 그대로이고 빠진 그룹만 사라짐이며, 끈 훅은 다시 켜지지 않는다", async () => {
+    await writeSettings([g1, g2]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const items = hookItems(await scan(source)).map((entry) => entry.item);
+    for (const item of items) await apply(source, item);
+    const [first, second] = items;
+    if (!first || !second) throw new Error("항목 없음");
+    await disable(second.name);
+
+    await writeSettings([g2]);
+    const scans = await scan(source);
+    const remaining = hookItems(scans);
+    // 겹침이 풀려 소스 쪽 이름은 꼬리가 떨어지지만, 같은 기록(이름 그대로)에 맞춰진다
+    expect(remaining.map((entry) => [entry.record?.name, entry.status])).toEqual([[second.name, "same"]]);
+    expect(remaining[0]?.record?.disabled).toBe(true);
+    expect(scans[0]?.gone.map((record) => record.name)).toEqual([first.name]);
+
+    const groups = (await resolveNow()).hooks.groups.PreToolUse ?? [];
+    expect(groups.map((group) => group.hooks[0]?.timeout)).toEqual([undefined]);
+  });
+
+  it("나중에 같은 이름 그룹이 생겨 소스 쪽 이름에 꼬리가 붙어도 같은 기록·same이고, 다시 가져와도 그룹이 늘지 않는다", async () => {
+    await writeSettings([g2]);
+    const source = createClaudeCodeSource({ homeDir: home });
+    const only = hookItems(await scan(source))[0]?.item;
+    if (!only) throw new Error("항목 없음");
+    await apply(source, only);
+
+    await writeSettings([g1, g2]);
+    const scans = await scan(source);
+    const matched = hookItems(scans).find((entry) => entry.record !== undefined);
+    expect([matched?.record?.name, matched?.status]).toEqual([only.name, "same"]);
+    if (!matched) throw new Error("맞춘 항목 없음");
+    await apply(source, matched.item, "takeSource");
+    expect((await store.readHooks()).hooks.PreToolUse).toHaveLength(1);
+    expect((await scan(source))[0]?.gone).toEqual([]);
   });
 });

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hookItemName, hookItemNames, pluginItemRecordName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
+import { fingerprintJson } from "../src/harness/import/fingerprint.js";
 import { createHarnessStore, type HarnessStore } from "../src/harness/store/store.js";
 import type { SourceRecord } from "../src/harness/store/types.js";
 
@@ -290,46 +291,62 @@ describe("resolveHarnessConfig", () => {
   });
 });
 
-describe("겹치는 훅 이름 (R64)", () => {
-  it("hookItemNames는 이벤트 하나의 그룹 목록에서 겹치는 이름에 나온 순서대로 #2, #3을 붙인다", () => {
-    const groups = [
-      { matcher: "Bash", hooks: [command("check.sh")] },
-      { matcher: "Edit", hooks: [command("check.sh")] },
-      { matcher: "Bash", hooks: [command("check.sh"), command("other")] },
-      { matcher: "Bash", hooks: [command("check.sh")] },
-    ];
-    expect(hookItemNames("PreToolUse", groups)).toEqual([
-      "PreToolUse/Bash/check.sh",
+describe("훅 그룹 이름 (R68)", () => {
+  const hash = (group: unknown) => fingerprintJson(group).slice(0, 6);
+
+  it("hookItemNames는 기본 이름이 겹치는 그룹을 모두 `#<내용 지문 앞 6자>`로 짓고, 겹치지 않으면 기본 이름이다", () => {
+    const a = { matcher: "Bash", hooks: [command("check.sh")] };
+    const b = { matcher: "Edit", hooks: [command("check.sh")] };
+    const c = { matcher: "Bash", hooks: [command("check.sh"), command("other")] };
+    expect(hookItemNames("PreToolUse", [a, b, c])).toEqual([
+      `PreToolUse/Bash/check.sh#${hash(a)}`,
       "PreToolUse/Edit/check.sh",
-      "PreToolUse/Bash/check.sh#2",
-      "PreToolUse/Bash/check.sh#3",
+      `PreToolUse/Bash/check.sh#${hash(c)}`,
+    ]);
+    // 위치와 무관하다
+    expect(hookItemNames("PreToolUse", [c, b, a])).toEqual([
+      `PreToolUse/Bash/check.sh#${hash(c)}`,
+      "PreToolUse/Edit/check.sh",
+      `PreToolUse/Bash/check.sh#${hash(a)}`,
     ]);
   });
 
-  it("앱 훅: matcher가 같은 그룹 둘 중 #2를 끄면 둘째 그룹만 빠진다", async () => {
+  it("내용까지 같은 그룹은 나중 것에 #2를 더 붙여 이름이 겹치지 않는다", () => {
+    const a = { hooks: [command("x")] };
+    expect(hookItemNames("Stop", [a, a])).toEqual([`Stop//x#${hash(a)}`, `Stop//x#${hash(a)}#2`]);
+  });
+
+  it("그룹에 name이 있으면 그 이름으로 끄기를 맞춘다", async () => {
     await store.writeHooks({
       hooks: {
         PreToolUse: [
-          { matcher: "Bash", hooks: [command("same.sh")] },
+          { matcher: "Bash", hooks: [command("same.sh")], name: "가져온/이름" },
           { matcher: "Bash", hooks: [{ ...command("same.sh"), timeout: 3 }] },
         ],
       },
     });
-    await store.writeSources({ items: { "a:hook": itemRecord("hook", "PreToolUse/Bash/same.sh#2") } });
+    await store.writeSources({ items: { "a:hook": itemRecord("hook", "가져온/이름") } });
     const config = await resolve();
-    const groups = config.hooks.groups.PreToolUse ?? [];
-    expect(groups.map((group) => group.hooks[0])).toEqual([command("same.sh")]);
+    expect((config.hooks.groups.PreToolUse ?? []).map((group) => group.hooks[0])).toEqual([{ ...command("same.sh"), timeout: 3 }]);
   });
 
-  it("플러그인 훅: #2 기록을 끄면 그 플러그인의 둘째 그룹만 빠진다", async () => {
+  it("name이 없는 앱 훅: 기본 이름이 겹치면 지문 꼬리 이름으로 그 그룹만 끈다", async () => {
+    const second = { matcher: "Bash", hooks: [{ ...command("same.sh"), timeout: 3 }] };
+    await store.writeHooks({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [command("same.sh")] }, second] } });
+    await store.writeSources({ items: { "a:hook": itemRecord("hook", `PreToolUse/Bash/same.sh#${hash(second)}`) } });
+    const config = await resolve();
+    expect((config.hooks.groups.PreToolUse ?? []).map((group) => group.hooks[0])).toEqual([command("same.sh")]);
+  });
+
+  it("플러그인 훅: 복사본 그룹의 name으로 끈다", async () => {
     const root = join(configDir, "harness", "vendor", "dup@1.0.0");
     await put(join(root, "hooks", "hooks.json"), {
-      hooks: { Stop: [{ hooks: [command("dup.sh")] }, { hooks: [{ ...command("dup.sh"), timeout: 7 }] }] },
+      hooks: { Stop: [{ hooks: [command("dup.sh")], name: "Stop//dup.sh#aaaaaa" }, { hooks: [{ ...command("dup.sh"), timeout: 7 }], name: "Stop//dup.sh#bbbbbb" }] },
     });
     await store.writeSources({
       items: {
         "claude-code:plugin:dup": pluginRecord("dup", "1.0.0"),
-        "p:hook": itemRecord("hook", pluginItemRecordName("dup", "Stop//dup.sh#2")),
+        "p:hook": itemRecord("hook", pluginItemRecordName("dup", "Stop//dup.sh#bbbbbb")),
       },
     });
     const config = await resolve();

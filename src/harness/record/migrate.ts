@@ -7,7 +7,7 @@ import { createReadStream } from "node:fs";
 import { readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { type HeldLock, withFileLock } from "../fileLock.js";
+import { type HeldLock, LockUnavailableError, withFileLock } from "../fileLock.js";
 import { isRecord } from "../guards.js";
 import type { OwnerCache, RecordStore, SessionRecord } from "./store.js";
 import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./types.js";
@@ -47,6 +47,8 @@ export interface MigrateResult {
   /** sdk-ts 세션 중 하네스가 주인인 것, 이미 옮겨 새 줄이 없는 것 */
   skipped: number;
   failed: number;
+  /** 다른 쪽이 옮기기 잠금을 쥐고 있어 이번에는 아무것도 하지 않았다(화면이 알린다) */
+  locked?: true;
 }
 
 /** 표시 파일에 세션마다 적는 값 */
@@ -838,6 +840,8 @@ async function migrateAll(deps: CoreDeps, sessionsDir: string, lock: HeldLock, p
     const mark = marks.files.get(file.sessionId);
     // 가져오기로 들여온 세션은 다시 고를 때만 새 줄을 잇는다(spec 2 4절)
     if (mark !== undefined && (mark.entrypoint ?? SDK_ENTRYPOINT) !== plan.entrypoint) {
+      // 고른 세션이 이미 다른 방식(sdk-ts)으로 옮겨진 것이면 건너뜀으로 센다
+      if (plan.selected) result.skipped++;
       continue;
     }
     let outcome: Outcome | undefined;
@@ -906,7 +910,7 @@ async function runLocked(deps: CoreDeps, planOf: () => Promise<MigratePlan>): Pr
     );
   } catch (error) {
     deps.onWarning(`이번에는 이전 대화를 옮기지 않았어요: ${errorText(error)}`);
-    return { migrated: 0, skipped: 0, failed: 0 };
+    return error instanceof LockUnavailableError ? { migrated: 0, skipped: 0, failed: 0, locked: true } : { migrated: 0, skipped: 0, failed: 0 };
   }
 }
 

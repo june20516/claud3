@@ -225,3 +225,23 @@ describe("HarnessStore", () => {
     expect(warnings).toHaveLength(4);
   });
 });
+
+describe("hooks.json 그룹 name (R68)", () => {
+  it("글이면 name을 남기고, 글이 아니면 그 그룹을 뺀다", async () => {
+    const s = newStore();
+    await mkdir(join(configDir, "harness"), { recursive: true });
+    await writeFile(
+      join(configDir, "harness", "hooks.json"),
+      JSON.stringify({
+        hooks: {
+          Stop: [
+            { name: "Stop//a#abcdef", hooks: [{ type: "command", command: "a" }] },
+            { name: 3, hooks: [{ type: "command", command: "b" }] },
+          ],
+        },
+      }),
+    );
+    expect(await s.readHooks()).toEqual({ hooks: { Stop: [{ name: "Stop//a#abcdef", hooks: [{ type: "command", command: "a" }] }] } });
+    expect(warnings.length).toBe(1);
+  });
+});

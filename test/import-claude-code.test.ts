@@ -252,8 +252,11 @@ describe("Claude Code 항목", () => {
       },
     });
     const items = (await createClaudeCodeSource({ homeDir: home }).listItems()).filter((item) => item.kind === "hook");
-    expect(items.map((item) => item.name)).toEqual(["Stop//echo a", "Stop//echo a#2"]);
-    expect(items.map((item) => item.id)).toEqual(["hook:Stop//echo a", "hook:Stop//echo a#2"]);
+    // 기본 이름이 겹치면 모두 원문 그룹 지문 앞 6자를 꼬리로 붙인다(R68)
+    const first = fingerprintJson({ hooks: [{ type: "command", command: "echo a" }] }).slice(0, 6);
+    const second = fingerprintJson({ hooks: [{ type: "command", command: "echo a", timeout: 3 }] }).slice(0, 6);
+    expect(items.map((item) => item.name)).toEqual([`Stop//echo a#${first}`, `Stop//echo a#${second}`]);
+    expect(items.map((item) => item.id)).toEqual([`hook:Stop//echo a#${first}`, `hook:Stop//echo a#${second}`]);
   });
 
   it("소스 파일을 쓰지 않는다(읽은 뒤에도 수정 시각이 같다)", async () => {

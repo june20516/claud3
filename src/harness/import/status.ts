@@ -2,10 +2,10 @@
  * 가져오기 항목 상태 (spec 2 4절 "항목 상태"): `sources.json`의 기록과 소스·앱의 지금 지문으로 정한다.
  * 앱 지문은 가져올 때 쓴 모양 그대로 다시 내므로, 가져온 직후에는 소스 지문과 같아 `same`이 된다.
  */
-import { readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { SelectablePermissionMode } from "../../permissionModes.js";
-import { hookItemNames } from "../config/resolve.js";
+import { hookGroupNames } from "../config/resolve.js";
 import { isRecord } from "../guards.js";
 import { isMissingFile } from "../store/jsonFile.js";
 import type { HarnessStore } from "../store/store.js";
@@ -13,6 +13,7 @@ import {
   HOOK_EVENT_NAMES,
   parseRuleLists,
   type HookEventName,
+  type HookMatcherGroup,
   type HooksFile,
   type McpFile,
   type PermissionsFile,
@@ -88,6 +89,35 @@ export function findRecord(
   return undefined;
 }
 
+/** 훅 이름의 겹침 꼬리(`#<지문 6자>`, 내용까지 같으면 뒤에 `#n`)를 뗀 기본 이름 */
+function hookBaseName(name: string): string {
+  return name.replace(/#[0-9a-f]{6}(#\d+)?$/, "");
+}
+
+/**
+ * 소스 항목의 기록. 먼저 같은 이름, 없으면 훅만 한 번 더 본다: 겹치던 그룹이 생기거나 빠지면 소스 쪽 이름에
+ * 꼬리가 붙거나 떨어지므로(R68), 꼬리를 뗀 기본 이름이 같고 소스 지문이 기록과 같은 기록을 같은 항목으로 본다.
+ * 그때 기록 이름은 바꾸지 않는다(끄기·앱 그룹 name이 그대로 맞게). `taken`의 기록은 고르지 않는다
+ */
+export function matchRecord(
+  file: SourcesFile,
+  sourceId: string,
+  item: SourceItem,
+  taken: ReadonlySet<string> = new Set(),
+): { key: string; record: SourceRecord } | undefined {
+  const exact = findRecord(file, sourceId, item.kind, item.name);
+  if (exact && !taken.has(exact.key)) return exact;
+  if (item.kind !== "hook") return undefined;
+  const base = hookBaseName(item.name);
+  for (const [key, record] of Object.entries(file.items)) {
+    if (taken.has(key) || record.source !== sourceId || record.kind !== "hook" || isPluginSubRecord(record)) continue;
+    if (record.name !== item.name && hookBaseName(record.name) === base && record.importedFingerprint === item.fingerprint) {
+      return { key, record };
+    }
+  }
+  return undefined;
+}
+
 /** 소스별 마지막으로 가져온 룰북 원문(합치기 기준) */
 export function rulebookImportPath(store: HarnessStore, sourceId: string): string {
   return join(store.paths.importsDir, `${sourceId}.md`);
@@ -99,7 +129,10 @@ export function permissionImportPath(store: HarnessStore, sourceId: string): str
 }
 
 export interface PermissionSnapshot {
+  /** 소스가 준 규칙(앱 지문 기준) */
   lists: RuleLists;
+  /** 이 소스의 가져오기가 실제로 새로 더한 규칙(R69). 정리할 때는 이것만 지운다 */
+  added: RuleLists;
   defaultMode?: SelectablePermissionMode;
 }
 
@@ -119,12 +152,34 @@ export async function readPermissionSnapshot(store: HarnessStore, sourceId: stri
   }
   if (!isRecord(value) || !isRecord(value.lists)) return undefined;
   const lists = parseRuleLists(value.lists, "가져온 권한 규칙", []);
+  const added = isRecord(value.added) ? parseRuleLists(value.added, "가져온 권한 규칙", []) : { allow: [], ask: [], deny: [] };
   const mode = value.defaultMode;
-  const snapshot: PermissionSnapshot = { lists };
+  const snapshot: PermissionSnapshot = { lists, added };
   if (mode === "default" || mode === "acceptEdits" || mode === "plan" || mode === "auto" || mode === "bypass") {
     snapshot.defaultMode = mode;
   }
   return snapshot;
+}
+
+/** 다른 소스들의 권한 파일에 있는 규칙(준 것·더한 것). 이 규칙은 정리할 때 지우지 않는다(R69) */
+export async function otherSourcesRules(store: HarnessStore, sourceId: string): Promise<RuleLists> {
+  const rules: RuleLists = { allow: [], ask: [], deny: [] };
+  let names: string[];
+  try {
+    names = await readdir(store.paths.importsDir);
+  } catch {
+    return rules;
+  }
+  const suffix = ".permissions.json";
+  for (const name of names) {
+    if (!name.endsWith(suffix)) continue;
+    const other = name.slice(0, -suffix.length);
+    if (other === sourceId) continue;
+    const snapshot = await readPermissionSnapshot(store, other);
+    if (!snapshot) continue;
+    for (const key of ["allow", "ask", "deny"] as const) rules[key].push(...snapshot.lists[key], ...snapshot.added[key]);
+  }
+  return rules;
 }
 
 /** 가져온 권한 규칙 중 앱에 남은 것과 앱 모드로 낸 지문. 그대로면 가져올 때의 소스 지문과 같다 */
@@ -149,14 +204,20 @@ export function hookEventOf(name: string): HookEventName | undefined {
 }
 
 /**
- * 기록 이름으로 앱 `hooks.json`의 그룹을 찾는다. 이름은 구성 해석과 같은 규칙(`hookItemNames`: 이벤트 안 그룹 순서,
- * 겹치면 `#n`)으로 지어 맞춘다. 그래서 끄기가 가리키는 그룹과 가져오기가 바꾸는 그룹이 같다(R64)
+ * 기록 이름으로 앱 `hooks.json`의 그룹을 찾는다. 그룹의 `name`(가져온 그룹), 없으면 `hookGroupNames` 규칙으로 맞추며
+ * 구성 해석의 끄기와 같은 규칙이다(R68)
  */
 export function locateHookGroup(file: HooksFile, name: string): { event: HookEventName; index: number } | undefined {
   const event = hookEventOf(name);
   if (!event) return undefined;
-  const index = hookItemNames(event, file.hooks[event] ?? []).indexOf(name);
+  const index = hookGroupNames(event, file.hooks[event] ?? []).indexOf(name);
   return index < 0 ? undefined : { event, index };
+}
+
+/** 지문을 낼 그룹 모양: 기록 이름(`name`)은 소스 쪽에 없으므로 뺀다 */
+export function withoutName(group: HookMatcherGroup): HookMatcherGroup {
+  const { name: _name, ...rest } = group;
+  return rest;
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -189,7 +250,7 @@ export function createAppReader(store: HarnessStore, appSettings: AppSettingsAcc
         const file = await (hooks ??= store.readHooks());
         const found = locateHookGroup(file, record.name);
         const group = found ? file.hooks[found.event]?.[found.index] : undefined;
-        return found && group ? fingerprintJson({ event: found.event, group }) : "";
+        return found && group ? fingerprintJson({ event: found.event, group: withoutName(group) }) : "";
       }
       case "permission": {
         const snapshot = await readPermissionSnapshot(store, record.source);
@@ -239,11 +300,26 @@ async function scanOne(source: ImportSource, file: SourcesFile, reader: AppReade
 
   const items: ScannedItemStatus[] = [];
   const matched = new Set<string>();
-  for (const item of listed) {
-    if (item.kind === "session") continue;
-    const found = findRecord(file, source.id, item.kind, item.name);
-    if (found) matched.add(found.key);
-    const record = found?.record;
+  const candidates = listed.filter((item) => item.kind !== "session");
+  // 같은 이름을 먼저 맞추고, 남은 기록에서 훅 꼬리 바뀜을 맞춘다
+  const found = new Map<SourceItem, { key: string; record: SourceRecord }>();
+  for (const item of candidates) {
+    const exact = findRecord(file, source.id, item.kind, item.name);
+    if (exact) {
+      found.set(item, exact);
+      matched.add(exact.key);
+    }
+  }
+  for (const item of candidates) {
+    if (found.has(item)) continue;
+    const loose = matchRecord(file, source.id, item, matched);
+    if (loose) {
+      found.set(item, loose);
+      matched.add(loose.key);
+    }
+  }
+  for (const item of candidates) {
+    const record = found.get(item)?.record;
     const status = await statusOf(item, record, reader);
     const ignored = record?.ignored !== undefined && record.ignored.fingerprint === item.fingerprint;
     items.push(record ? { item, status, ignored, record } : { item, status, ignored });

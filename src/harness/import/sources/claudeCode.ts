@@ -104,8 +104,8 @@ function scanHooks(settings: Record<string, unknown>): ScannedItem[] {
   const scanned: ScannedItem[] = [];
   for (const [event, groups] of Object.entries(settings.hooks)) {
     if (!Array.isArray(groups)) continue;
-    // 이름이 같은 그룹은 나온 순서대로 `#2`, `#3`(구성 해석과 같은 규칙 `hookItemNames`, R57·R64)
-    const names = hookItemNames(event, groups.map(displayGroup));
+    // 기본 이름이 겹치는 그룹은 원문 그룹 지문 꼬리를 붙인다(`hookItemNames`, 위치와 무관, R57·R68)
+    const names = hookItemNames(event, groups.map(displayGroup), groups);
     for (const [index, raw] of groups.entries()) {
       const name = names[index] ?? "";
       const id = `hook:${name}`;

@@ -12,10 +12,11 @@ import {
   type RulebookMerger,
 } from "../src/harness/import/apply.js";
 import { importCliSessions } from "../src/harness/import/sessions.js";
-import { pluginItemRecordName, pluginMcpServerName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
+import { hookItemNames, pluginItemRecordName, pluginMcpServerName, resolveHarnessConfig } from "../src/harness/config/resolve.js";
 import { fingerprintDir } from "../src/harness/import/fingerprint.js";
 import { scanSources } from "../src/harness/import/status.js";
 import type { ImportSource, SourceItem } from "../src/harness/import/types.js";
+import { withFileLock } from "../src/harness/fileLock.js";
 import { migrateSdkSessions } from "../src/harness/record/migrate.js";
 import { createRecordStore, type RecordStore } from "../src/harness/record/store.js";
 import { createHarnessStore, type HarnessStore } from "../src/harness/store/store.js";
@@ -190,30 +191,35 @@ describe("훅", () => {
     const source = fakeSource("fake", sourceDir, [hookEntry("PreToolUse", group)]);
     const name = source.entries[0]?.item.name ?? "";
     await apply(source, itemOf(source, name));
-    expect((await store.readHooks()).hooks.PreToolUse).toEqual([{ hooks: [{ type: "command", command: "mine.sh" }] }, group]);
+    expect((await store.readHooks()).hooks.PreToolUse).toEqual([{ hooks: [{ type: "command", command: "mine.sh" }] }, { ...group, name }]);
 
     const changed = { ...group, hooks: [{ type: "command" as const, command: "check.sh", timeout: 9 }] };
     putEntry(source, hookEntry("PreToolUse", changed));
     await apply(source, itemOf(source, name));
-    expect((await store.readHooks()).hooks.PreToolUse).toEqual([{ hooks: [{ type: "command", command: "mine.sh" }] }, changed]);
+    expect((await store.readHooks()).hooks.PreToolUse).toEqual([{ hooks: [{ type: "command", command: "mine.sh" }] }, { ...changed, name }]);
   });
 
-  it("이름이 겹치는 그룹은 기록 이름의 #n번째(구성 해석과 같은 규칙)로 찾아 바꾼다", async () => {
-    const first = { matcher: "Bash", hooks: [{ type: "command" as const, command: "same.sh" }] };
-    const second = { matcher: "Bash", hooks: [{ type: "command" as const, command: "same.sh", timeout: 3 }] };
-    // 앱에서 첫 그룹을 고쳐도(timeout) 이름은 그대로라 #2는 여전히 둘째 그룹이다
-    await store.writeHooks({ hooks: { PreToolUse: [first, second] } });
-    const source = fakeSource("fake", sourceDir, [{ ...hookEntry("PreToolUse", second) }]);
+  it("앱 hooks.json 그룹에 기록 이름을 name으로 남기고, 앱에서 고쳐도 그 name으로 찾아 바꾼다", async () => {
+    await store.writeHooks({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "same.sh", timeout: 1 }] }] } });
+    const source = fakeSource("fake", sourceDir, [hookEntry("PreToolUse", group)]);
     const entry = source.entries[0];
     if (!entry) throw new Error("항목 없음");
-    entry.item = { ...entry.item, id: "hook:PreToolUse/Bash/same.sh#2", name: "PreToolUse/Bash/same.sh#2" };
+    entry.item = { ...entry.item, id: "hook:X#abcdef", name: "PreToolUse/Bash/check.sh#abcdef" };
     await apply(source, entry.item);
-    await store.writeHooks({ hooks: { PreToolUse: [{ ...first, hooks: [{ type: "command", command: "same.sh", timeout: 1 }] }, second] } });
+    expect((await store.readHooks()).hooks.PreToolUse?.[1]).toEqual({ ...group, name: "PreToolUse/Bash/check.sh#abcdef" });
 
-    const changed = { matcher: "Bash", hooks: [{ type: "command" as const, command: "same.sh", timeout: 9 }] };
+    // 앱에서 그 그룹의 명령을 고쳐 기본 이름이 바뀌어도 name은 그대로다
+    await store.updateHooks((file) => {
+      const target = file.hooks.PreToolUse?.[1];
+      if (target) target.hooks = [{ type: "command", command: "edited.sh" }];
+      return file;
+    });
+    const changed = { matcher: "Bash", hooks: [{ type: "command" as const, command: "check.sh", timeout: 9 }] };
     entry.payload = { kind: "hook", event: "PreToolUse", group: changed };
     await apply(source, entry.item, "takeSource");
-    expect((await store.readHooks()).hooks.PreToolUse?.map((group) => group.hooks[0]?.timeout)).toEqual([1, 9]);
+    const groups = (await store.readHooks()).hooks.PreToolUse ?? [];
+    expect(groups).toHaveLength(2);
+    expect(groups[1]).toEqual({ ...changed, name: "PreToolUse/Bash/check.sh#abcdef" });
   });
 
   it("앱 쪽 항목 지우기는 그 그룹만 지운다", async () => {
@@ -253,6 +259,30 @@ describe("권한", () => {
     const file = await store.readPermissions();
     expect(file.allow).toEqual(["A", "Mine"]);
     expect(file.deny).toEqual(["B"]);
+  });
+
+  it("가져오기 전부터 있던 규칙은 소스에서 빠져도 지우지 않는다(소스별 파일에는 새로 더한 규칙만)", async () => {
+    await store.writePermissions({ allow: ["A"], ask: [], deny: [], newProjects: "ask" });
+    const source = fakeSource("fake", sourceDir, [permissionEntry({ allow: ["A", "B"], ask: [], deny: [] })]);
+    await apply(source, itemOf(source, "permissions"));
+    putEntry(source, permissionEntry({ allow: [], ask: [], deny: [] }));
+    await apply(source, itemOf(source, "permissions"));
+    expect((await store.readPermissions()).allow).toEqual(["A"]);
+  });
+
+  it("다른 소스의 권한 파일에 있는 규칙은 지우지 않는다", async () => {
+    const first = fakeSource("first", sourceDir, [permissionEntry({ allow: ["C"], ask: [], deny: [] })]);
+    const second = fakeSource("second", join(home, ".second"), [permissionEntry({ allow: ["C", "D"], ask: [], deny: [] })]);
+    await apply(first, itemOf(first, "permissions"));
+    await apply(second, itemOf(second, "permissions"));
+    putEntry(first, permissionEntry({ allow: [], ask: [], deny: [] }));
+    await apply(first, itemOf(first, "permissions"));
+    expect((await store.readPermissions()).allow).toEqual(["C", "D"]);
+
+    const record = (await records()).find((candidate) => candidate.source === "second");
+    if (!record) throw new Error("기록 없음");
+    await apply(second, record, "removeApp");
+    expect((await store.readPermissions()).allow).toEqual([]);
   });
 
   it("defaultMode가 없으면 앱 설정을 바꾸지 않는다", async () => {
@@ -346,16 +376,58 @@ describe("플러그인", () => {
     expect(resolved.hooks.groups.SessionStart ?? []).toHaveLength(0);
   });
 
-  it("플러그인 훅 하위 기록 이름도 겹치면 #2를 붙인다", async () => {
+  it("플러그인 훅 하위 이름은 변수를 바꾸기 전 명령으로 짓고(겹치면 지문 꼬리), 복사본 그룹에 name으로 남긴다", async () => {
     const dir = join(sourceDir, "plugins", "dup", "1.0.0");
     await put(join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "dup", version: "1.0.0" }));
-    const hooks = {
-      hooks: { Stop: [{ hooks: [{ type: "command" as const, command: "dup.sh" }] }, { hooks: [{ type: "command" as const, command: "dup.sh", timeout: 3 }] }] },
-    };
+    const a = { hooks: [{ type: "command" as const, command: "${CLAUDE_PLUGIN_ROOT}/dup.sh" }] };
+    const b = { hooks: [{ type: "command" as const, command: "${CLAUDE_PLUGIN_ROOT}/dup.sh", timeout: 3 }] };
+    const hooks = { hooks: { Stop: [a, b] } };
     const source = fakeSource("fake", sourceDir, [pluginEntry({ kind: "plugin", name: "dup", version: "1.0.0", dir, hooks, skillDirs: [] })]);
     await apply(source, itemOf(source, "dup"));
+    const names = hookItemNames("Stop", [a, b]);
+    expect(names[0]).toContain("${CLAUDE_PLUGIN_ROOT}/dup.sh#");
     const hookNames = (await records()).filter((record) => record.kind === "hook").map((record) => record.name);
-    expect(hookNames).toEqual([pluginItemRecordName("dup", "Stop//dup.sh"), pluginItemRecordName("dup", "Stop//dup.sh#2")]);
+    expect(hookNames).toEqual(names.map((name) => pluginItemRecordName("dup", name)));
+    const copy = JSON.parse(await readFile(join(configDir, "harness", "vendor", "dup@1.0.0", "hooks", "hooks.json"), "utf8")) as {
+      hooks: { Stop: { name?: string }[] };
+    };
+    expect(copy.hooks.Stop.map((group) => group.name)).toEqual(names);
+  });
+
+  it("새 버전에서도 끈 플러그인 훅은 꺼진 채다", async () => {
+    let source = await pluginSource("1.0.0");
+    await apply(source, itemOf(source, "kit"));
+    await store.updateSources((file) => {
+      for (const record of Object.values(file.items)) {
+        if (record.kind === "hook" && record.name.startsWith("plugin:kit:SessionStart/")) record.disabled = true;
+      }
+      return file;
+    });
+    source = await pluginSource("2.0.0");
+    await apply(source, itemOf(source, "kit"));
+    const hook = (await records()).find((record) => record.kind === "hook" && record.name.startsWith("plugin:kit:SessionStart/"));
+    expect(hook?.disabled).toBe(true);
+    const resolved = await resolveHarnessConfig({ store, cwd: root, homeDir: home, userConfig: {}, onWarning: () => undefined });
+    expect(resolved.hooks.groups.SessionStart ?? []).toHaveLength(0);
+  });
+
+  it("다른 소스에서 가져온 같은 이름의 플러그인이 있으면 실패한다", async () => {
+    const source = await pluginSource("1.0.0");
+    await apply(source, itemOf(source, "kit"));
+    const other = fakeSource("other", join(home, ".other"), source.entries);
+    const result = await run(other, itemOf(other, "kit"));
+    expect(result.ok).toBe(false);
+  });
+
+  it.skipIf(runningAsRoot)("같은 버전을 다시 가져오다 복사에 실패하면 옛 복사본이 그대로 남는다", async () => {
+    const source = await pluginSource("1.0.0");
+    await apply(source, itemOf(source, "kit"));
+    const secret = join(sourceDir, "plugins", "kit", "1.0.0", "secret.txt");
+    await put(secret, "비밀");
+    await chmod(secret, 0o000);
+    expect((await run(source, itemOf(source, "kit"), "takeSource")).ok).toBe(false);
+    expect(await readFile(join(vendor("1.0.0"), "commands", "do.md"), "utf8")).toBe("명령");
+    expect(await readdir(join(configDir, "harness", "vendor"))).toEqual(["kit@1.0.0"]);
   });
 
   it("새 버전은 새 폴더에 복사하고 옛 복사본을 지우며, 끈 하위 항목은 그대로 끈다", async () => {
@@ -448,6 +520,21 @@ describe("룰북", () => {
     const resolved = await resolveHarnessConfig({ store, cwd: root, homeDir: home, userConfig: {}, onWarning: () => undefined });
     expect(resolved.rulebook.text).toContain("깊은 규칙");
     expect(resolved.rulebook.text).toContain("홈 규칙");
+  });
+
+  it("다시 가져올 때 새 목록에 없는 옛 참조 파일은 지운다", async () => {
+    const source = fakeSource("fake", sourceDir, [
+      rulebookEntry("@A.md\n@sub/B.md", [
+        { relPath: "A.md", text: "a" },
+        { relPath: "sub/B.md", text: "b" },
+      ]),
+    ]);
+    await apply(source, itemOf(source, "CLAUDE.md"));
+    putEntry(source, rulebookEntry("@A.md", [{ relPath: "A.md", text: "a2" }]));
+    await apply(source, itemOf(source, "CLAUDE.md"));
+    const rulesDir = join(configDir, "harness", "rules", "fake");
+    expect(await readFile(join(rulesDir, "A.md"), "utf8")).toBe("a2");
+    expect(await exists(join(rulesDir, "sub", "B.md"))).toBe(false);
   });
 
   it("앱 룰북이 있으면 merge에 지금 룰북·새 원문·지난 원문을 넘기고 그 결과를 쓴다", async () => {
@@ -609,6 +696,30 @@ describe("CLI 세션 들여오기", () => {
     });
     expect(result).toEqual({ migrated: 0, skipped: 0, failed: 0 });
     expect((await recordStore.open("cli-1", CWD))?.entries.length).toBe(before?.entries.length);
+  });
+
+  it("이미 sdk-ts로 옮긴 세션을 고르면 건너뜀으로 센다", async () => {
+    const dir = join(projectsDir, "-work-app");
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, "sdk-1.jsonl");
+    await copyFile(join(FIXTURES, "basic.jsonl"), file);
+    await migrateSdkSessions({
+      claudeProjectsDir: projectsDir,
+      configDir,
+      records: recordStore,
+      findPersona: async () => undefined,
+      onWarning: () => undefined,
+      lockWaitMs: 50,
+    });
+    expect(await importNow([{ sessionId: "sdk-1", file }])).toEqual({ migrated: 0, skipped: 1, failed: 0 });
+  });
+
+  it("잠금을 얻지 못하면 결과에 locked를 담는다", async () => {
+    const file = await placeCli("cli-1");
+    const result = await withFileLock(join(configDir, "sessions", ".migrate"), () =>
+      importCliSessions({ items: [{ sessionId: "cli-1", file }], records: recordStore, configDir, onWarning: () => undefined, lockWaitMs: 50 }),
+    "테스트");
+    expect(result).toEqual({ migrated: 0, skipped: 0, failed: 0, locked: true });
   });
 
   it("CLI 세션이 아니면 실패로 센다", async () => {

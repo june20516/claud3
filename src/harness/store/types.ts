@@ -41,6 +41,11 @@ export interface HookCommandSpec {
 
 export interface HookMatcherGroup {
   matcher?: string;
+  /**
+   * 가져온 그룹의 기록 이름(R68). 있으면 구성 해석·가져오기가 위치와 무관하게 이 이름으로 그룹을 가리킨다.
+   * 없으면(직접 쓴 그룹) `hookGroupNames` 규칙으로 짓는다
+   */
+  name?: string;
   hooks: HookCommandSpec[];
 }
 
@@ -182,7 +187,12 @@ export function validateHooksFile(value: unknown): Validated<HooksFile> | undefi
     }
     const groups: HookMatcherGroup[] = [];
     for (const rawGroup of rawGroups) {
-      if (!isRecord(rawGroup) || !Array.isArray(rawGroup.hooks) || (rawGroup.matcher !== undefined && !isString(rawGroup.matcher))) {
+      if (
+        !isRecord(rawGroup) ||
+        !Array.isArray(rawGroup.hooks) ||
+        (rawGroup.matcher !== undefined && !isString(rawGroup.matcher)) ||
+        (rawGroup.name !== undefined && !isString(rawGroup.name))
+      ) {
         warnings.push(`hooks.json의 "${event}" 그룹 하나는 모양이 맞지 않아 뺍니다`);
         continue;
       }
@@ -195,6 +205,7 @@ export function validateHooksFile(value: unknown): Validated<HooksFile> | undefi
       if (commands.length === 0) continue;
       const group: HookMatcherGroup = { hooks: commands };
       if (isString(rawGroup.matcher)) group.matcher = rawGroup.matcher;
+      if (isString(rawGroup.name)) group.name = rawGroup.name;
       groups.push(group);
     }
     if (groups.length > 0) hooks[name] = groups;

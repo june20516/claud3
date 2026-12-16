@@ -6,6 +6,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { HookPoint } from "../hooks.js";
 import { isRecord } from "../guards.js";
+import { fingerprintJson } from "../import/fingerprint.js";
 import { collectRules, type CollectedRules } from "../permissionRules/match.js";
 import type { McpServerSpec } from "../runner.js";
 import { readJsonFile, type Validated } from "../store/jsonFile.js";
@@ -67,6 +68,9 @@ interface DisabledItems {
   hook: Set<string>;
 }
 
+/** 겹치는 훅 이름에 붙이는 내용 지문 길이 */
+const HOOK_NAME_HASH_LENGTH = 6;
+
 /** 플러그인 하위 항목 기록 이름에 붙이는 머리 */
 const PLUGIN_ITEM_PREFIX = "plugin:";
 
@@ -102,17 +106,32 @@ export function hookItemName(event: string, group: HookMatcherGroup): string {
 }
 
 /**
- * 이벤트 하나의 그룹 목록(나온 순서)의 항목 이름. 이름이 겹치면 두 번째부터 `#2`, `#3`을 붙인다(R64).
- * 가져오기 어댑터·구성 해석의 끄기·가져오기 엔진이 모두 이 규칙으로 이름을 짓는다
+ * 이벤트 하나의 그룹들(소스 쪽)의 항목 이름(R68). 기본 이름(`hookItemName`)이 겹치지 않으면 그대로,
+ * 겹치면 모두 `<기본 이름>#<그룹 내용 지문 앞 6자>`라 위치와 무관하다. 내용까지 같으면 나중 것에 `#2`, `#3`을 더한다.
+ * `contents`는 지문을 낼 원문(어댑터는 바꾸기 전 원문 그룹). 없으면 그룹 자체
  */
-export function hookItemNames(event: string, groups: readonly HookMatcherGroup[]): string[] {
-  const seen = new Map<string, number>();
-  return groups.map((group) => {
-    const base = hookItemName(event, group);
-    const count = (seen.get(base) ?? 0) + 1;
-    seen.set(base, count);
-    return count === 1 ? base : `${base}#${count}`;
+export function hookItemNames(event: string, groups: readonly HookMatcherGroup[], contents: readonly unknown[] = groups): string[] {
+  const bases = groups.map((group) => hookItemName(event, group));
+  const counts = new Map<string, number>();
+  for (const base of bases) counts.set(base, (counts.get(base) ?? 0) + 1);
+  const used = new Map<string, number>();
+  return bases.map((base, index) => {
+    const name = (counts.get(base) ?? 0) > 1 ? `${base}#${fingerprintJson(contents[index] ?? null).slice(0, HOOK_NAME_HASH_LENGTH)}` : base;
+    const seen = (used.get(name) ?? 0) + 1;
+    used.set(name, seen);
+    return seen === 1 ? name : `${name}#${seen}`;
   });
+}
+
+/**
+ * 앱 쪽(`hooks.json`·플러그인 복사본) 그룹들의 이름: `name`이 있으면 그 값, 없는 그룹(직접 쓴 그룹)끼리는 `hookItemNames`.
+ * 구성 해석의 끄기와 가져오기 엔진의 그룹 찾기가 함께 쓴다
+ */
+export function hookGroupNames(event: string, groups: readonly HookMatcherGroup[]): string[] {
+  const unnamed = groups.filter((group) => group.name === undefined);
+  const generated = hookItemNames(event, unnamed);
+  let next = 0;
+  return groups.map((group) => group.name ?? generated[next++] ?? "");
 }
 
 /** 플러그인 MCP 서버 이름(spec 5절). `.`·공백은 `_`로 */
@@ -286,7 +305,7 @@ function addHookGroups(
 ): void {
   for (const event of HOOK_EVENT_NAMES) {
     const groups = file.hooks[event] ?? [];
-    const names = hookItemNames(event, groups);
+    const names = hookGroupNames(event, groups);
     for (const [index, group] of groups.entries()) {
       if (isDisabled(names[index] ?? "")) continue;
       const resolved: ResolvedHookGroup = { ...extra, hooks: group.hooks };
@@ -377,7 +396,7 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
 
   // 훅: 앱 → 플러그인 → (신뢰) 프로젝트 settings.json → settings.local.json
   const groups: UserHookSet["groups"] = {};
-  // 이름은 출처마다·이벤트마다 그룹 순서대로 짓는다(겹치면 `#n`)
+  // 이름은 그룹의 name, 없으면 출처마다·이벤트마다 `hookGroupNames`로 짓는다(R68)
   const hookDisabled = (origin: string) => (itemName: string) => disabled.hook.has(disabledKey(origin, itemName));
   addHookGroups(groups, await store.readHooks(), { origin: "app" }, hookDisabled("app"));
   plugins.forEach((plugin, index) => {
