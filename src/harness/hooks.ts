@@ -112,7 +112,7 @@ function mergePermissionDecision(point: HookPoint, outcomes: HookOutcome[]): Hoo
  * 처리기 결과들을 하나로 합친다. block·stop은 첫 것, updatedInput·permissionRequest는 마지막 것,
  * additionalContext는 빈 줄로, systemMessage·compactInstructions는 줄바꿈으로 잇는다.
  */
-function mergeOutcomes(point: HookPoint, outcomes: HookOutcome[]): HookOutcome {
+export function mergeOutcomes(point: HookPoint, outcomes: HookOutcome[]): HookOutcome {
   const result: HookOutcome = {};
   const block = outcomes.find((outcome) => outcome.block !== undefined)?.block;
   if (block) result.block = block;
