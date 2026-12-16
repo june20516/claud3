@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -56,6 +56,17 @@ describe("Codex", () => {
     expect(source.id).toBe("codex");
   });
 
+  it("환경 변수가 빈 문자열이면 설정되지 않은 것으로 보고 기본 경로를 쓴다", async () => {
+    await mkdir(join(home, ".codex"));
+    await mkdir(join(home, ".copilot"));
+    await mkdir(join(home, ".pi", "agent"), { recursive: true });
+    await mkdir(join(home, ".gemini"));
+    expect((await createCodexSource({ homeDir: home, env: { CODEX_HOME: "" } }).detect()).configDir).toBe(join(home, ".codex"));
+    expect((await createCopilotSource({ homeDir: home, env: { COPILOT_HOME: "" } }).detect()).configDir).toBe(join(home, ".copilot"));
+    expect((await createPiSource({ homeDir: home, env: { PI_CODING_AGENT_DIR: "" } }).detect()).configDir).toBe(join(home, ".pi", "agent"));
+    expect((await createGeminiSource({ homeDir: home, env: { GEMINI_CLI_HOME: "" } }).detect()).configDir).toBe(join(home, ".gemini"));
+  });
+
   it("CODEX_HOME이 있으면 그 폴더를 쓰고 ~/.codex는 보지 않는다", async () => {
     await put(join(home, ".codex", "AGENTS.md"), "기본");
     await put(join(home, "custom", "AGENTS.md"), "지정");
@@ -87,7 +98,7 @@ describe("Codex", () => {
     expect(rulebook?.payload).toMatchObject({ files: [] });
   });
 
-  it("config.toml이 있으면 가져올 수 없는 항목 하나", async () => {
+  it("config.toml이 있으면 파일마다 가져올 수 없는 항목 하나", async () => {
     await put(join(home, ".codex", "config.toml"), "[mcp_servers.x]\ncommand = 'y'\n");
     const items = await createCodexSource({ homeDir: home, env: {} }).listItems();
     expect(items).toHaveLength(1);
@@ -181,6 +192,21 @@ describe("Gemini CLI", () => {
     expect(partial?.name).toBe("C.md + A.md + B.md");
     expect(all?.name).toBe(partial?.name);
     expect(all?.id).toBe(partial?.id);
+  });
+
+  it("배열 룰북에 @ 참조가 섞이면 files는 목록 파일 다음에 참조 파일 순서", async () => {
+    await put(join(dir(), "settings.json"), JSON.stringify({ context: { fileName: ["A.md", "B.md"] } }));
+    await put(join(dir(), "A.md"), "에이 @extra.md");
+    await put(join(dir(), "B.md"), "비");
+    await put(join(dir(), "extra.md"), "추가");
+    const rulebook = await rulebookOf(createGeminiSource({ homeDir: home, env: {} }));
+    const files = [
+      { relPath: "A.md", text: "에이 @extra.md" },
+      { relPath: "B.md", text: "비" },
+      { relPath: "extra.md", text: "추가" },
+    ];
+    expect(rulebook?.payload).toEqual({ kind: "rulebook", text: "에이 @extra.md\n\n비", files });
+    expect(rulebook?.item.fingerprint).toBe(fingerprintJson({ text: "에이 @extra.md\n\n비", files }));
   });
 
   it("룰북의 @ 참조 파일을 files에 담고 지문에 함께 쓴다", async () => {
@@ -285,15 +311,15 @@ describe("OpenCode", () => {
     expect(source.id).toBe("opencode");
   });
 
-  it("opencode.json이나 opencode.jsonc가 있으면 가져올 수 없는 항목 하나", async () => {
+  it("opencode.json이나 opencode.jsonc가 있으면 파일마다 가져올 수 없는 항목 하나", async () => {
     await put(join(dir(), "opencode.jsonc"), "// 주석\n{}\n");
     const items = await createOpenCodeSource({ homeDir: home, env: {} }).listItems();
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "mcp", name: "opencode.jsonc", importable: false, reason: NOT_YET });
     await put(join(dir(), "opencode.json"), "{}");
     const both = await createOpenCodeSource({ homeDir: home, env: {} }).listItems();
-    expect(both).toHaveLength(1);
-    expect(both[0]?.name).toBe("opencode.json");
+    expect(both.map((item) => item.name)).toEqual(["opencode.json", "opencode.jsonc"]);
+    expect(both.every((item) => item.kind === "mcp" && !item.importable)).toBe(true);
   });
 });
 
@@ -338,6 +364,25 @@ describe("Cursor", () => {
     expect(await createCursorSource({ homeDir: home, env: {} }).listItems()).toEqual([]);
   });
 
+  it("rules 폴더 안 개별 파일의 오류는 경고하고 건너뛴다", async () => {
+    await put(join(dir(), "rules", "a.md"), "에이");
+    await symlink(join(dir(), "rules", "missing-target.md"), join(dir(), "rules", "broken.md"));
+    const warnings: string[] = [];
+    const rulebook = await rulebookOf(createCursorSource({ homeDir: home, env: {}, onWarning: (m) => warnings.push(m) }));
+    expect(rulebook?.payload).toEqual({ kind: "rulebook", text: "에이", files: [{ relPath: "rules/a.md", text: "에이" }] });
+    expect(warnings.some((message) => message.includes("broken.md"))).toBe(true);
+  });
+
+  it.skipIf(runningAsRoot)("rules 폴더 자체를 읽지 못하면 다른 어댑터와 같은 문구로 던진다", async () => {
+    await put(join(dir(), "rules", "a.md"), "에이");
+    await chmod(join(dir(), "rules"), 0o000);
+    try {
+      await expect(createCursorSource({ homeDir: home, env: {} }).listItems()).rejects.toThrow(/rules을 읽지 못했습니다: EACCES/);
+    } finally {
+      await chmod(join(dir(), "rules"), 0o755);
+    }
+  });
+
   it("스킬은 skills/", async () => {
     await putSkill(join(dir(), "skills"), "cs");
     expect(summary(await createCursorSource({ homeDir: home, env: {} }).listItems())).toEqual([
@@ -361,10 +406,13 @@ describe("Copilot CLI", () => {
   it("스킬과 config.json 항목", async () => {
     await putSkill(join(home, ".copilot", "skills"), "cp1");
     await put(join(home, ".copilot", "config.json"), "{\"trusted_folders\":[]}");
-    expect(summary(await createCopilotSource({ homeDir: home, env: {} }).listItems())).toEqual([
+    const items = await createCopilotSource({ homeDir: home, env: {} }).listItems();
+    expect(summary(items)).toEqual([
       { id: "skill:cp1", kind: "skill", name: "cp1", importable: true },
       { id: "unsupported:config.json", kind: "mcp", name: "config.json", importable: false },
     ]);
+    expect(items[1]?.reason).toBe(NOT_YET);
+    expect(items[1]?.fingerprint).toBe(fingerprintText("{\"trusted_folders\":[]}"));
   });
 });
 
@@ -408,9 +456,8 @@ describe("allSources", () => {
     ]);
   });
 
-  it("onWarning이 어댑터에 전달된다", async () => {
+  it.skipIf(runningAsRoot)("onWarning이 어댑터에 전달된다", async () => {
     // Gemini 룰북의 참조 파일 읽기 오류는 onWarning으로 나간다
-    if (runningAsRoot) return;
     const dir = join(home, ".gemini");
     await put(join(dir, "GEMINI.md"), "@locked.md\n");
     const locked = join(dir, "locked.md");

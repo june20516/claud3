@@ -184,8 +184,8 @@ export async function scanSkills(skillsDir: string, origin: string): Promise<Sca
 
 // ---------- 가져올 수 없는 설정 파일 ----------
 
-/** MCP·훅·권한이 들어 있는 설정 파일 하나를 "아직 가져올 수 없음" 항목으로. 지문은 `fingerprintSource`(글 또는 값) */
-export function unsupportedConfigItem(fileName: string, fingerprintSource: string | unknown): ScannedItem {
+/** MCP·훅·권한이 들어 있는 설정 파일 하나를 "아직 가져올 수 없음" 항목으로. 지문은 `fingerprintSource`(글이면 글, 그 밖은 정렬한 JSON) */
+export function unsupportedConfigItem(fileName: string, fingerprintSource: string | Record<string, unknown>): ScannedItem {
   const fingerprint =
     typeof fingerprintSource === "string" ? fingerprintText(fingerprintSource) : fingerprintJson(fingerprintSource);
   return {
@@ -200,13 +200,14 @@ export function unsupportedConfigItem(fileName: string, fingerprintSource: strin
   };
 }
 
-/** 설정 파일이 있으면 글 전체로 지문을 낸 항목, 없으면 빈 목록 */
-export async function scanUnsupportedFile(configDir: string, fileNames: readonly string[]): Promise<ScannedItem[]> {
+/** 있는 설정 파일마다 글 전체로 지문을 낸 항목 하나(R61). 없는 파일은 건너뛴다 */
+export async function scanUnsupportedFiles(configDir: string, fileNames: readonly string[]): Promise<ScannedItem[]> {
+  const scanned: ScannedItem[] = [];
   for (const fileName of fileNames) {
     const text = await readRootText(join(configDir, fileName));
-    if (text !== undefined) return [unsupportedConfigItem(fileName, text)];
+    if (text !== undefined) scanned.push(unsupportedConfigItem(fileName, text));
   }
-  return [];
+  return scanned;
 }
 
 // ---------- 어댑터 조립 ----------

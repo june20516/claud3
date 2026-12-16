@@ -6,7 +6,7 @@ import {
   envValue,
   scanRulebook,
   scanSkills,
-  scanUnsupportedFile,
+  scanUnsupportedFiles,
   type OtherSourceOptions,
 } from "./shared.js";
 
@@ -27,7 +27,7 @@ export function createCopilotSource(options: OtherSourceOptions): ImportSource {
           warnings,
         })),
         ...(await scanSkills(join(configDir, "skills"), "copilot")),
-        ...(await scanUnsupportedFile(configDir, ["config.json"])),
+        ...(await scanUnsupportedFiles(configDir, ["config.json"])),
       ];
     },
   });

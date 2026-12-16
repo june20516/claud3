@@ -37,7 +37,14 @@ export function createGeminiSource(options: OtherSourceOptions): ImportSource {
       const settings = await readSettingsFile(join(configDir, "settings.json"));
       const scanned: ScannedItem[] = [
         // Gemini의 GEMINI.md는 `@파일.md`로 다른 파일을 가져온다
-        ...(await scanRulebook({ configDir, homeDir: options.homeDir, names: rulebookNames(settings), followImports: true, joinAll: true, warnings })),
+        ...(await scanRulebook({
+          configDir,
+          homeDir: options.homeDir,
+          names: rulebookNames(settings),
+          followImports: true,
+          joinAll: true,
+          warnings,
+        })),
         ...(await scanSkills(join(configDir, "skills"), "gemini")),
       ];
       const mcpServers = settings?.mcpServers;
