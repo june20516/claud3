@@ -15,7 +15,7 @@ export function createCodexSource(options: OtherSourceOptions): ImportSource {
         ...(await scanRulebook({
           configDir,
           homeDir: options.homeDir,
-          names: ["AGENTS.override.md", "AGENTS.md"],
+          names: ["AGENTS.override.md", "AGENTS.md"], displayName: "AGENTS.md",
           followImports: false,
           warnings,
         })),

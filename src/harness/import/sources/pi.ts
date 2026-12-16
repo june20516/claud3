@@ -15,7 +15,7 @@ export function createPiSource(options: OtherSourceOptions): ImportSource {
     onWarning: options.onWarning,
     async scan(warnings) {
       return [
-        ...(await scanRulebook({ configDir, homeDir: options.homeDir, names: RULEBOOK_NAMES, followImports: false, warnings })),
+        ...(await scanRulebook({ configDir, homeDir: options.homeDir, names: RULEBOOK_NAMES, displayName: "AGENTS.md", followImports: false, warnings })),
         ...(await scanSkills(join(configDir, "skills"), "pi")),
       ];
     },

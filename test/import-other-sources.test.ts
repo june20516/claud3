@@ -71,11 +71,12 @@ describe("Codex", () => {
     const source = createCodexSource({ homeDir: home, env: {} });
     let rulebook = await rulebookOf(source);
     expect(rulebook?.item.name).toBe("AGENTS.md");
+    expect(rulebook?.item.id).toBe("rulebook");
     expect(rulebook?.item.fingerprint).toBe(fingerprintJson({ text: "일반", files: [] }));
 
     await put(join(dir, "AGENTS.override.md"), "덮어쓰기");
     rulebook = await rulebookOf(source);
-    expect(rulebook?.item.name).toBe("AGENTS.override.md");
+    expect(rulebook?.item.name).toBe("AGENTS.md");
     expect(rulebook?.payload).toEqual({ kind: "rulebook", text: "덮어쓰기", files: [] });
   });
 
@@ -166,8 +167,20 @@ describe("Gemini CLI", () => {
     await put(join(dir(), "settings.json"), JSON.stringify({ context: { fileName: ["A.md", "B.md"] } }));
     await put(join(dir(), "B.md"), "비");
     const rulebook = await rulebookOf(createGeminiSource({ homeDir: home, env: {} }));
-    expect(rulebook?.item.name).toBe("B.md");
     expect(rulebook?.payload).toEqual({ kind: "rulebook", text: "비", files: [] });
+  });
+
+  it("배열 중 일부만 있어도 모두 있어도 name·id가 같다(설정 순서의 목록)", async () => {
+    await put(join(dir(), "settings.json"), JSON.stringify({ context: { fileName: ["C.md", "A.md", "B.md"] } }));
+    const source = createGeminiSource({ homeDir: home, env: {} });
+    await put(join(dir(), "A.md"), "에이");
+    const partial = (await rulebookOf(source))?.item;
+    await put(join(dir(), "B.md"), "비");
+    await put(join(dir(), "C.md"), "씨");
+    const all = (await rulebookOf(source))?.item;
+    expect(partial?.name).toBe("C.md + A.md + B.md");
+    expect(all?.name).toBe(partial?.name);
+    expect(all?.id).toBe(partial?.id);
   });
 
   it("룰북의 @ 참조 파일을 files에 담고 지문에 함께 쓴다", async () => {
@@ -238,12 +251,13 @@ describe("Pi", () => {
   it("룰북 이름 순서: override → AGENTS.md → CLAUDE.md", async () => {
     await put(join(dir(), "CLAUDE.md"), "클로드");
     const source = createPiSource({ homeDir: home, env: {} });
-    expect((await rulebookOf(source))?.item.name).toBe("CLAUDE.md");
+    expect((await rulebookOf(source))?.payload).toMatchObject({ text: "클로드" });
     await put(join(dir(), "AGENTS.md"), "에이전트");
-    expect((await rulebookOf(source))?.item.name).toBe("AGENTS.md");
+    expect((await rulebookOf(source))?.payload).toMatchObject({ text: "에이전트" });
     await put(join(dir(), "AGENTS.override.md"), "덮어쓰기");
     const rulebook = await rulebookOf(source);
-    expect(rulebook?.item.name).toBe("AGENTS.override.md");
+    // 어떤 파일이 쓰이든 항목 이름은 같다(가져오기 기록이 name으로 맞춤)
+    expect(rulebook?.item.name).toBe("AGENTS.md");
     expect(rulebook?.payload).toEqual({ kind: "rulebook", text: "덮어쓰기", files: [] });
   });
 

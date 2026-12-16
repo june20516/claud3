@@ -132,6 +132,8 @@ export interface RulebookScanOptions {
   followImports: boolean;
   /** true면 이름 순서대로 있는 파일을 모두 이어 하나의 룰북으로 쓴다(둘 이상 있을 때 각 파일을 `files`에) */
   joinAll?: boolean;
+  /** 항목 이름. 지금 어떤 파일이 있는지와 무관하게 정해야 한다(가져오기 기록이 name으로 맞춤). 없으면 `names`를 ` + `로 이음 */
+  displayName?: string;
   warnings: string[];
 }
 
@@ -156,7 +158,7 @@ export async function scanRulebook(options: RulebookScanOptions): Promise<Scanne
     }
   }
   const text = joined ? found.map((file) => file.text).join("\n\n") : first.text;
-  return [rulebookItem(joined ? found.map((file) => file.name).join(" + ") : first.name, text, files)];
+  return [rulebookItem(options.displayName ?? options.names.join(" + "), text, files)];
 }
 
 // ---------- 스킬 ----------
