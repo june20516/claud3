@@ -176,6 +176,11 @@ describe("resolveHarnessConfig", () => {
       { allow: ["Read"], ask: [], deny: ["Bash(rm *)"] },
       { allow: [], ask: ["WebFetch"], deny: [] },
     ]);
+    // 저장소 규칙은 출처별 목록으로도 따로 있다(settings.json → settings.local.json)
+    expect(config.rules.repository).toEqual([
+      { allow: ["Read"], ask: [], deny: ["Bash(rm *)"] },
+      { allow: [], ask: ["WebFetch"], deny: [] },
+    ]);
     expect(config.rules.collected.allow.map((rule) => rule.tool)).toEqual(["Bash", "Edit", "Read"]);
     expect(config.rules.collected.deny).toHaveLength(1);
     expect(config.rules.collected.ask).toHaveLength(1);
@@ -198,6 +203,7 @@ describe("resolveHarnessConfig", () => {
       { allow: ["Bash(git *)"], ask: [], deny: [] },
       { allow: [], ask: [], deny: [] },
     ]);
+    expect(config.rules.repository).toEqual([]);
     expect(warnings).toEqual([]);
   });
 

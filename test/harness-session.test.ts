@@ -1462,7 +1462,7 @@ describe("하네스 구성 연결", () => {
   }
 
   function withRules(lists: RuleLists[], partial: Partial<ResolvedHarnessConfig> = {}, projectRoot = CWD): ResolvedHarnessConfig {
-    return configWith({ ...partial, rules: { lists, collected: collectRules(lists) } }, projectRoot);
+    return configWith({ ...partial, rules: { lists, repository: [], collected: collectRules(lists) } }, projectRoot);
   }
 
   function preToolUse(toolName: string, toolInput: Record<string, unknown>, toolUseId = "t1"): HookInput {

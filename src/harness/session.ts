@@ -477,7 +477,7 @@ export class HarnessSession {
   private withSessionAllowRules(config: ResolvedHarnessConfig): ResolvedHarnessConfig {
     if (this.sessionAllowRules.length === 0) return config;
     const lists = [...config.rules.lists, { allow: [...this.sessionAllowRules], ask: [], deny: [] }];
-    return { ...config, rules: { lists, collected: collectRules(lists) } };
+    return { ...config, rules: { ...config.rules, lists, collected: collectRules(lists) } };
   }
 
   private newSubdirRulebook(): SubdirRulebookHandler {
@@ -503,7 +503,7 @@ export class HarnessSession {
     const added = rules.filter((rule) => !this.sessionAllowRules.includes(rule));
     this.sessionAllowRules.push(...added);
     const lists = [...this.config.rules.lists, { allow: added, ask: [], deny: [] }];
-    this.config = { ...this.config, rules: { lists, collected: collectRules(lists) } };
+    this.config = { ...this.config, rules: { ...this.config.rules, lists, collected: collectRules(lists) } };
     await this.deps.saveAllowRules(rules, scope);
   }
 

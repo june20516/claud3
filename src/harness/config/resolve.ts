@@ -45,7 +45,8 @@ export interface ResolvedHarnessConfig {
   skills: SkillInfo[];
   mcpServers: Record<string, McpServerSpec>;
   hooks: UserHookSet;
-  rules: { lists: RuleLists[]; collected: CollectedRules };
+  /** `repository`는 신뢰한 프로젝트의 `.claude/settings.json`·`settings.local.json` 규칙(읽는 순서, 신뢰하지 않으면 빈 목록). `lists`에도 들어 있다 */
+  rules: { lists: RuleLists[]; repository: RuleLists[]; collected: CollectedRules };
   trusted: boolean;
   applyGlobal: boolean;
   /** "항상 허용" 규칙을 저장할 곳. applyGlobal이면 전역 */
@@ -373,7 +374,7 @@ export function emptyHarnessConfig(projectRoot: string): ResolvedHarnessConfig {
     skills: [],
     mcpServers: {},
     hooks: { groups: {}, env: (group) => buildHookEnv(projectRoot, group) },
-    rules: { lists: [], collected: collectRules([]) },
+    rules: { lists: [], repository: [], collected: collectRules([]) },
     trusted: false,
     applyGlobal: true,
     scope: "global",
@@ -465,7 +466,8 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
     lists.push({ allow, ask, deny });
   }
   lists.push(project.permissions);
-  for (const settings of projectSettings) lists.push(settings.permissions);
+  const repository = projectSettings.map((settings) => settings.permissions);
+  lists.push(...repository);
 
   return {
     projectRoot,
@@ -473,7 +475,7 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
     skills,
     mcpServers,
     hooks: { groups, env: (group) => buildHookEnv(projectRoot, group) },
-    rules: { lists, collected: collectRules(lists) },
+    rules: { lists, repository, collected: collectRules(lists) },
     trusted,
     applyGlobal,
     scope: applyGlobal ? "global" : "project",

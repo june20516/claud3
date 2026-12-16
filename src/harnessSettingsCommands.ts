@@ -61,7 +61,7 @@ async function readView(deps: HarnessSettingsDeps): Promise<PermissionsView> {
   const global = await store.readPermissions();
   const applied = project.applyGlobal ?? true;
   const trusted = project.trusted ?? false;
-  // 저장소 규칙은 구성 해석이 읽은 값을 쓴다: 목록은 (전역) → 프로젝트 → settings.json → settings.local.json 순이다
+  // 저장소 규칙은 구성 해석이 읽은 출처별 목록을 쓴다
   let repository: RuleLists = { allow: [], ask: [], deny: [] };
   if (trusted) {
     const config = await resolveHarnessConfig({
@@ -71,7 +71,7 @@ async function readView(deps: HarnessSettingsDeps): Promise<PermissionsView> {
       userConfig: {},
       onWarning: deps.onWarning,
     });
-    const files = config.rules.lists.slice(applied ? 2 : 1);
+    const files = config.rules.repository;
     repository = {
       allow: files.flatMap((list) => list.allow),
       ask: files.flatMap((list) => list.ask),
