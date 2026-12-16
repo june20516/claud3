@@ -7,6 +7,8 @@ export interface PermissionRequest {
   signal?: AbortSignal;
   /** ExitPlanMode(계획 승인) 요청일 때만 설정된다. 필드가 없어도 빈 객체로 계획 질문임을 알린다. */
   plan?: { text?: string; filePath?: string };
+  /** "항상 허용"으로 저장할 규칙의 문구. 없으면 화면은 "항상 허용"을 보이지 않는다 */
+  alwaysAllow?: { label: string };
 }
 
 /** allowAcceptEdits는 계획 승인에서만 의미가 있다(승인하고 편집 자동 허용 모드로 전환). */

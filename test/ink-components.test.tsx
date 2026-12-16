@@ -528,7 +528,11 @@ describe("SessionPicker", () => {
 });
 
 describe("PermissionDialog (도구)", () => {
-  const request: PermissionRequest = { toolName: "Bash", summary: "rm -rf build" };
+  const request: PermissionRequest = {
+    toolName: "Bash",
+    summary: "rm -rf build",
+    alwaysAllow: { label: "이 프로젝트에서 `rm`로 시작하는 명령" },
+  };
 
   function renderDialog() {
     const onDecision = vi.fn((_decision: PermissionDecision) => undefined);
@@ -542,14 +546,21 @@ describe("PermissionDialog (도구)", () => {
 
     expect(text).toContain("Bash(rm -rf build) 허용할까요?");
     expect(text).toContain("이번만 허용");
-    expect(text).toContain("이 명령은 세션 동안 항상 허용");
+    expect(text).toContain("이 프로젝트에서 `rm`로 시작하는 명령");
     expect(text).toContain("거부");
   });
 
-  it("파일 도구면 항상 허용 문구가 파일 단위다", () => {
+  it("항상 허용 문구가 없으면 그 선택지를 보이지 않고 a를 무시한다", async () => {
     const onDecision = vi.fn((_decision: PermissionDecision) => undefined);
     const view = render(<PermissionDialog request={{ toolName: "Edit", summary: "a.ts" }} onDecision={onDecision} />);
-    expect(plainFrame(view.lastFrame)).toContain("이 파일은 세션 동안 항상 허용");
+    const text = plainFrame(view.lastFrame);
+    expect(text).toContain("이번만 허용");
+    expect(text).not.toContain("(a)");
+
+    await press(view.stdin, "a");
+    expect(onDecision).not.toHaveBeenCalled();
+    await press(view.stdin, `${DOWN}${ENTER}`);
+    expect(onDecision).toHaveBeenCalledWith("deny");
   });
 
   it("a는 always, y는 allow", async () => {

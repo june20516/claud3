@@ -39,6 +39,8 @@ export type HookInput = HookCommon &
 export interface HookOutcome {
   block?: { reason: string };
   additionalContext?: string;
+  /** PreToolUse의 권한 결정(spec 5절 판단 순서 2단계). 분배기 합치기는 아직 하지 않는다 */
+  permissionDecision?: "allow" | "ask" | "deny";
 }
 
 export interface HookHandler {

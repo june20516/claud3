@@ -215,20 +215,6 @@ function usd(amount: number): string {
   return `$${amount.toFixed(4)}`;
 }
 
-const FILE_TOOLS: readonly string[] = ["Read", "Edit", "Write", "NotebookEdit"];
-const PATTERN_TOOLS: readonly string[] = ["Grep", "Glob"];
-
-/**
- * 권한 질문의 "항상 허용" 문구. 하네스는 같은 도구·같은 요약(명령 첫 줄, 파일 경로 등)에만 항상 허용하므로
- * 도구 종류에 맞춰 무엇이 허용되는지 적는다.
- */
-export function alwaysAllowLabel(toolName: string): string {
-  if (toolName === "Bash") return "이 명령은 세션 동안 항상 허용";
-  if (FILE_TOOLS.includes(toolName)) return "이 파일은 세션 동안 항상 허용";
-  if (PATTERN_TOOLS.includes(toolName)) return "이 패턴은 세션 동안 항상 허용";
-  return "같은 입력은 세션 동안 항상 허용";
-}
-
 /** 종료 안내. 기록이 있는 세션만 이어갈 id를 알린다(Ink와 같이 쓴다) */
 export function formatSessionClosed(event: Extract<HarnessEvent, { type: "session_closed" }>): string {
   const cost = `누적 비용 ${usd(event.totalCostUsd)}`;
@@ -434,12 +420,16 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
     });
 
   const askPermission: PermissionPrompter = async (request) => {
-    const { toolName, summary, signal, plan } = request;
+    const { toolName, summary, signal, plan, alwaysAllow } = request;
+    const alwaysChoice = alwaysAllow === undefined ? "" : ` [a]${alwaysAllow.label}`;
     const question =
-      plan === undefined
-        ? `\n${toolName}(${summary}) 허용할까요? [y]이번만 [n]거부 [a]${alwaysAllowLabel(toolName)} › `
-        : PLAN_QUESTION;
-    const parse = plan === undefined ? parseDecision : parsePlanDecision;
+      plan === undefined ? `\n${toolName}(${summary}) 허용할까요? [y]이번만 [n]거부${alwaysChoice} › ` : PLAN_QUESTION;
+    // 항상 허용 문구가 없으면 저장할 규칙이 없으므로 a는 받지 않는다.
+    const parseTool = (answer: string): PermissionDecision | undefined => {
+      const decision = parseDecision(answer);
+      return decision === "always" && alwaysAllow === undefined ? undefined : decision;
+    };
+    const parse = plan === undefined ? parseTool : parsePlanDecision;
     if (plan !== undefined && !signal?.aborted) {
       write(formatPlanPreview(request, plan));
     }

@@ -3,8 +3,10 @@
  * 실행기를 열고 이벤트를 받아 기록을 쓰고, 비용을 계산하고, `HarnessEvent`로 내보낸다. SDK·인격을 import하지 않는다.
  */
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import type { HarnessEvent, PermissionMode, RunnerEvent } from "./events.js";
 import { createHookDispatcher, type HookDispatcher, type HookHandlers } from "./hooks.js";
+import { collectRules } from "./permissionRules/match.js";
 import { createPermissionGate, PLAN_BLOCKED_TOOLS, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "./permissions.js";
 import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
@@ -122,7 +124,19 @@ export class HarnessSession {
     this.hooks.add(this.planModeHooks());
     for (const handlers of deps.hookHandlers) this.hooks.add(handlers);
 
-    this.permissionGate = createPermissionGate({ mode: () => this.mode, prompter: deps.prompter });
+    // 규칙·저장·PermissionRequest 훅은 아직 잇지 않아 규칙 없이 카드로 묻는다.
+    const noRules = collectRules([]);
+    this.permissionGate = createPermissionGate({
+      mode: () => this.mode,
+      prompter: deps.prompter,
+      rules: () => noRules,
+      ctx: () => ({ projectRoot: deps.cwd, homeDir: homedir(), cwd: deps.cwd }),
+      scope: () => "project",
+      saveAllow: async () => undefined,
+      permissionRequestHook: async () => undefined,
+      notify: () => undefined,
+      onWarning: deps.onWarning,
+    });
   }
 
   get sessionId(): string {

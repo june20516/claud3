@@ -2,102 +2,167 @@ import { describe, expect, it, vi } from "vitest";
 import type { PermissionMode } from "../src/harness/events.js";
 import {
   createPermissionGate,
-  PLAN_MODE_DENIED_MESSAGE,
   DENIED_MESSAGE,
+  HOOK_DENIED_MESSAGE,
+  PLAN_MODE_DENIED_MESSAGE,
 } from "../src/harness/permissions.js";
-import type { PermissionDecision } from "../src/harness/prompts.js";
+import { ruleDeniedMessage } from "../src/harness/permissionRules/decide.js";
+import { collectRules } from "../src/harness/permissionRules/match.js";
+import type { PermissionDecision, PermissionRequest } from "../src/harness/prompts.js";
 import type { ToolPermissionRequest } from "../src/harness/runner.js";
 
-function request(toolName: string, summary = "요약"): ToolPermissionRequest {
-  return { toolName, toolUseId: "t1", input: {}, summary };
+function request(toolName: string, input: Record<string, unknown> = {}, summary = "요약"): ToolPermissionRequest {
+  return { toolName, toolUseId: "t1", input, summary };
 }
 
-function setup(mode: PermissionMode, answer: PermissionDecision = "allow") {
-  const prompter = vi.fn(async () => answer);
-  const gate = createPermissionGate({ mode: () => mode, prompter });
-  return { gate, prompter };
+const bash = (command: string) => request("Bash", { command }, command);
+const edit = (filePath: string) => request("Edit", { file_path: filePath }, filePath);
+
+interface SetupOptions {
+  mode?: PermissionMode;
+  answer?: PermissionDecision;
+  allow?: string[];
+  ask?: string[];
+  deny?: string[];
+  hook?: "allow" | "deny" | undefined;
+  scope?: "global" | "project";
+  saveAllow?: (rules: string[], scope: "global" | "project") => Promise<void>;
 }
 
-describe("권한 판단", () => {
-  it("plan에서 Edit은 묻지 않고 거절한다", async () => {
-    const { gate, prompter } = setup("plan");
-    expect(await gate.decide(request("Edit"))).toEqual({ behavior: "deny", message: PLAN_MODE_DENIED_MESSAGE });
-    expect(prompter).not.toHaveBeenCalled();
+function setup(options: SetupOptions = {}) {
+  const order: string[] = [];
+  const prompter = vi.fn(async (_request: PermissionRequest) => {
+    order.push("card");
+    return options.answer ?? "allow";
+  });
+  const saveAllow = vi.fn(options.saveAllow ?? (async () => undefined));
+  const permissionRequestHook = vi.fn(async () => {
+    order.push("hook");
+    return options.hook;
+  });
+  const notify = vi.fn(() => {
+    order.push("notify");
+  });
+  const onWarning = vi.fn();
+  const gate = createPermissionGate({
+    mode: () => options.mode ?? "default",
+    prompter,
+    rules: () => collectRules([{ allow: options.allow ?? [], ask: options.ask ?? [], deny: options.deny ?? [] }]),
+    ctx: () => ({ projectRoot: "/p", homeDir: "/h", cwd: "/p" }),
+    scope: () => options.scope ?? "project",
+    saveAllow,
+    permissionRequestHook,
+    notify,
+    onWarning,
+  });
+  return { gate, prompter, saveAllow, permissionRequestHook, notify, onWarning, order };
+}
+
+describe("권한 게이트 판단 순서", () => {
+  const cases: {
+    name: string;
+    options: SetupOptions;
+    call: ToolPermissionRequest;
+    expected: { behavior: "allow" } | { behavior: "deny"; message: string };
+    /** 멈춘 단계까지 부른 것 */
+    order: string[];
+  }[] = [
+    { name: "1단계: plan에서 Edit 거절", options: { mode: "plan" }, call: edit("/p/a.ts"), expected: { behavior: "deny", message: PLAN_MODE_DENIED_MESSAGE }, order: [] },
+    { name: "1단계: plan에서 Bash 거절", options: { mode: "plan" }, call: bash("ls"), expected: { behavior: "deny", message: PLAN_MODE_DENIED_MESSAGE }, order: [] },
+    { name: "3단계: deny 규칙 거절", options: { deny: ["Bash(rm *)"] }, call: bash("rm x"), expected: { behavior: "deny", message: ruleDeniedMessage("Bash(rm *)") }, order: [] },
+    { name: "3단계: deny가 bypass를 이긴다", options: { mode: "bypass", deny: ["Bash(rm *)"] }, call: bash("rm x"), expected: { behavior: "deny", message: ruleDeniedMessage("Bash(rm *)") }, order: [] },
+    { name: "4단계: ask 규칙은 bypass에서도 카드", options: { mode: "bypass", ask: ["Bash"] }, call: bash("ls"), expected: { behavior: "allow" }, order: ["notify", "card"] },
+    { name: "4단계: ask 규칙은 acceptEdits에서도 카드", options: { mode: "acceptEdits", ask: ["Edit"] }, call: edit("/p/a.ts"), expected: { behavior: "allow" }, order: ["notify", "card"] },
+    { name: "4단계: ask 규칙이면 PermissionRequest 훅을 건너뛴다", options: { ask: ["Bash"], hook: "deny" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["notify", "card"] },
+    { name: "6단계: bypass 허용", options: { mode: "bypass" }, call: bash("ls"), expected: { behavior: "allow" }, order: [] },
+    { name: "6단계: acceptEdits는 프로젝트 안 편집 허용", options: { mode: "acceptEdits" }, call: edit("/p/a.ts"), expected: { behavior: "allow" }, order: [] },
+    { name: "6단계: acceptEdits도 프로젝트 밖 편집은 묻는다", options: { mode: "acceptEdits" }, call: edit("/etc/hosts"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
+    { name: "6단계: acceptEdits에서 Bash는 묻는다", options: { mode: "acceptEdits" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
+    { name: "7단계: 훅 allow면 카드 없이 허용", options: { hook: "allow" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook"] },
+    { name: "7단계: 훅 deny면 카드 없이 거절", options: { hook: "deny" }, call: bash("ls"), expected: { behavior: "deny", message: HOOK_DENIED_MESSAGE }, order: ["hook"] },
+    { name: "8단계: 카드에서 거부", options: { answer: "deny" }, call: bash("ls"), expected: { behavior: "deny", message: DENIED_MESSAGE }, order: ["hook", "notify", "card"] },
+    { name: "8단계: auto에서도 실행기가 물어 온 요청은 카드", options: { mode: "auto" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
+    { name: "8단계: plan에서 편집·Bash가 아닌 도구는 카드", options: { mode: "plan" }, call: request("WebFetch", { url: "https://x.com" }), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
+    { name: "8단계: allowAcceptEdits는 허용으로 다룬다", options: { answer: "allowAcceptEdits" }, call: bash("ls"), expected: { behavior: "allow" }, order: ["hook", "notify", "card"] },
+  ];
+
+  it.each(cases)("$name", async ({ options, call, expected, order }) => {
+    const ctx = setup(options);
+    expect(await ctx.gate.decide(call)).toEqual(expected);
+    expect(ctx.order).toEqual(order);
   });
 
-  it("plan에서 Bash도 거절한다", async () => {
-    const { gate } = setup("plan");
-    expect((await gate.decide(request("Bash"))).behavior).toBe("deny");
-  });
-
-  it("plan에서 편집·Bash가 아닌 도구는 default처럼 묻는다", async () => {
-    const { gate, prompter } = setup("plan");
-    expect(await gate.decide(request("WebFetch"))).toEqual({ behavior: "allow" });
-    expect(prompter).toHaveBeenCalledTimes(1);
-  });
-
-  it("acceptEdits에서 Write는 묻지 않고 허용한다", async () => {
-    const { gate, prompter } = setup("acceptEdits");
-    expect(await gate.decide(request("Write"))).toEqual({ behavior: "allow" });
-    expect(prompter).not.toHaveBeenCalled();
-  });
-
-  it("acceptEdits에서 Bash는 묻는다", async () => {
-    const { gate, prompter } = setup("acceptEdits");
-    await gate.decide(request("Bash"));
-    expect(prompter).toHaveBeenCalledTimes(1);
-  });
-
-  it("always는 같은 도구·같은 요약만 다시 묻지 않는다", async () => {
-    const { gate, prompter } = setup("default", "always");
-    expect(await gate.decide(request("Bash", "ls"))).toEqual({ behavior: "allow" });
-    await gate.decide(request("Bash", "ls"));
-    expect(prompter).toHaveBeenCalledTimes(1);
-    await gate.decide(request("Bash", "rm x"));
-    expect(prompter).toHaveBeenCalledTimes(2);
-  });
-
-  it("거부하면 deny와 거부 문구를 돌려준다", async () => {
-    const { gate } = setup("default", "deny");
-    expect(await gate.decide(request("Bash"))).toEqual({ behavior: "deny", message: DENIED_MESSAGE });
+  it("DENIED_MESSAGE 문구", () => {
     expect(DENIED_MESSAGE).toBe("사용자가 거부했습니다");
   });
 
-  it("auto에서도 실행기가 물어 온 요청은 묻는다", async () => {
-    const { gate, prompter } = setup("auto");
-    await gate.decide(request("Bash"));
-    expect(prompter).toHaveBeenCalledTimes(1);
+  it("훅 allow는 규칙으로 저장하지 않는다", async () => {
+    const { gate, saveAllow } = setup({ hook: "allow" });
+    await gate.decide(bash("ls"));
+    expect(saveAllow).not.toHaveBeenCalled();
   });
+});
 
-  it("allowAcceptEdits는 허용으로 다룬다", async () => {
-    const { gate } = setup("default", "allowAcceptEdits");
-    expect(await gate.decide(request("Bash"))).toEqual({ behavior: "allow" });
-  });
-
-  it("prompter에는 도구 이름·요약·signal만 넘긴다", async () => {
-    const { gate, prompter } = setup("default");
+describe("권한 카드와 항상 허용", () => {
+  it("카드에 도구 이름·요약·signal과 항상 허용 문구를 넘긴다", async () => {
+    const { gate, prompter } = setup({ scope: "global" });
     const signal = new AbortController().signal;
-    await gate.decide({ ...request("Bash", "ls"), signal });
-    expect(prompter).toHaveBeenCalledWith({ toolName: "Bash", summary: "ls", signal });
-  });
-
-  it("NotebookEdit은 acceptEdits에서 자동 허용하고 plan에서 거절한다", async () => {
-    const accept = setup("acceptEdits");
-    expect(await accept.gate.decide(request("NotebookEdit"))).toEqual({ behavior: "allow" });
-    expect(accept.prompter).not.toHaveBeenCalled();
-
-    const plan = setup("plan");
-    expect(await plan.gate.decide(request("NotebookEdit"))).toEqual({
-      behavior: "deny",
-      message: PLAN_MODE_DENIED_MESSAGE,
+    await gate.decide({ ...bash("npm test"), signal });
+    expect(prompter).toHaveBeenCalledWith({
+      toolName: "Bash",
+      summary: "npm test",
+      signal,
+      alwaysAllow: { label: "모든 프로젝트에서 `npm test`로 시작하는 명령" },
     });
-    expect(plan.prompter).not.toHaveBeenCalled();
   });
 
-  it("거부한 요청은 기억하지 않아 다시 묻는다", async () => {
-    const { gate, prompter } = setup("default", "deny");
-    await gate.decide(request("Bash", "ls"));
-    await gate.decide(request("Bash", "ls"));
+  it("always면 규칙을 지금 저장 위치에 저장하고 허용한다", async () => {
+    const { gate, saveAllow } = setup({ answer: "always", scope: "project" });
+    expect(await gate.decide(bash("git add . && git commit -m x"))).toEqual({ behavior: "allow" });
+    expect(saveAllow).toHaveBeenCalledWith(["Bash(git add *)", "Bash(git commit *)"], "project");
+  });
+
+  it("이미 allow에 맞는 하위 명령은 저장하지 않는다", async () => {
+    const { gate, saveAllow } = setup({ answer: "always", allow: ["Bash(git add *)"] });
+    await gate.decide(bash("git add . && git commit -m x"));
+    expect(saveAllow).toHaveBeenCalledWith(["Bash(git commit *)"], "project");
+  });
+
+  it("저장 실패는 이번 호출을 허용하고 경고한다", async () => {
+    const { gate, onWarning } = setup({
+      answer: "always",
+      saveAllow: async () => {
+        throw new Error("디스크 가득");
+      },
+    });
+    expect(await gate.decide(bash("ls"))).toEqual({ behavior: "allow" });
+    expect(onWarning).toHaveBeenCalledWith("항상 허용 규칙을 저장하지 못했습니다: 디스크 가득");
+  });
+
+  it("항상 허용 규칙을 만들 수 없으면 카드에 alwaysAllow를 넘기지 않는다", async () => {
+    const { gate, prompter } = setup();
+    await gate.decide(bash("a1 && a2 && a3 && a4 && a5 && a6"));
+    expect(prompter.mock.calls[0][0].alwaysAllow).toBeUndefined();
+  });
+
+  it("ask 규칙이 맞은 호출은 저장해도 다시 묻게 되므로 항상 허용을 보이지 않는다", async () => {
+    const { gate, prompter } = setup({ ask: ["Bash(git push *)"] });
+    await gate.decide(bash("git push"));
+    expect(prompter.mock.calls[0][0].alwaysAllow).toBeUndefined();
+  });
+
+  it("거부한 요청은 저장하지 않아 다시 묻는다", async () => {
+    const { gate, prompter, saveAllow } = setup({ answer: "deny" });
+    await gate.decide(bash("ls"));
+    await gate.decide(bash("ls"));
+    expect(prompter).toHaveBeenCalledTimes(2);
+    expect(saveAllow).not.toHaveBeenCalled();
+  });
+
+  it("게이트는 세션 동안 기억하지 않는다(저장된 규칙만 따른다)", async () => {
+    const { gate, prompter } = setup({ answer: "always" });
+    await gate.decide(bash("ls"));
+    await gate.decide(bash("ls"));
     expect(prompter).toHaveBeenCalledTimes(2);
   });
 });

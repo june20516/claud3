@@ -16,7 +16,6 @@ import {
   HISTORY_HEADER,
   MultilineBuffer,
   agentLabel,
-  alwaysAllowLabel,
   createPlainUi,
   formatEvent,
   formatStatusLine,
@@ -286,13 +285,28 @@ describe("createPlainUi prompter", () => {
     expect(questionCount()).toBe(0);
   });
 
-  it("항상 허용 문구는 도구 종류에 맞춘다(같은 도구·같은 요약 단위)", () => {
-    expect(alwaysAllowLabel("Bash")).toBe("이 명령은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("Edit")).toBe("이 파일은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("Write")).toBe("이 파일은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("Read")).toBe("이 파일은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("Grep")).toBe("이 패턴은 세션 동안 항상 허용");
-    expect(alwaysAllowLabel("WebFetch")).toBe("같은 입력은 세션 동안 항상 허용");
+  it("요청에 항상 허용 문구가 있으면 [a]로 보이고 a는 always", async () => {
+    const { input, state, ui } = createTestUi();
+
+    const decision = ui.prompter({ toolName: "Bash", summary: "ls", alwaysAllow: { label: "이 프로젝트에서 `ls`로 시작하는 명령" } });
+    await vi.waitFor(() =>
+      expect(state.written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 [a]이 프로젝트에서 `ls`로 시작하는 명령 › "),
+    );
+    input.write("a\n");
+
+    await expect(decision).resolves.toBe("always");
+  });
+
+  it("항상 허용 문구가 없으면 [a]를 보이지 않고 a는 다시 묻는다", async () => {
+    const { input, state, ui, questionCount } = createTestUi();
+
+    const decision = ui.prompter({ toolName: "Bash", summary: "ls" });
+    await vi.waitFor(() => expect(state.written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 › "));
+    input.write("a\n");
+    await vi.waitFor(() => expect(questionCount()).toBe(2));
+    input.write("y\n");
+
+    await expect(decision).resolves.toBe("allow");
   });
 
   it("잘못된 답 'x' 후 'y' → 다시 묻고 allow", async () => {
@@ -305,7 +319,7 @@ describe("createPlainUi prompter", () => {
     const ui = createPlainUi({ input, output });
 
     const decision = ui.prompter({ toolName: "Bash", summary: "ls" });
-    await vi.waitFor(() => expect(written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 [a]이 명령은 세션 동안 항상 허용 › "));
+    await vi.waitFor(() => expect(written).toContain("Bash(ls) 허용할까요? [y]이번만 [n]거부 › "));
     input.write("x\n");
     await vi.waitFor(() => expect(written.split("허용할까요?").length - 1).toBe(2));
     input.write("y\n");
