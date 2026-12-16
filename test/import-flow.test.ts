@@ -136,7 +136,7 @@ describe("runImportFlow", () => {
     expect(printed).toContain("가져옴 1 · 건너뜀 0 · 실패 0");
     expect(printed).toContain(IMPORT_APPLY_NOTICE);
     expect(IMPORT_APPLY_NOTICE).toBe("다음 연결부터 적용됩니다. 지금 대화에 적용하려면 /clear");
-    expect(summary).toEqual({ outcome: "done", imported: 1, skipped: 0, failed: [] });
+    expect(summary).toEqual({ outcome: "done", imported: 1, skipped: 0, removed: 0, failed: [] });
   });
 
   it("항목별로 고르기: 가져오기·건너뛰기·다시 묻지 않기를 묻고, 다시 묻지 않은 항목은 다음에 묻지 않는다", async () => {
@@ -149,7 +149,7 @@ describe("runImportFlow", () => {
     expect(asked[1]?.question).toContain("alpha");
     expect(await exists(join(store.paths.skillsDir, "alpha"))).toBe(true);
     expect(await exists(join(store.paths.skillsDir, "beta"))).toBe(false);
-    expect(summary).toEqual({ outcome: "done", imported: 1, skipped: 2, failed: [] });
+    expect(summary).toEqual({ outcome: "done", imported: 1, skipped: 2, removed: 0, failed: [] });
     expect(printed).toContain("가져옴 1 · 건너뜀 2 · 실패 0");
 
     // 건너뛴 beta만 다시 묻는다
@@ -201,7 +201,10 @@ describe("runImportFlow", () => {
     expect(printed).toContain("가짜 a: 새로 생김 0 · 바뀜 0 · 사라짐 1 · 가져올 수 없음 0");
     expect(asked[1]?.options.map((option) => option.label)).toEqual(["앱 쪽 항목 지우기", "그대로 두기"]);
     expect(await exists(join(store.paths.skillsDir, "alpha"))).toBe(false);
-    expect(summary.imported).toBe(1);
+    // 지운 것은 가져옴으로 세지 않고, 있을 때만 결과 줄 끝에 붙인다(R80)
+    expect(summary).toEqual({ outcome: "done", imported: 0, skipped: 0, removed: 1, failed: [] });
+    expect(printed).toContain("가져옴 0 · 건너뜀 0 · 실패 0 · 지움 1");
+    expect(printed).toContain(IMPORT_APPLY_NOTICE);
   });
 
   it("사라진 룰북을 지우면 합친 AGENTS.md는 그대로 둔다고 알린다", async () => {
@@ -235,7 +238,7 @@ describe("runImportFlow", () => {
     expect(await exists(join(store.paths.skillsDir, "alpha"))).toBe(true);
     expect((await store.readHooks()).hooks).toEqual({});
     expect((await store.readMcp()).mcpServers).toEqual({});
-    expect(summary).toEqual({ outcome: "done", imported: 1, skipped: 2, failed: [] });
+    expect(summary).toEqual({ outcome: "done", imported: 1, skipped: 2, removed: 0, failed: [] });
   });
 
   it("룰북 합치기: 더할 줄 더하기 / 건너뛰기, 충돌마다 기존 유지 / 새것으로를 묻는다", async () => {
@@ -275,7 +278,7 @@ describe("runImportFlow", () => {
     const summary = await runImportFlow(flowIo, deps([source]));
 
     expect(await store.readRulebook()).toBe("기존 줄\n");
-    expect(summary).toEqual({ outcome: "done", imported: 0, skipped: 1, failed: [] });
+    expect(summary).toEqual({ outcome: "done", imported: 0, skipped: 1, removed: 0, failed: [] });
   });
 
   it("질문 창이 취소되면 거기서 멈추고 지금까지 결과만 낸다", async () => {
@@ -286,7 +289,7 @@ describe("runImportFlow", () => {
 
     expect(await exists(join(store.paths.skillsDir, "alpha"))).toBe(true);
     expect(await exists(join(store.paths.skillsDir, "beta"))).toBe(false);
-    expect(summary).toEqual({ outcome: "cancelled", imported: 1, skipped: 0, failed: [] });
+    expect(summary).toEqual({ outcome: "cancelled", imported: 1, skipped: 0, removed: 0, failed: [] });
     expect(printed).toContain("가져옴 1 · 건너뜀 0 · 실패 0");
   });
 
@@ -308,7 +311,7 @@ describe("runImportFlow", () => {
 
     const summary = await runImportFlow(flowIo, deps([source]));
 
-    expect(summary).toEqual({ outcome: "skipped", imported: 0, skipped: 0, failed: [] });
+    expect(summary).toEqual({ outcome: "skipped", imported: 0, skipped: 0, removed: 0, failed: [] });
     expect(await exists(join(store.paths.skillsDir, "alpha"))).toBe(false);
   });
 

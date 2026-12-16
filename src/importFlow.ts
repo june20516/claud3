@@ -55,6 +55,8 @@ export interface ImportSummary {
   outcome: "nothing" | "skipped" | "cancelled" | "done";
   imported: number;
   skipped: number;
+  /** 소스에서 사라져 앱 쪽 항목을 지운 수. 가져옴으로 세지 않는다(R80) */
+  removed: number;
   failed: { label: string; reason: string }[];
 }
 
@@ -197,13 +199,14 @@ async function executableLines(pending: Pending): Promise<string[]> {
 interface FlowState {
   imported: number;
   skipped: number;
+  removed: number;
   failed: ImportSummary["failed"];
   /** 룰북 합치기 질문 창이 닫혔다 */
   cancelled: boolean;
 }
 
-/** 이 선택이 성공하면 앱에 무언가 반영된 것으로 센다(나머지는 기록만 남기거나 아무것도 하지 않는다) */
-const APPLYING_CHOICES: readonly ApplyChoice[] = ["import", "takeSource", "removeApp"];
+/** 이 선택이 성공하면 가져옴으로 센다(지우기는 따로 세고, 나머지는 기록만 남기거나 아무것도 하지 않는다) */
+const IMPORTING_CHOICES: readonly ApplyChoice[] = ["import", "takeSource"];
 
 function createApplier(io: ImportFlowIo, deps: ImportFlowDeps, state: FlowState) {
   async function apply(pending: Pending, choice: ApplyChoice): Promise<void> {
@@ -226,12 +229,16 @@ function createApplier(io: ImportFlowIo, deps: ImportFlowDeps, state: FlowState)
       state.failed.push({ label, reason: result.reason });
       return;
     }
-    if (result.skipped === true || !APPLYING_CHOICES.includes(choice)) {
+    if (choice === "removeApp") {
+      state.removed += 1;
+      if ("gone" in pending && pending.gone.kind === "rulebook") io.print(RULEBOOK_KEPT_MESSAGE);
+      return;
+    }
+    if (result.skipped === true || !IMPORTING_CHOICES.includes(choice)) {
       state.skipped += 1;
       return;
     }
     state.imported += 1;
-    if (choice === "removeApp" && "gone" in pending && pending.gone.kind === "rulebook") io.print(RULEBOOK_KEPT_MESSAGE);
   }
   return apply;
 }
@@ -370,9 +377,11 @@ async function importEach(io: ImportFlowIo, pending: Pending[], apply: Apply, st
 }
 
 function printResult(io: ImportFlowIo, state: FlowState): void {
-  io.print(`가져옴 ${state.imported} · 건너뜀 ${state.skipped} · 실패 ${state.failed.length}`);
+  // 지운 것이 있을 때만 끝에 붙인다(R80)
+  const removed = state.removed > 0 ? ` · 지움 ${state.removed}` : "";
+  io.print(`가져옴 ${state.imported} · 건너뜀 ${state.skipped} · 실패 ${state.failed.length}${removed}`);
   for (const failure of state.failed) io.print(`  ${failure.label}: ${failure.reason}`);
-  if (state.imported > 0) io.print(IMPORT_APPLY_NOTICE);
+  if (state.imported + state.removed > 0) io.print(IMPORT_APPLY_NOTICE);
 }
 
 /** `/import` 흐름 1~5. 질문 창이 닫히면 거기서 멈추고 지금까지 결과만 낸다 */
@@ -382,11 +391,12 @@ export async function runImportFlow(io: ImportFlowIo, deps: ImportFlowDeps): Pro
     const line = summaryLine(scan);
     if (line !== undefined) io.print(line);
   }
-  const state: FlowState = { imported: 0, skipped: 0, failed: [], cancelled: false };
+  const state: FlowState = { imported: 0, skipped: 0, removed: 0, failed: [], cancelled: false };
   const summary = (outcome: ImportSummary["outcome"]): ImportSummary => ({
     outcome,
     imported: state.imported,
     skipped: state.skipped,
+    removed: state.removed,
     failed: state.failed,
   });
 
@@ -401,7 +411,7 @@ export async function runImportFlow(io: ImportFlowIo, deps: ImportFlowDeps): Pro
 
   const apply = createApplier(io, deps, state);
   const completed = mode === IMPORT_ALL ? await importAll(io, pending, apply, state) : await importEach(io, pending, apply, state);
-  const touched = state.imported + state.skipped + state.failed.length > 0;
+  const touched = state.imported + state.skipped + state.removed + state.failed.length > 0;
   if (completed || touched) printResult(io, state);
   return summary(completed ? "done" : "cancelled");
 }
