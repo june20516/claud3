@@ -1,6 +1,41 @@
-import { contextBridge } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { MAIN_CHANNEL, invokeChannel, isMainToRenderer, type AppApi } from "../shared/ipc.js";
 
-/** 화면에 노출하는 API. 지금은 비어 있다 */
-const api = {};
+/** 화면에 노출하는 API. 모든 호출은 main으로 invoke하고 main의 메시지는 `on`으로 받는다 */
+const api: AppApi = {
+  on(listener) {
+    const handler = (_event: unknown, value: unknown): void => {
+      if (isMainToRenderer(value)) listener(value);
+    };
+    ipcRenderer.on(MAIN_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(MAIN_CHANNEL, handler);
+    };
+  },
+  ready: () => ipcRenderer.invoke(invokeChannel("ready")),
+  send: (text, files) => ipcRenderer.invoke(invokeChannel("send"), text, files),
+  interrupt: () => ipcRenderer.invoke(invokeChannel("interrupt")),
+  compact: (instruction) => ipcRenderer.invoke(invokeChannel("compact"), instruction),
+  setMode: (mode) => ipcRenderer.invoke(invokeChannel("setMode"), mode),
+  setModel: (model) => ipcRenderer.invoke(invokeChannel("setModel"), model),
+  listModels: () => ipcRenderer.invoke(invokeChannel("listModels")),
+  runCommand: (line) => ipcRenderer.invoke(invokeChannel("runCommand"), line),
+  answerPermission: (id, decision) => ipcRenderer.invoke(invokeChannel("answerPermission"), id, decision),
+  answerQuestion: (id, answers) => ipcRenderer.invoke(invokeChannel("answerQuestion"), id, answers),
+  listSessions: () => ipcRenderer.invoke(invokeChannel("listSessions")),
+  listPersonas: () => ipcRenderer.invoke(invokeChannel("listPersonas")),
+  newConversation: (persona, inNewWindow) => ipcRenderer.invoke(invokeChannel("newConversation"), persona, inNewWindow),
+  openSession: (sessionId, inNewWindow) => ipcRenderer.invoke(invokeChannel("openSession"), sessionId, inNewWindow),
+  readHistory: () => ipcRenderer.invoke(invokeChannel("readHistory")),
+  appendHistory: (line) => ipcRenderer.invoke(invokeChannel("appendHistory"), line),
+  listRecentProjects: () => ipcRenderer.invoke(invokeChannel("listRecentProjects")),
+  openProject: (path) => ipcRenderer.invoke(invokeChannel("openProject"), path),
+  removeRecentProject: (path) => ipcRenderer.invoke(invokeChannel("removeRecentProject"), path),
+  retryApiKey: () => ipcRenderer.invoke(invokeChannel("retryApiKey")),
+  setPanels: (panels) => ipcRenderer.invoke(invokeChannel("setPanels"), panels),
+  findInPage: (text, forward) => ipcRenderer.invoke(invokeChannel("findInPage"), text, forward),
+  stopFindInPage: () => ipcRenderer.invoke(invokeChannel("stopFindInPage")),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+};
 
 contextBridge.exposeInMainWorld("app", api);
