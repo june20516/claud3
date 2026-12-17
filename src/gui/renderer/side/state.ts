@@ -1,0 +1,298 @@
+import { editDiff } from "../../../diffModel.js";
+import type { HarnessEvent, TodoStatus } from "../../../harness/events.js";
+import { isRecord } from "../../../harness/guards.js";
+import type { RecordEntry } from "../../../harness/record/types.js";
+
+export interface EditRecord {
+  toolUseId: string;
+  path: string;
+  at: number;
+  tool: string;
+  input: Record<string, unknown>;
+  status: "running" | "ok";
+}
+
+export interface AgentView {
+  agentId: string;
+  parentAgentId?: string;
+  description: string;
+  status: "running" | "done" | "failed";
+  startedAt: number;
+  endedAt?: number;
+  tools: { toolUseId: string; name: string; summary: string; status: "running" | "ok" | "error" }[];
+}
+
+export interface SidePanelState {
+  cwd: string;
+  edits: EditRecord[];
+  read: string[];
+  generated: { path: string; at: number }[];
+  todos: { text: string; status: TodoStatus }[];
+  agents: AgentView[];
+  plan?: string;
+  turnOpen: boolean;
+  /** main이 알려 온 새 파일 Write의 toolUseId. tool_start보다 먼저 올 수 있어 기억해 둔다 */
+  createdIds: string[];
+}
+
+export type SideAction =
+  | { type: "event"; event: HarnessEvent; at: number }
+  | { type: "created"; toolUseId: string }
+  | { type: "plan"; text: string }
+  | { type: "reset" }
+  | { type: "cwd"; cwd: string };
+
+const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write"]);
+const TODO_STATUSES: readonly string[] = ["pending", "in_progress", "done"];
+
+export function initialSideState(cwd: string): SidePanelState {
+  return { cwd, edits: [], read: [], generated: [], todos: [], agents: [], turnOpen: false, createdIds: [] };
+}
+
+/** 순수 문자열로 경로를 정리한다(renderer는 node:path를 쓸 수 없다). */
+function resolvePath(cwd: string, path: string): string {
+  const full = path.startsWith("/") ? path : `${cwd}/${path}`;
+  const parts: string[] = [];
+  for (const part of full.split("/")) {
+    if (part === "" || part === ".") {
+      continue;
+    }
+    if (part === "..") {
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return `/${parts.join("/")}`;
+}
+
+function stringField(input: Record<string, unknown>, key: string): string | undefined {
+  const value = input[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function addRead(state: SidePanelState, name: string, input: Record<string, unknown>): SidePanelState {
+  const raw = name === "Read" ? stringField(input, "file_path") : name === "Grep" || name === "Glob" ? stringField(input, "path") : undefined;
+  if (raw === undefined) {
+    return state;
+  }
+  const path = resolvePath(state.cwd, raw);
+  return state.read.includes(path) ? state : { ...state, read: [...state.read, path] };
+}
+
+function addGenerated(generated: SidePanelState["generated"], path: string, at: number): SidePanelState["generated"] {
+  return generated.some((g) => g.path === path)
+    ? generated.map((g) => (g.path === path ? { path, at } : g))
+    : [...generated, { path, at }];
+}
+
+function startTool(
+  state: SidePanelState,
+  at: number,
+  toolUseId: string,
+  name: string,
+  summary: string,
+  input: Record<string, unknown>,
+  agentId: string | undefined,
+): SidePanelState {
+  let next = state;
+  if (agentId !== undefined) {
+    next = {
+      ...next,
+      agents: next.agents.map((a) =>
+        a.agentId === agentId ? { ...a, tools: [...a.tools, { toolUseId, name, summary, status: "running" }] } : a,
+      ),
+    };
+  }
+  if (EDIT_TOOLS.has(name)) {
+    const raw = stringField(input, "file_path");
+    if (raw !== undefined) {
+      const path = resolvePath(next.cwd, raw);
+      next = { ...next, edits: [...next.edits, { toolUseId, path, at, tool: name, input, status: "running" }] };
+      if (name === "Write" && next.createdIds.includes(toolUseId)) {
+        next = { ...next, generated: addGenerated(next.generated, path, at) };
+      }
+    }
+    return next;
+  }
+  return addRead(next, name, input);
+}
+
+function endTool(state: SidePanelState, toolUseId: string, isError: boolean, agentId: string | undefined): SidePanelState {
+  let next = state;
+  if (agentId !== undefined) {
+    next = {
+      ...next,
+      agents: next.agents.map((a) => ({
+        ...a,
+        tools: a.tools.map((t) => (t.toolUseId === toolUseId ? { ...t, status: isError ? "error" : "ok" } : t)),
+      })),
+    };
+  }
+  const edit = next.edits.find((e) => e.toolUseId === toolUseId);
+  if (edit === undefined) {
+    return next;
+  }
+  if (!isError) {
+    return { ...next, edits: next.edits.map((e) => (e.toolUseId === toolUseId ? { ...e, status: "ok" } : e)) };
+  }
+  const edits = next.edits.filter((e) => e.toolUseId !== toolUseId);
+  const generated = next.createdIds.includes(toolUseId) ? next.generated.filter((g) => g.path !== edit.path) : next.generated;
+  return { ...next, edits, generated };
+}
+
+function parseTodos(input: unknown): SidePanelState["todos"] | undefined {
+  if (!isRecord(input) || !Array.isArray(input.items)) {
+    return undefined;
+  }
+  const todos: SidePanelState["todos"] = [];
+  for (const item of input.items) {
+    if (!isRecord(item) || typeof item.text !== "string" || typeof item.status !== "string" || !TODO_STATUSES.includes(item.status)) {
+      return undefined;
+    }
+    todos.push({ text: item.text, status: item.status as TodoStatus });
+  }
+  return todos;
+}
+
+/** 기록 항목에서 상태를 다시 만든다. 서브에이전트 목록은 만들지 않는다. */
+function fromHistory(cwd: string, entries: RecordEntry[]): SidePanelState {
+  let state = initialSideState(cwd);
+  const failed = new Set<string>();
+  const seen = new Set<string>();
+  let todos: SidePanelState["todos"] = [];
+  for (const entry of entries) {
+    if (entry.type === "tool_result" && entry.isError) {
+      failed.add(entry.toolUseId);
+    }
+  }
+  for (const entry of entries) {
+    if (entry.type !== "tool_call" || failed.has(entry.toolUseId)) {
+      continue;
+    }
+    const input = isRecord(entry.input) ? entry.input : {};
+    const at = Date.parse(entry.at);
+    const time = Number.isNaN(at) ? 0 : at;
+    if (entry.name === "update_todos") {
+      todos = parseTodos(entry.input) ?? todos;
+      continue;
+    }
+    if (EDIT_TOOLS.has(entry.name)) {
+      const raw = stringField(input, "file_path");
+      if (raw === undefined) {
+        continue;
+      }
+      const path = resolvePath(cwd, raw);
+      const fresh = entry.name === "Write" && !seen.has(path);
+      seen.add(path);
+      state = {
+        ...state,
+        edits: [...state.edits, { toolUseId: entry.toolUseId, path, at: time, tool: entry.name, input, status: "ok" }],
+        generated: fresh ? addGenerated(state.generated, path, time) : state.generated,
+      };
+      continue;
+    }
+    const before = state.read;
+    state = addRead(state, entry.name, input);
+    if (state.read !== before) {
+      seen.add(state.read[state.read.length - 1] as string);
+    } else if (entry.name === "Read" && stringField(input, "file_path") !== undefined) {
+      seen.add(resolvePath(cwd, stringField(input, "file_path") as string));
+    }
+  }
+  return { ...state, todos };
+}
+
+function reduceEvent(state: SidePanelState, event: HarnessEvent, at: number): SidePanelState {
+  switch (event.type) {
+    case "input":
+    case "text_delta":
+      return state.turnOpen ? state : { ...state, turnOpen: true };
+    case "tool_start":
+      return startTool({ ...state, turnOpen: true }, at, event.toolUseId, event.name, event.summary, event.input, event.agentId);
+    case "tool_end":
+      return endTool(state, event.toolUseId, event.isError, event.agentId);
+    case "agent_start":
+      return {
+        ...state,
+        turnOpen: true,
+        agents: [
+          ...state.agents,
+          {
+            agentId: event.agentId,
+            ...(event.parentAgentId === undefined ? {} : { parentAgentId: event.parentAgentId }),
+            description: event.description,
+            status: "running",
+            startedAt: at,
+            tools: [],
+          },
+        ],
+      };
+    case "agent_end":
+      return {
+        ...state,
+        agents: state.agents.map((a) =>
+          a.agentId === event.agentId ? { ...a, status: event.isError ? "failed" : "done", endedAt: at } : a,
+        ),
+      };
+    case "todo_update":
+      return { ...state, todos: event.items };
+    case "turn_result":
+      return {
+        ...state,
+        turnOpen: false,
+        agents: state.agents.map((a) => (a.status === "running" ? { ...a, status: "done", endedAt: at } : a)),
+      };
+    case "history":
+      return fromHistory(state.cwd, event.entries);
+    default:
+      return state;
+  }
+}
+
+export function reduceSide(state: SidePanelState, action: SideAction): SidePanelState {
+  switch (action.type) {
+    case "event":
+      return reduceEvent(state, action.event, action.at);
+    case "created": {
+      const next = state.createdIds.includes(action.toolUseId)
+        ? state
+        : { ...state, createdIds: [...state.createdIds, action.toolUseId] };
+      const edit = next.edits.find((e) => e.toolUseId === action.toolUseId && e.tool === "Write");
+      return edit === undefined ? next : { ...next, generated: addGenerated(next.generated, edit.path, edit.at) };
+    }
+    case "plan":
+      return { ...state, plan: action.text };
+    case "reset":
+      return initialSideState(state.cwd);
+    case "cwd":
+      return { ...state, cwd: action.cwd };
+  }
+}
+
+/** 파일별 수정 요약(최근순). running은 세지 않는다. */
+export function editedFiles(state: SidePanelState): { path: string; count: number; added: number; removed: number; lastAt: number }[] {
+  const byPath = new Map<string, { path: string; count: number; added: number; removed: number; lastAt: number }>();
+  for (const edit of state.edits) {
+    if (edit.status !== "ok") {
+      continue;
+    }
+    const diff = editDiff(edit.tool, edit.input);
+    const row = byPath.get(edit.path) ?? { path: edit.path, count: 0, added: 0, removed: 0, lastAt: 0 };
+    row.count += 1;
+    row.added += diff?.added ?? 0;
+    row.removed += diff?.removed ?? 0;
+    row.lastAt = Math.max(row.lastAt, edit.at);
+    byPath.set(edit.path, row);
+  }
+  return [...byPath.values()].sort((a, b) => b.lastAt - a.lastAt);
+}
+
+/** 그 경로의 수정을 시각순으로. */
+export function editsOf(state: SidePanelState, path: string): EditRecord[] {
+  return state.edits.filter((e) => e.path === path).sort((a, b) => a.at - b.at);
+}
+
+export function touched(state: SidePanelState): { read: Set<string>; edited: Set<string> } {
+  return { read: new Set(state.read), edited: new Set(state.edits.map((e) => e.path)) };
+}
