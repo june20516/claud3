@@ -54,8 +54,17 @@ function dayKey(date: Date): string {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function isPersonaCall(call: UsageCall): boolean {
-  return call.kind === "persona" || call.kind === "personaResearch";
+/** 시각순 안정 정렬. 시각을 읽을 수 없는 줄은 바로 앞 줄의 시각을 이어받아 자리를 지킨다. */
+function sortByAt(calls: UsageCall[]): UsageCall[] {
+  let last = Number.NEGATIVE_INFINITY;
+  return calls
+    .map((call) => {
+      const time = new Date(call.at).getTime();
+      if (!Number.isNaN(time)) last = time;
+      return { call, key: last };
+    })
+    .sort((a, b) => a.key - b.key)
+    .map((entry) => entry.call);
 }
 
 function sum(calls: UsageCall[]): number {
@@ -79,7 +88,7 @@ function modelEntries(call: UsageCall): CostRow["models"] {
 function personaGroup(calls: UsageCall[]): NonNullable<CostRow["persona"]> {
   const byPurpose = new Map<string, { count: number; usd: number }>();
   for (const call of calls) {
-    const purpose = call.kind === "personaResearch" ? "personaResearch" : (call.purpose ?? "persona");
+    const purpose = call.purpose ?? call.kind;
     const entry = byPurpose.get(purpose) ?? { count: 0, usd: 0 };
     entry.count += 1;
     entry.usd += call.usd;
@@ -97,9 +106,9 @@ function buildRows(sessionCalls: UsageCall[]): CostRow[] {
   const rows: CostRow[] = [];
   let pending: UsageCall[] = [];
   for (const call of sessionCalls) {
-    if (isPersonaCall(call)) {
+    if (call.kind !== "turn") {
       pending.push(call);
-    } else if (call.kind === "turn") {
+    } else {
       const row: CostRow = { at: call.at, models: modelEntries(call), usd: call.usd };
       if (call.approx) row.approx = call.approx as CostApprox;
       if (pending.length > 0) row.persona = personaGroup(pending);
@@ -175,7 +184,7 @@ export function createCostReader(params: CostReaderParams): CostReader {
       startingCreditUsd: usage.startingCreditUsd,
       remainingUsd: remainingCreditUsd(usage),
       ...(usage.startedOn ? { startedOn: usage.startedOn } : {}),
-      rows: buildRows(sessionCalls),
+      rows: buildRows(sortByAt(sessionCalls)),
       readFailed: previous.failed || current.failed,
     };
   }

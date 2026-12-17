@@ -113,6 +113,27 @@ describe("createCostReader", () => {
     expect(rowsSum).toBeCloseTo(detail.sessionUsd, 9);
   });
 
+  it("파일 순서와 시각 순서가 달라도 시각순으로 낸다(읽을 수 없는 시각은 앞 줄 자리를 따른다)", async () => {
+    await write(NOW, [
+      call({ at: iso(2026, 12, 17, 11), sessionId: "s1", usd: 2 }),
+      call({ at: "깨진 시각", sessionId: "s1", usd: 3 }),
+      call({ at: iso(2026, 12, 17, 9), sessionId: "s1", usd: 1 }),
+    ]);
+    const detail = await reader().detail("s1");
+    expect(detail.rows.map((r) => r.usd)).toEqual([1, 2, 3]);
+  });
+
+  it("세션 id가 있는 turn 아닌 줄은 모두 묶음에 들어가 합이 맞는다", async () => {
+    await write(NOW, [
+      call({ at: iso(2026, 12, 17, 9), sessionId: "s1", usd: 1 }),
+      call({ at: iso(2026, 12, 17, 10), sessionId: "s1", kind: "rulebookMerge", usd: 0.3 }),
+    ]);
+    const detail = await reader().detail("s1");
+    expect(detail.rows[1].persona?.byPurpose).toEqual([{ purpose: "rulebookMerge", count: 1, usd: 0.3 }]);
+    const rowsSum = detail.rows.reduce((sum, r) => sum + r.usd + (r.persona?.usd ?? 0), 0);
+    expect(rowsSum).toBeCloseTo(detail.sessionUsd, 9);
+  });
+
   it("모델별 토큰과 금액을 낸다", async () => {
     await write(NOW, [call({ at: iso(2026, 12, 17), sessionId: "s1" })]);
     const [row] = (await reader().detail("s1")).rows;
