@@ -1,0 +1,333 @@
+/** 대화 상태 리듀서 (I/O·React 없음). main이 보낸 `HarnessEvent`를 대화 목록으로 바꾼다. */
+
+import type { HarnessEvent } from "../../../harness/events.js";
+import { summarizeToolInput } from "../../../harness/toolSummary.js";
+import { isVisibleEntry } from "../../../historyFilter.js";
+import { TOOL_RESULT_MAX_CHARS } from "../../../harness/record/types.js";
+import type { RecordEntry } from "../../../harness/record/types.js";
+
+export interface ToolView {
+  toolUseId: string;
+  name: string;
+  summary: string;
+  input: Record<string, unknown>;
+  status: "running" | "ok" | "error";
+  result?: string;
+}
+
+export type PersonaBlock =
+  | { kind: "text"; text: string }
+  | { kind: "monologue"; text: string; done: boolean }
+  | { kind: "tools"; tools: ToolView[] };
+
+export type ChatItem =
+  | { kind: "user"; id: string; text: string }
+  | { kind: "persona"; id: string; blocks: PersonaBlock[]; streaming: boolean }
+  | { kind: "subagent"; agentId: string; description: string; depth: number; status: "running" | "done" | "failed" }
+  | { kind: "todo"; done: number; total: number }
+  | { kind: "compact"; preTokens: number; postTokens?: number }
+  | { kind: "warning"; id: string; text: string; retryText?: string }
+  | { kind: "print"; id: string; text: string }
+  | { kind: "notice"; id: string; text: string; level: "info" | "warn" }
+  | { kind: "questionCancelled"; id: string }
+  | { kind: "historyDivider" };
+
+export interface ChatState {
+  items: ChatItem[];
+  progress?: { startedAt: number; tokens: number; compacting: boolean };
+  lastInput?: string;
+  sessionId?: string;
+  /** 항목 id를 순수하게 만들기 위한 카운터 */
+  seq: number;
+}
+
+export type ChatAction =
+  | { type: "event"; event: HarnessEvent }
+  | { type: "print"; text: string }
+  | { type: "notice"; text: string; level: "info" | "warn" }
+  | { type: "questionCancelled" }
+  | { type: "userSent"; text: string };
+
+/** 이전 대화로 보여 줄 최대 항목 수 */
+const HISTORY_ITEM_LIMIT = 100;
+
+export function initialChatState(): ChatState {
+  return { items: [], seq: 0 };
+}
+
+const READ_TOOLS = new Set(["Read"]);
+const SEARCH_TOOLS = new Set(["Grep", "Glob"]);
+
+/** 읽기·검색 도구만 2개 이상 묶였을 때의 한 줄 요약. 그 밖에는 undefined */
+export function groupLabel(tools: ToolView[]): string | undefined {
+  if (tools.length < 2) return undefined;
+  const reads = tools.filter((tool) => READ_TOOLS.has(tool.name)).length;
+  const searches = tools.filter((tool) => SEARCH_TOOLS.has(tool.name)).length;
+  if (reads + searches !== tools.length) return undefined;
+  const parts = [];
+  if (reads > 0) parts.push(`파일 ${reads}개 읽음`);
+  if (searches > 0) parts.push(`검색 ${searches}번`);
+  return parts.join(", ");
+}
+
+function nextId(state: ChatState): [string, ChatState] {
+  return [`c${state.seq}`, { ...state, seq: state.seq + 1 }];
+}
+
+function pushItem(state: ChatState, make: (id: string) => ChatItem): ChatState {
+  const [id, next] = nextId(state);
+  return { ...next, items: [...next.items, make(id)] };
+}
+
+function replaceLast(items: ChatItem[], item: ChatItem): ChatItem[] {
+  return [...items.slice(0, -1), item];
+}
+
+function finishMonologue(blocks: PersonaBlock[]): PersonaBlock[] {
+  const last = blocks.at(-1);
+  return last?.kind === "monologue" && !last.done ? [...blocks.slice(0, -1), { ...last, done: true }] : blocks;
+}
+
+/** 진행 중인 persona 항목의 블록을 바꾼다. 마지막 항목이 진행 중 persona가 아니면 새로 만든다 */
+function updatePersona(state: ChatState, change: (blocks: PersonaBlock[]) => PersonaBlock[]): ChatState {
+  const last = state.items.at(-1);
+  if (last?.kind === "persona" && last.streaming) {
+    return { ...state, items: replaceLast(state.items, { ...last, blocks: change(last.blocks) }) };
+  }
+  return pushItem(state, (id) => ({ kind: "persona", id, blocks: change([]), streaming: true }));
+}
+
+function appendText(state: ChatState, text: string): ChatState {
+  return updatePersona(state, (blocks) => {
+    const closed = finishMonologue(blocks);
+    const last = closed.at(-1);
+    return last?.kind === "text"
+      ? [...closed.slice(0, -1), { kind: "text", text: last.text + text }]
+      : [...closed, { kind: "text", text }];
+  });
+}
+
+function appendThinking(state: ChatState, text: string): ChatState {
+  return updatePersona(state, (blocks) => {
+    const last = blocks.at(-1);
+    return last?.kind === "monologue" && !last.done
+      ? [...blocks.slice(0, -1), { ...last, text: last.text + text }]
+      : [...blocks, { kind: "monologue", text, done: false }];
+  });
+}
+
+function appendTool(state: ChatState, tool: ToolView): ChatState {
+  return updatePersona(state, (blocks) => {
+    const closed = finishMonologue(blocks);
+    const last = closed.at(-1);
+    return last?.kind === "tools"
+      ? [...closed.slice(0, -1), { kind: "tools", tools: [...last.tools, tool] }]
+      : [...closed, { kind: "tools", tools: [tool] }];
+  });
+}
+
+function updateTool(state: ChatState, toolUseId: string, change: (tool: ToolView) => ToolView): ChatState {
+  const items = state.items.map((item): ChatItem => {
+    if (item.kind !== "persona") return item;
+    const blocks = item.blocks.map((block): PersonaBlock => {
+      if (block.kind !== "tools" || !block.tools.some((tool) => tool.toolUseId === toolUseId)) return block;
+      return { ...block, tools: block.tools.map((tool) => (tool.toolUseId === toolUseId ? change(tool) : tool)) };
+    });
+    return { ...item, blocks };
+  });
+  return { ...state, items };
+}
+
+/** 진행 중 persona 항목을 닫는다(혼잣말도 끝 처리) */
+function closeStreaming(state: ChatState): ChatState {
+  const items = state.items.map((item): ChatItem =>
+    item.kind === "persona" && item.streaming
+      ? { ...item, blocks: finishMonologue(item.blocks), streaming: false }
+      : item,
+  );
+  return { ...state, items };
+}
+
+function setSubagentStatus(state: ChatState, agentId: string, status: "done" | "failed"): ChatState {
+  const items = state.items.map((item): ChatItem =>
+    item.kind === "subagent" && item.agentId === agentId ? { ...item, status } : item,
+  );
+  return { ...state, items };
+}
+
+function addWarning(state: ChatState, text: string, retryText?: string): ChatState {
+  return pushItem(state, (id) => ({ kind: "warning", id, text, ...(retryText === undefined ? {} : { retryText }) }));
+}
+
+function setTodo(state: ChatState, done: number, total: number): ChatState {
+  // 직전 사용자 입력 뒤에 이미 todo가 있으면 그 항목을 갱신한다
+  const lastUser = state.items.findLastIndex((item) => item.kind === "user");
+  const existing = state.items.findLastIndex((item) => item.kind === "todo");
+  if (existing > lastUser) {
+    return { ...state, items: state.items.map((item, index) => (index === existing ? { kind: "todo", done, total } : item)) };
+  }
+  return { ...state, items: [...state.items, { kind: "todo", done, total }] };
+}
+
+function withTruncated(text: string): string {
+  return Array.from(text).slice(0, TOOL_RESULT_MAX_CHARS).join("");
+}
+
+/** 기록 항목을 대화 항목으로 바꾼다(최대 100개, 끝에 구분선) */
+function historyItems(state: ChatState, entries: readonly RecordEntry[]): ChatState {
+  let current = state;
+  let persona: Extract<ChatItem, { kind: "persona" }> | undefined;
+  const items: ChatItem[] = [];
+  const openPersona = (): Extract<ChatItem, { kind: "persona" }> => {
+    if (persona === undefined) {
+      const [id, next] = nextId(current);
+      current = next;
+      persona = { kind: "persona", id, blocks: [], streaming: false };
+      items.push(persona);
+    }
+    return persona;
+  };
+  for (const entry of entries.filter(isVisibleEntry)) {
+    if (entry.type === "user") {
+      persona = undefined;
+      const [id, next] = nextId(current);
+      current = next;
+      items.push({ kind: "user", id, text: entry.text });
+    } else if (entry.type === "assistant") {
+      const target = openPersona();
+      const last = target.blocks.at(-1);
+      target.blocks =
+        last?.kind === "text"
+          ? [...target.blocks.slice(0, -1), { kind: "text", text: `${last.text}\n\n${entry.text}` }]
+          : [...target.blocks, { kind: "text", text: entry.text }];
+    } else if (entry.type === "tool_call") {
+      const target = openPersona();
+      const input = typeof entry.input === "object" && entry.input !== null ? (entry.input as Record<string, unknown>) : {};
+      const tool: ToolView = { toolUseId: entry.toolUseId, name: entry.name, summary: summarizeToolInput(entry.name, input), input, status: "ok" };
+      const last = target.blocks.at(-1);
+      target.blocks =
+        last?.kind === "tools"
+          ? [...target.blocks.slice(0, -1), { kind: "tools", tools: [...last.tools, tool] }]
+          : [...target.blocks, { kind: "tools", tools: [tool] }];
+    }
+  }
+  // 도구 결과는 보이는 기록 항목이 아니므로 따로 맞춘다
+  for (const entry of entries) {
+    if (entry.type !== "tool_result" || entry.agentId !== undefined) continue;
+    for (const item of items) {
+      if (item.kind !== "persona") continue;
+      item.blocks = item.blocks.map((block): PersonaBlock =>
+        block.kind === "tools"
+          ? {
+              ...block,
+              tools: block.tools.map((tool) =>
+                tool.toolUseId === entry.toolUseId
+                  ? { ...tool, status: entry.isError ? "error" : "ok", result: withTruncated(entry.text) }
+                  : tool,
+              ),
+            }
+          : block,
+      );
+    }
+  }
+  const visible = items.slice(-HISTORY_ITEM_LIMIT);
+  return { ...current, items: [...visible, { kind: "historyDivider" }] };
+}
+
+function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatState {
+  switch (event.type) {
+    case "session_start":
+      return { ...state, sessionId: event.sessionId };
+    case "text_delta":
+      return event.agentId === undefined ? appendText(state, event.text) : state;
+    case "thinking_delta":
+      return event.agentId === undefined ? appendThinking(state, event.text) : state;
+    case "tool_start":
+      if (event.agentId !== undefined) return state;
+      return appendTool(state, {
+        toolUseId: event.toolUseId, name: event.name, summary: event.summary, input: event.input, status: "running",
+      });
+    case "tool_end":
+      if (event.agentId !== undefined) return state;
+      return updateTool(state, event.toolUseId, (tool) => ({
+        ...tool,
+        status: event.isError ? "error" : "ok",
+        result: withTruncated(event.resultText ?? event.summary),
+      }));
+    case "agent_start": {
+      const parent = state.items.find((item) => item.kind === "subagent" && item.agentId === event.parentAgentId);
+      const depth = parent?.kind === "subagent" ? parent.depth + 1 : 0;
+      return {
+        ...state,
+        items: [
+          ...state.items,
+          { kind: "subagent", agentId: event.agentId, description: event.description, depth, status: "running" },
+        ],
+      };
+    }
+    case "agent_end":
+      return setSubagentStatus(state, event.agentId, event.isError ? "failed" : "done");
+    case "token_usage":
+      return state.progress === undefined
+        ? state
+        : {
+            ...state,
+            progress: { ...state.progress, tokens: event.input + event.cacheRead + event.cacheWrite + event.output },
+          };
+    case "compact_start":
+      return {
+        ...state,
+        progress: { startedAt: state.progress?.startedAt ?? now, tokens: state.progress?.tokens ?? 0, compacting: true },
+      };
+    case "compact_done": {
+      const progress = state.progress === undefined ? undefined : { ...state.progress, compacting: false };
+      const item: ChatItem = {
+        kind: "compact",
+        preTokens: event.preTokens,
+        ...(event.postTokens === undefined ? {} : { postTokens: event.postTokens }),
+      };
+      return { ...state, items: [...state.items, item], ...(progress === undefined ? {} : { progress }) };
+    }
+    case "compact_failed":
+    case "error": {
+      const message = event.message;
+      return addWarning(state, message);
+    }
+    case "notice":
+      return pushItem(state, (id) => ({ kind: "notice", id, text: event.text, level: "info" }));
+    case "todo_update": {
+      const done = event.items.filter((item) => item.status === "done").length;
+      return setTodo(state, done, event.items.length);
+    }
+    case "turn_result": {
+      const { progress: _progress, ...rest } = closeStreaming(state);
+      return event.isError
+        ? addWarning(rest, event.errorMessage ?? "", state.lastInput)
+        : rest;
+    }
+    case "history":
+      return historyItems(state, event.entries);
+    case "input":
+    case "permission_mode":
+    case "session_closed":
+      return state;
+  }
+}
+
+export function reduceChat(state: ChatState, action: ChatAction, now: number): ChatState {
+  switch (action.type) {
+    case "event":
+      return reduceEvent(state, action.event, now);
+    case "print":
+      return pushItem(state, (id) => ({ kind: "print", id, text: action.text }));
+    case "notice":
+      return pushItem(state, (id) => ({ kind: "notice", id, text: action.text, level: action.level }));
+    case "questionCancelled":
+      return pushItem(state, (id) => ({ kind: "questionCancelled", id }));
+    case "userSent": {
+      const closed = closeStreaming(state);
+      const added = pushItem(closed, (id) => ({ kind: "user", id, text: action.text }));
+      return { ...added, lastInput: action.text, progress: { startedAt: now, tokens: 0, compacting: false } };
+    }
+  }
+}
