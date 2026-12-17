@@ -317,7 +317,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       return;
     }
     const create =
-      conversation?.commandContext.createPersona ?? deps.createPersona ?? standalonePersonaCreator(services, warn);
+      conversation?.commandContext.createPersona ?? deps.createPersona ?? standalonePersonaCreator(services);
     try {
       await runPersonaCreate(argument, { ask: askerFor("command"), print, signal: closing.signal }, create);
     } finally {
