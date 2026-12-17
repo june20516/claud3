@@ -1,8 +1,8 @@
 // 보조 패널의 프로젝트 파일 접근. 화면이 넘긴 경로는 모두 프로젝트 루트 안인지 확인한 뒤에만 읽고 연다.
 // Electron을 모른다: shell은 주입받는다.
 import { execFile } from "node:child_process";
-import { lstat, open, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { lstat, open, readdir, readlink, realpath, stat } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DirEntry, DirListing, FileView } from "../shared/ipc.js";
 
 export const LIST_DIR_MAX = 2000;
@@ -18,6 +18,13 @@ const IMAGE_TYPES: Record<string, string> = {
   webp: "image/webp",
   svg: "image/svg+xml",
 };
+
+/** 열면 실행될 수 있는 확장자. 이런 항목은 기본 앱으로 열지 않고 Finder에서 위치만 보인다 */
+const EXECUTABLE_EXTENSIONS = new Set([
+  "app", "command", "terminal", "tool", "sh", "bash", "zsh", "csh", "ksh",
+  "pkg", "mpkg", "dmg", "scpt", "scptd", "applescript", "workflow", "action", "jar",
+  "webloc", "inetloc", "fileloc",
+]);
 
 export interface FileShell {
   /** Electron shell.openPath: 실패하면 오류 문구, 성공하면 빈 문자열 */
@@ -84,7 +91,8 @@ async function realOrNearest(path: string, hops = 0): Promise<string> {
 
 function isWithin(root: string, path: string): boolean {
   const rel = relative(root, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  // "..foo" 같은 이름은 안쪽이다
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 /** 확장자 소문자(점 없이). 없으면 undefined */
@@ -93,15 +101,30 @@ function extensionOf(path: string): string | undefined {
   return ext === "" ? undefined : ext;
 }
 
-async function hasNulInHead(path: string): Promise<boolean> {
+/** 보통 파일이면 앞 `limit`바이트까지 읽는다(핸들 하나로 판정과 읽기를 함께). 파일이 아니면 undefined */
+async function readHead(path: string, limit: number): Promise<Buffer | undefined> {
   const handle = await open(path, "r");
   try {
-    const buffer = Buffer.alloc(BINARY_SNIFF_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, BINARY_SNIFF_BYTES, 0);
-    return buffer.subarray(0, bytesRead).includes(0);
+    if (!(await handle.stat()).isFile()) return undefined;
+    const buffer = Buffer.alloc(limit);
+    let filled = 0;
+    while (filled < limit) {
+      const { bytesRead } = await handle.read(buffer, filled, limit - filled, filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    return buffer.subarray(0, filled);
   } finally {
     await handle.close();
   }
+}
+
+/** 실행될 수 있는 항목인지: 확장자, 또는 폴더가 아닌데 실행 비트가 있음 */
+async function isExecutable(path: string): Promise<boolean> {
+  const ext = extensionOf(path);
+  if (ext !== undefined && EXECUTABLE_EXTENSIONS.has(ext)) return true;
+  const info = await stat(path);
+  return !info.isDirectory() && (info.mode & 0o111) !== 0;
 }
 
 function compareEntries(a: DirEntry, b: DirEntry): number {
@@ -176,17 +199,17 @@ export function createFileAccess(params: { root: string; checkIgnored?: CheckIgn
       const target = await inside(path);
       if (target === undefined) return { kind: "error", reason: "outside" };
       try {
-        const info = await stat(target.path);
-        if (!info.isFile()) return { kind: "error", reason: "unreadable" };
-        if (info.size > FILE_VIEW_MAX_BYTES) return { kind: "hidden", reason: "tooLarge" };
+        // 판정한 실제 경로로 읽는다. 상한 + 1바이트까지만 읽어 넘으면 크기 초과
+        const data = await readHead(target.real, FILE_VIEW_MAX_BYTES + 1);
+        if (data === undefined) return { kind: "error", reason: "unreadable" };
+        if (data.length > FILE_VIEW_MAX_BYTES) return { kind: "hidden", reason: "tooLarge" };
         const ext = extensionOf(target.path);
         const imageType = ext === undefined ? undefined : IMAGE_TYPES[ext];
         if (imageType !== undefined) {
-          const data = await readFile(target.path);
           return { kind: "image", dataUrl: `data:${imageType};base64,${data.toString("base64")}` };
         }
-        if (await hasNulInHead(target.path)) return { kind: "hidden", reason: "binary" };
-        const text = await readFile(target.path, "utf8");
+        if (data.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return { kind: "hidden", reason: "binary" };
+        const text = data.toString("utf8");
         return ext === undefined ? { kind: "text", text } : { kind: "text", text, language: ext };
       } catch {
         return { kind: "error", reason: "unreadable" };
@@ -197,7 +220,12 @@ export function createFileAccess(params: { root: string; checkIgnored?: CheckIgn
       const target = await inside(path);
       if (target === undefined) return false;
       try {
-        return (await shell.openPath(target.path)) === "";
+        // 실행될 수 있는 항목은 열지 않고 위치만 보인다
+        if (await isExecutable(target.real)) {
+          shell.showItemInFolder(target.real);
+          return true;
+        }
+        return (await shell.openPath(target.real)) === "";
       } catch {
         return false;
       }
@@ -205,8 +233,8 @@ export function createFileAccess(params: { root: string; checkIgnored?: CheckIgn
 
     async revealPath(path) {
       const target = await inside(path);
-      if (target === undefined || !(await exists(target.path))) return false;
-      shell.showItemInFolder(target.path);
+      if (target === undefined || !(await exists(target.real))) return false;
+      shell.showItemInFolder(target.real);
       return true;
     },
 
@@ -214,7 +242,7 @@ export function createFileAccess(params: { root: string; checkIgnored?: CheckIgn
       return Promise.all(
         paths.map(async (path) => {
           const target = await inside(path);
-          return target !== undefined && (await exists(target.path));
+          return target !== undefined && (await exists(target.real));
         }),
       );
     },

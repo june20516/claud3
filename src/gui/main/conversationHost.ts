@@ -215,6 +215,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   });
 
   /** 앱 코어의 턴 기록이 끝난 뒤 비용 요약을 보내고, 브랜치를 다시 읽어 상태를 보낸다 */
+  // 같은 턴의 기록 알림(1초 타이머)과 여기서 한 번 더 보낼 수 있다. 값이 같아 의도한 중복이다
   async function afterTurn(): Promise<void> {
     const opened = conversation;
     await Promise.all([

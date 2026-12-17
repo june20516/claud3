@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,16 +71,48 @@ describe("createFileAccess", () => {
     writeFileSync(join(root, "a.txt"), "a");
     const shell = fakeShell();
     const files = createFileAccess({ root, checkIgnored: noIgnore, shell });
+    // 판정한 실제 경로로 연다
+    const real = join(realpathSync(root), "a.txt");
     expect(await files.openPath(join(root, "a.txt"))).toBe(true);
-    expect(shell.openPath).toHaveBeenCalledWith(join(root, "a.txt"));
+    expect(shell.openPath).toHaveBeenCalledWith(real);
     expect(await files.revealPath(join(root, "a.txt"))).toBe(true);
-    expect(shell.showItemInFolder).toHaveBeenCalledWith(join(root, "a.txt"));
+    expect(shell.showItemInFolder).toHaveBeenCalledWith(real);
     expect(await files.pathsExist([join(root, "a.txt"), join(root, "없음.txt")])).toEqual([true, false]);
     // shell.openPath는 실패하면 오류 문구를 돌려준다
     shell.openPath.mockResolvedValueOnce("열 수 있는 앱이 없습니다");
     expect(await files.openPath(join(root, "a.txt"))).toBe(false);
     // 없는 파일은 보이지 않는다
     expect(await files.revealPath(join(root, "없음.txt"))).toBe(false);
+  });
+
+  it("실행될 수 있는 파일은 열지 않고 Finder에서 보인다", async () => {
+    writeFileSync(join(root, "run"), "#!/bin/sh\necho hi\n");
+    chmodSync(join(root, "run"), 0o755);
+    writeFileSync(join(root, "go.command"), "echo hi\n");
+    mkdirSync(join(root, "Tool.app"));
+    mkdirSync(join(root, "plain"));
+    const shell = fakeShell();
+    const files = createFileAccess({ root, checkIgnored: noIgnore, shell });
+    const realRoot = realpathSync(root);
+    expect(await files.openPath(join(root, "run"))).toBe(true);
+    expect(await files.openPath(join(root, "go.command"))).toBe(true);
+    expect(await files.openPath(join(root, "Tool.app"))).toBe(true);
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(shell.showItemInFolder.mock.calls.map(([path]) => path)).toEqual([
+      join(realRoot, "run"),
+      join(realRoot, "go.command"),
+      join(realRoot, "Tool.app"),
+    ]);
+    // 실행 비트가 있는 보통 폴더는 연다
+    expect(await files.openPath(join(root, "plain"))).toBe(true);
+    expect(shell.openPath).toHaveBeenCalledWith(join(realRoot, "plain"));
+  });
+
+  it("..로 시작하는 이름도 안쪽이다", async () => {
+    writeFileSync(join(root, "..foo"), "안쪽");
+    const files = createFileAccess({ root, checkIgnored: noIgnore, shell: fakeShell() });
+    expect(await files.readFile(join(root, "..foo"))).toMatchObject({ kind: "text", text: "안쪽" });
+    expect(await files.pathsExist([join(root, "..foo")])).toEqual([true]);
   });
 
   it("폴더 먼저 이름순, .git은 숨기고 gitignore 여부를 붙인다", async () => {
