@@ -26,6 +26,7 @@ import {
   type ScreenPhase,
   type WindowState,
 } from "../shared/ipc.js";
+import type { CostDetail } from "../shared/ipc.js";
 import { productName } from "../shared/product.js";
 import { createAppStateStore, panelsStateMessage, touchRecentProject, type AppState } from "./appState.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";
@@ -40,6 +41,7 @@ import {
   parseOpenProjectArgs,
   parseOpenSessionArgs,
   parsePanelsArgs,
+  parsePathsArg,
   parseSendArgs,
   parseStringArg,
 } from "./ipcArgs.js";
@@ -216,8 +218,6 @@ function startWindowState(windowId: number): WindowState {
     cwdLabel: "~",
     persona: EMPTY_PERSONA,
     mode: "default",
-    sessionCostUsd: 0,
-    totalCostUsd: 0,
     phase: startPhase,
     migrating: services?.migration.inProgress() ?? false,
     busy: false,
@@ -665,6 +665,16 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     entry.window.webContents.findInPage(text, { forward, findNext: entry.findText === text });
     entry.findText = text;
   },
+  // 임시 처리기: Task 8이 실제 구현으로 바꾼다
+  listDir: () => ({ error: "unreadable" }),
+  readFile: () => ({ kind: "error", reason: "unreadable" }),
+  openPath: () => false,
+  revealPath: () => false,
+  pathsExist: (_entry, args) => (parsePathsArg(args) ?? []).map(() => false),
+  costDetail: (): CostDetail => ({
+    sessionUsd: 0, todayUsd: 0, monthUsd: 0, startingCreditUsd: 0, remainingUsd: 0, rows: [], readFailed: true,
+  }),
+  setStartingCredit: () => ({ ok: false, message: "아직 지원하지 않습니다" }),
   stopFindInPage: (entry) => {
     entry.window.webContents.stopFindInPage("clearSelection");
     delete entry.findText;
@@ -750,6 +760,7 @@ function rebuildMenu(): void {
       openSessions: () => sendToFocused("openSessions"),
       closeWindow: () => focusedWindow()?.close(),
       togglePersonaPanel: () => sendToFocused("togglePersonaPanel"),
+      toggleSidePanel: () => sendToFocused("toggleSidePanel"),
       focusInput: () => sendToFocused("focusInput"),
       find: () => sendToFocused("find"),
       toggleShowThinking: () => void toggleShowThinking(),

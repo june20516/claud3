@@ -100,12 +100,6 @@ export function StatusBar({ state, onSetMode, onSetModel, listModels }: StatusBa
           </ul>
         )}
       </span>
-      <span
-        className="status-cost"
-        title={t("costTitle", { session: formatCost(state.sessionCostUsd), total: `$${state.totalCostUsd.toFixed(4)}` })}
-      >
-        {formatCost(state.sessionCostUsd)}
-      </span>
     </div>
   );
 }

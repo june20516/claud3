@@ -41,7 +41,6 @@ export const M = {
   planCollapse: "접기",
   voiceNotReady: "음성은 준비 중이에요",
   panelResize: "패널 폭 조절",
-  costTitle: "이 대화 {session} · 누적 {total}",
   modelNone: "모델 선택",
   modelsFailed: "모델 목록을 불러오지 못했어요",
   modelsEmpty: "고를 수 있는 모델이 없어요",

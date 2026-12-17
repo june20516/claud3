@@ -4,6 +4,7 @@ import { isRecord } from "../../harness/guards.js";
 import type { PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
 import { parsePermissionMode } from "../../permissionModes.js";
+import { SIDE_TABS, mergeSummaryBlocks, type PanelsState } from "../shared/ipc.js";
 
 const DECISIONS: readonly PermissionDecision[] = ["allow", "deny", "always", "allowAcceptEdits"];
 
@@ -83,13 +84,52 @@ export function parseOpenProjectArgs(args: unknown[]): { path: string | undefine
   return typeof path === "string" && isAbsolute(path) ? { path } : undefined;
 }
 
-export function parsePanelsArgs(args: unknown[]): { personaWidth: number; personaCollapsed: boolean } | undefined {
+function isPositiveNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isRatio(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+export function parsePanelsArgs(args: unknown[]): PanelsState | undefined {
   const [panels] = args;
   if (!isRecord(panels)) return undefined;
-  const { personaWidth, personaCollapsed } = panels;
-  if (typeof personaWidth !== "number" || !Number.isFinite(personaWidth) || personaWidth <= 0) return undefined;
-  if (typeof personaCollapsed !== "boolean") return undefined;
-  return { personaWidth, personaCollapsed };
+  const { personaWidth, personaCollapsed, sideWidth, sideCollapsed, sideTab, summaryBlocks, portrait } = panels;
+  if (!isPositiveNumber(personaWidth) || !isPositiveNumber(sideWidth)) return undefined;
+  if (typeof personaCollapsed !== "boolean" || typeof sideCollapsed !== "boolean") return undefined;
+  const tab = SIDE_TABS.find((known) => known === sideTab);
+  if (tab === undefined) return undefined;
+  if (!Array.isArray(summaryBlocks)) return undefined;
+  if (!isRecord(portrait) || !isRatio(portrait.x) || !isRatio(portrait.y)) return undefined;
+  return {
+    personaWidth,
+    personaCollapsed,
+    sideWidth,
+    sideCollapsed,
+    sideTab: tab,
+    summaryBlocks: mergeSummaryBlocks(summaryBlocks),
+    portrait: { x: portrait.x, y: portrait.y },
+  };
+}
+
+/** 파일·폴더 경로: 비어 있지 않은 문자열 */
+export function parsePathArg(args: unknown[]): string | undefined {
+  const [path] = args;
+  return isNonEmptyString(path) ? path : undefined;
+}
+
+const PATHS_MAX = 500;
+
+export function parsePathsArg(args: unknown[]): string[] | undefined {
+  const [paths] = args;
+  return isStringArray(paths) && paths.length <= PATHS_MAX ? paths : undefined;
+}
+
+/** 금액: 유한한 0 이상 */
+export function parseUsdArg(args: unknown[]): number | undefined {
+  const [usd] = args;
+  return typeof usd === "number" && Number.isFinite(usd) && usd >= 0 ? usd : undefined;
 }
 
 export function parseFindArgs(args: unknown[]): { text: string; forward: boolean } | undefined {

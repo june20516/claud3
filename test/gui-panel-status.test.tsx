@@ -70,7 +70,7 @@ describe("PersonaPanel", () => {
 
 const state = (over: Partial<WindowState> = {}): WindowState => ({
   windowId: 1, cwd: "/a/b", cwdLabel: "~/b", branch: "main", persona: display,
-  model: "claude-opus-5-5", mode: "default", sessionCostUsd: 0.1234, totalCostUsd: 12.3456,
+  model: "claude-opus-5-5", mode: "default", 
   phase: "chat", migrating: false, busy: false, ...over,
 });
 
@@ -101,12 +101,10 @@ describe("StatusBar", () => {
     expect(nextCycleMode("bypass")).toBe("default");
   });
 
-  it("디렉터리·브랜치·비용($0.12, title에 누적)을 보인다", () => {
+  it("디렉터리·브랜치를 보인다(비용은 Task 13에서 다시 그린다)", () => {
     setup();
     expect(screen.getByText("~/b")).toBeTruthy();
     expect(screen.getByText("main")).toBeTruthy();
-    const cost = screen.getByText("$0.12");
-    expect(cost.getAttribute("title")).toContain("$12.3456");
   });
 
   it("모드 목록에 bypass가 없고 고르면 알린다", () => {

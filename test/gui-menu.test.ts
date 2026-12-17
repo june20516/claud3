@@ -10,6 +10,7 @@ function fakeActions(): MenuActions {
     openSessions: vi.fn(),
     closeWindow: vi.fn(),
     togglePersonaPanel: vi.fn(),
+    toggleSidePanel: vi.fn(),
     focusInput: vi.fn(),
     find: vi.fn(),
     toggleShowThinking: vi.fn(),
@@ -35,16 +36,16 @@ function click(item: MenuItemConstructorOptions): void {
 }
 
 describe("buildMenuTemplate", () => {
-  it("단축키는 정해진 목록과 정확히 같다(⌘,·⌥⌘B·⇧⌘M 없음)", () => {
+  it("단축키는 정해진 목록과 정확히 같다(⌘,·⇧⌘M 없음)", () => {
     const template = buildMenuTemplate({ productName: "앱", showThinking: true, theme: "system", actions: fakeActions() });
     const accelerators = flatten(template).flatMap((item) => (item.accelerator === undefined ? [] : [String(item.accelerator)]));
     expect(new Set(accelerators)).toEqual(
       new Set([
         "CmdOrCtrl+N", "Shift+CmdOrCtrl+N", "CmdOrCtrl+O", "CmdOrCtrl+K", "CmdOrCtrl+W", "CmdOrCtrl+Q",
-        "CmdOrCtrl+B", "CmdOrCtrl+F", "CmdOrCtrl+L", "CmdOrCtrl+Plus", "CmdOrCtrl+-", "CmdOrCtrl+0",
+        "CmdOrCtrl+B", "Alt+CmdOrCtrl+B", "CmdOrCtrl+F", "CmdOrCtrl+L", "CmdOrCtrl+Plus", "CmdOrCtrl+-", "CmdOrCtrl+0",
       ]),
     );
-    expect(accelerators).toHaveLength(12);
+    expect(accelerators).toHaveLength(13);
   });
 
   it("첫 메뉴 이름은 제품 이름", () => {
@@ -90,6 +91,7 @@ describe("buildMenuTemplate", () => {
       ["CmdOrCtrl+K", () => expect(actions.openSessions).toHaveBeenCalledTimes(1)],
       ["CmdOrCtrl+W", () => expect(actions.closeWindow).toHaveBeenCalledTimes(1)],
       ["CmdOrCtrl+B", () => expect(actions.togglePersonaPanel).toHaveBeenCalledTimes(1)],
+      ["Alt+CmdOrCtrl+B", () => expect(actions.toggleSidePanel).toHaveBeenCalledTimes(1)],
       ["CmdOrCtrl+F", () => expect(actions.find).toHaveBeenCalledTimes(1)],
       ["CmdOrCtrl+L", () => expect(actions.focusInput).toHaveBeenCalledTimes(1)],
       ["CmdOrCtrl+Plus", () => expect(actions.zoom).toHaveBeenLastCalledWith("in")],
@@ -113,6 +115,7 @@ describe("menuActionToMessage", () => {
     ["find", "find"],
     ["focusInput", "focusInput"],
     ["togglePersonaPanel", "togglePersonaPanel"],
+    ["toggleSidePanel", "toggleSidePanel"],
   ])("%s → ui:open %s", (action, target) => {
     expect(menuActionToMessage(action)).toEqual({ channel: "ui:open", target });
   });

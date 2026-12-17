@@ -10,8 +10,9 @@ import {
   touchRecentProject,
   type AppState,
 } from "../src/gui/main/appState.js";
+import { defaultPanels } from "../src/gui/shared/ipc.js";
 
-const DEFAULT: AppState = { recentProjects: [], panels: { personaWidth: 280, personaCollapsed: false } };
+const DEFAULT: AppState = { recentProjects: [], panels: defaultPanels() };
 
 let dir: string;
 let file: string;
@@ -28,6 +29,41 @@ afterEach(async () => {
 
 const open = () => createAppStateStore({ file, onWarning: (m) => warnings.push(m) });
 
+describe("parseAppState 보조 패널 항목", () => {
+  it("새 항목을 읽는다", () => {
+    const state = parseAppState(
+      {
+        panels: {
+          sideWidth: 500, sideCollapsed: true, sideTab: "cost",
+          summaryBlocks: [{ id: "plan", collapsed: true }], portrait: { x: 0.5, y: 1 },
+        },
+      },
+      () => undefined,
+    );
+    expect(state.panels.sideWidth).toBe(500);
+    expect(state.panels.sideCollapsed).toBe(true);
+    expect(state.panels.sideTab).toBe("cost");
+    expect(state.panels.summaryBlocks[0]).toEqual({ id: "plan", collapsed: true });
+    expect(state.panels.summaryBlocks).toHaveLength(6);
+    expect(state.panels.portrait).toEqual({ x: 0.5, y: 1 });
+  });
+
+  it("깨진 항목은 그 항목만 기본값으로 두고 경고한다", () => {
+    const warn: string[] = [];
+    const state = parseAppState(
+      { panels: { personaWidth: 300, sideWidth: -1, sideTab: "nope", portrait: { x: 2, y: 0 }, sideCollapsed: true } },
+      (m) => warn.push(m),
+    );
+    expect(state.panels.personaWidth).toBe(300);
+    expect(state.panels.sideWidth).toBe(360);
+    expect(state.panels.sideTab).toBe("summary");
+    expect(state.panels.portrait).toEqual({ x: 0, y: 0 });
+    expect(state.panels.sideCollapsed).toBe(true);
+    expect(warn).toHaveLength(3);
+    expect(parseAppState({ panels: { portrait: { x: Number.NaN, y: 0 } } }, () => undefined).panels.portrait).toEqual({ x: 0, y: 0 });
+  });
+});
+
 describe("parseAppState", () => {
   it("recentProjects에 섞인 잘못된 항목만 버리고 모르는 최상위 키는 버린다", () => {
     const warn: string[] = [];
@@ -42,7 +78,7 @@ describe("parseAppState", () => {
       (m) => warn.push(m),
     );
     expect(state.recentProjects).toEqual([{ path: "/a", lastUsedAt: "2026-01-01T00:00:00.000Z", lastPersona: "유리" }]);
-    expect(state.panels).toEqual({ personaWidth: 300, personaCollapsed: true });
+    expect(state.panels).toEqual({ ...defaultPanels(), personaWidth: 300, personaCollapsed: true });
     expect(state.windowBounds).toEqual({ x: 1, y: 2, width: 3, height: 4 });
     expect("unknownKey" in state).toBe(false);
     expect(warn.length).toBeGreaterThan(0);
@@ -139,8 +175,8 @@ describe("touchRecentProject", () => {
 describe("panelsStateMessage", () => {
   it("앱 상태의 패널 값을 panels:state 메시지로 만든다(ready 때 main이 보냄)", async () => {
     const store = open();
-    await store.update((state) => ({ ...state, panels: { personaWidth: 333, personaCollapsed: true } }));
-    expect(await panelsStateMessage(store)).toEqual({ channel: "panels:state", panels: { personaWidth: 333, personaCollapsed: true } });
+    await store.update((state) => ({ ...state, panels: { ...defaultPanels(), personaWidth: 333, personaCollapsed: true } }));
+    expect(await panelsStateMessage(store)).toEqual({ channel: "panels:state", panels: { ...defaultPanels(), personaWidth: 333, personaCollapsed: true } });
   });
   it("파일이 없으면 기본값", async () => {
     expect(await panelsStateMessage(open())).toEqual({ channel: "panels:state", panels: DEFAULT.panels });

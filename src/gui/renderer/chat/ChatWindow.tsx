@@ -1,14 +1,15 @@
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import type { PersonaDisplay } from "../../../persona/display.js";
-import type {
-  AppApi,
-  MainToRenderer,
-  PanelsState,
-  PersonaCard,
-  SessionCard,
-  UiOpenTarget,
-  WindowState,
+import {
+  DEFAULT_PANELS,
+  type AppApi,
+  type MainToRenderer,
+  type PanelsState,
+  type PersonaCard,
+  type SessionCard,
+  type UiOpenTarget,
+  type WindowState,
 } from "../../shared/ipc.js";
 import { kindOfPermission, reduceRequests, type PendingRequest } from "../cards/queue.js";
 import { PermissionCard } from "../cards/PermissionCard.js";
@@ -30,7 +31,6 @@ import { initialChatState, reduceChat, type ChatAction, type ChatItem, type Chat
 import { nextCycleMode, StatusBar } from "./StatusBar.js";
 
 /** 앱 상태(main)의 기본값과 같다. panels:state가 오기 전까지 쓴다 */
-const DEFAULT_PANELS: PanelsState = { personaWidth: 280, personaCollapsed: false };
 
 /** 키를 받은 요소가 이 안이면 그 요소가 Esc·⇧Tab을 처리한다(창 전역 키와 이중 처리하지 않게) */
 const OWN_KEYS_SELECTOR = ".sheet, .popover, .card, .find-bar, .status-bar";

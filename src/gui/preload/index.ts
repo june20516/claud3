@@ -35,6 +35,13 @@ const api: AppApi = {
   setPanels: (panels) => ipcRenderer.invoke(invokeChannel("setPanels"), panels),
   findInPage: (text, forward) => ipcRenderer.invoke(invokeChannel("findInPage"), text, forward),
   stopFindInPage: () => ipcRenderer.invoke(invokeChannel("stopFindInPage")),
+  listDir: (path) => ipcRenderer.invoke(invokeChannel("listDir"), path),
+  readFile: (path) => ipcRenderer.invoke(invokeChannel("readFile"), path),
+  openPath: (path) => ipcRenderer.invoke(invokeChannel("openPath"), path),
+  revealPath: (path) => ipcRenderer.invoke(invokeChannel("revealPath"), path),
+  pathsExist: (paths) => ipcRenderer.invoke(invokeChannel("pathsExist"), paths),
+  costDetail: () => ipcRenderer.invoke(invokeChannel("costDetail")),
+  setStartingCredit: (usd) => ipcRenderer.invoke(invokeChannel("setStartingCredit"), usd),
   pathForFile: (file) => webUtils.getPathForFile(file),
 };
 

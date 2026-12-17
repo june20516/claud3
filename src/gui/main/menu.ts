@@ -10,6 +10,7 @@ export interface MenuActions {
   openSessions(): void;
   closeWindow(): void;
   togglePersonaPanel(): void;
+  toggleSidePanel(): void;
   focusInput(): void;
   find(): void;
   toggleShowThinking(): void;
@@ -18,7 +19,7 @@ export interface MenuActions {
 }
 
 /** 앞 창 화면에 `ui:open`으로 넘기는 메뉴 동작 */
-export type UiMenuAction = "openSessions" | "newConversation" | "newWindow" | "find" | "focusInput" | "togglePersonaPanel";
+export type UiMenuAction = "openSessions" | "newConversation" | "newWindow" | "find" | "focusInput" | "togglePersonaPanel" | "toggleSidePanel";
 
 const UI_TARGETS: Record<UiMenuAction, UiOpenTarget> = {
   openSessions: "sessionSheet",
@@ -27,6 +28,7 @@ const UI_TARGETS: Record<UiMenuAction, UiOpenTarget> = {
   find: "find",
   focusInput: "focusInput",
   togglePersonaPanel: "togglePersonaPanel",
+  toggleSidePanel: "toggleSidePanel",
 };
 
 export function menuActionToMessage(action: UiMenuAction): MainToRenderer {
@@ -90,6 +92,7 @@ export function buildMenuTemplate(params: {
       label: "보기",
       submenu: [
         { label: "인격 패널", accelerator: "CmdOrCtrl+B", click: () => actions.togglePersonaPanel() },
+        { label: "보조 패널", accelerator: "Alt+CmdOrCtrl+B", click: () => actions.toggleSidePanel() },
         { label: "입력창으로", accelerator: "CmdOrCtrl+L", click: () => actions.focusInput() },
         { label: "혼잣말 보이기", type: "checkbox", checked: params.showThinking, click: () => actions.toggleShowThinking() },
         {

@@ -214,7 +214,7 @@ describe("createConversationHost", () => {
     expect(ctx.host.openFailed).toBe(false);
     expect(ctx.params().persona).toBe("rapi");
     const state = ctx.of("window:state").at(-1)?.state;
-    expect(state).toMatchObject({ windowId: 7, cwd: "/work/proj", cwdLabel: "~/proj", branch: "main", model: "claude-test", totalCostUsd: 1.5 });
+    expect(state).toMatchObject({ windowId: 7, cwd: "/work/proj", cwdLabel: "~/proj", branch: "main", model: "claude-test" });
     expect(state?.persona.name).toBe("rapi");
   });
 
@@ -556,9 +556,7 @@ describe("createConversationHost", () => {
       isError: false,
     });
     await vi.waitFor(() => expect(ctx.of("window:state").length).toBeGreaterThan(before + 1));
-    // 시작 때 읽은 1.5에 이번 턴 0.25가 같은 사용량 파일에 더해진다
-    await vi.waitFor(() => expect(ctx.of("window:state").at(-1)?.state.totalCostUsd).toBeCloseTo(1.75));
-    // 호스트가 다시 더했다면 2.0이 된다
+    // 시작 때 읽은 1.5에 이번 턴 0.25가 같은 사용량 파일에 더해진다. 호스트가 다시 더했다면 2.0이 된다
     expect((await readUsage(ctx.deps.services.configDir)).spentUsd).toBeCloseTo(1.75);
   });
 

@@ -92,7 +92,6 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let phase: ScreenPhase = "loading";
   let errorMessage: string | undefined;
   let workspace: WorkspaceInfo | undefined;
-  let totalCostUsd = 0;
   let latestAction: string | undefined;
   let lastModel: string | undefined;
   /** 시작 질문이 끝났는지. 그 전의 입력은 받지 않는다(화면도 입력창을 막는다) */
@@ -143,8 +142,6 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       cwdLabel: workspace?.directory ?? cwd,
       persona: display(),
       mode: session?.currentPermissionMode ?? initialMode,
-      sessionCostUsd: session?.totalCostUsd ?? 0,
-      totalCostUsd,
       phase,
       migrating: services.migration.inProgress(),
       busy: session?.isBusy ?? false,
@@ -183,15 +180,6 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
 
   /** 앱 코어의 턴 기록이 끝난 뒤 누적 사용량을 읽고, 브랜치를 다시 읽어 상태를 보낸다 */
   async function afterTurn(): Promise<void> {
-    try {
-      // 읽는 순서가 바뀌어도 누적 비용이 옛 값으로 되돌아가지 않게 더 클 때만 바꾼다.
-      const current = conversation;
-      if (current !== undefined) {
-        totalCostUsd = Math.max(totalCostUsd, (await current.usageAfterTurn()).spentUsd);
-      }
-    } catch (error) {
-      warn(`${USAGE_RECORD_FAILED_MESSAGE}: ${errorText(error)}`);
-    }
     await refreshWorkspace();
     if (!closed) postState();
   }
@@ -385,11 +373,6 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       void services.migration.done.then(() => {
         if (!closed) postState();
       });
-      try {
-        totalCostUsd = (await opened.commandContext.readUsage()).spentUsd;
-      } catch {
-        // 누적 비용은 첫 턴 뒤에 다시 읽는다.
-      }
       await refreshWorkspace();
       if (closed) return;
       postPersona();
