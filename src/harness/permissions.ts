@@ -3,7 +3,7 @@ import path from "node:path";
 import type { PermissionMode } from "./events.js";
 import { buildAlwaysAllow, type AllowScope } from "./permissionRules/alwaysAllow.js";
 import { matchedDenyRule, ruleDeniedMessage } from "./permissionRules/decide.js";
-import { rulesMatch, type CollectedRules, type RuleContext, type ToolCallView } from "./permissionRules/match.js";
+import { firstMatchingRule, type CollectedRules, type RuleContext, type ToolCallView } from "./permissionRules/match.js";
 import type { PermissionPrompter, PermissionRequest } from "./prompts.js";
 import type { ToolPermissionDecision, ToolPermissionRequest } from "./runner.js";
 
@@ -14,6 +14,8 @@ export const PLAN_MODE_DENIED_MESSAGE = "계획 모드에서는 계획만 세웁
 export const PLAN_MODE_CONTEXT = "지금은 계획 모드입니다. 파일을 고치지 말고 계획을 세운 뒤 submit_plan으로 내세요";
 export const DENIED_MESSAGE = "사용자가 거부했습니다";
 export const HOOK_DENIED_MESSAGE = "권한 요청 훅이 거절했습니다";
+
+export const HOOK_ASK_REASON = "훅이 확인을 요청해 묻습니다";
 
 const ALLOW: ToolPermissionDecision = { behavior: "allow" };
 
@@ -65,13 +67,15 @@ export function createPermissionGate(deps: PermissionGateDeps) {
     request: ToolPermissionRequest,
     call: ToolCallView,
     offerAlwaysAllow: boolean,
+    askReason?: string,
   ): Promise<ToolPermissionDecision> {
     const scope = deps.scope();
     const alwaysAllow = offerAlwaysAllow
       ? buildAlwaysAllow(call, { ...deps.ctx(), scope, existingAllow: deps.rules().allow })
       : undefined;
 
-    const card: PermissionRequest = { toolName: request.toolName, summary: request.summary, signal: request.signal };
+    const card: PermissionRequest = { toolName: request.toolName, summary: request.summary, input: request.input, signal: request.signal };
+    if (askReason !== undefined) card.askReason = askReason;
     if (alwaysAllow) card.alwaysAllow = { label: alwaysAllow.label };
 
     deps.notify(call);
@@ -106,8 +110,9 @@ export function createPermissionGate(deps: PermissionGateDeps) {
 
       // 4단계: ask 규칙이 맞거나 2단계 PreToolUse 훅이 ask였으면 모드·훅과 상관없이 카드로 묻는다.
       // allow 규칙을 저장해도 ask가 먼저라 다시 묻게 되므로 "항상 허용"은 보이지 않는다.
-      if (rulesMatch(rules.ask, call, "ask", ctx) || deps.hookAsked(request.toolUseId)) {
-        return askCard(request, call, false);
+      const askRule = firstMatchingRule(rules.ask, call, "ask", ctx);
+      if (askRule || deps.hookAsked(request.toolUseId)) {
+        return askCard(request, call, false, askRule ? `묻기 규칙 ${askRule.text} 때문에 묻습니다` : HOOK_ASK_REASON);
       }
 
       // 6단계: 권한 모드

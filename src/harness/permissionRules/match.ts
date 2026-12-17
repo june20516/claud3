@@ -141,6 +141,20 @@ export function rulesMatch(rules: ParsedRule[], call: ToolCallView, kind: RuleKi
   return rules.some((rule) => singleRuleMatches(rule, call, kind, ctx));
 }
 
+/**
+ * 도구 호출과 맞은 첫 규칙. 맞는지는 `rulesMatch`와 같은 판단이다.
+ * Bash allow처럼 하위 명령마다 다른 규칙이 맞아 규칙 하나로는 안 맞으면, 맞는 규칙 목록의 첫 규칙을 돌려준다.
+ */
+export function firstMatchingRule(
+  rules: ParsedRule[],
+  call: ToolCallView,
+  kind: RuleKind,
+  ctx: RuleContext,
+): ParsedRule | undefined {
+  if (!rulesMatch(rules, call, kind, ctx)) return undefined;
+  return rules.find((rule) => ruleMatches(rule, call, kind, ctx)) ?? rules[0];
+}
+
 function singleRuleMatches(rule: ParsedRule, call: ToolCallView, kind: RuleKind, ctx: RuleContext): boolean {
   if (rule.tool === "Read" || rule.tool === "Edit") return pathRuleMatches(rule, call, kind, ctx);
   if (rule.tool === "WebFetch") return webFetchRuleMatches(rule, call);

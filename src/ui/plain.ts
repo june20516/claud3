@@ -437,7 +437,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
   };
 
   const askPermission: PermissionPrompter = async (request) => {
-    const { toolName, summary, signal, plan, alwaysAllow } = request;
+    const { toolName, summary, signal, plan, alwaysAllow, askReason } = request;
     const alwaysChoice = alwaysAllow === undefined ? "" : ` [a]${alwaysAllow.label}`;
     const question =
       plan === undefined ? `\n${toolName}(${summary}) 허용할까요? [y]이번만 [n]거부${alwaysChoice} › ` : PLAN_QUESTION;
@@ -449,6 +449,9 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
     const parse = plan === undefined ? parseTool : parsePlanDecision;
     if (plan !== undefined && !signal?.aborted) {
       write(formatPlanPreview(request, plan));
+    }
+    if (plan === undefined && askReason !== undefined && !signal?.aborted) {
+      write(`\n${styleText("dim", askReason)}`);
     }
     for (;;) {
       if (signal?.aborted) {

@@ -3,6 +3,10 @@
 export interface PermissionRequest {
   toolName: string;
   summary: string;
+  /** 도구 입력 전문(권한 카드의 "자세히"용). 계획 승인 요청에는 없다 */
+  input?: Record<string, unknown>;
+  /** 규칙·훅이 확인을 요청해 묻는 경우 그 이유 한 줄. 일반 카드와 계획 승인 요청에는 없다 */
+  askReason?: string;
   /** SDK가 이 권한 요청을 취소하면 abort된다. */
   signal?: AbortSignal;
   /** ExitPlanMode(계획 승인) 요청일 때만 설정된다. 필드가 없어도 빈 객체로 계획 질문임을 알린다. */
