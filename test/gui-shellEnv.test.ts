@@ -3,6 +3,7 @@ import {
   applyShellEnv,
   loadLoginShellEnv,
   parseEnvNul,
+  ShellTimeoutError,
   type ShellRunner,
 } from "../src/gui/main/shellEnv.js";
 
@@ -34,13 +35,26 @@ describe("loadLoginShellEnv", () => {
     expect("error" in result).toBe(true);
   });
 
-  it("러너가 시간 초과로 reject하면 5초가 든 error", async () => {
+  it("러너가 시간 초과 표시로 reject하면 5초가 든 error", async () => {
     const run: ShellRunner = async () => {
-      throw new Error("timeout");
+      throw new ShellTimeoutError();
     };
     const result = await loadLoginShellEnv({ shell: "/bin/zsh", run });
     expect(result).toHaveProperty("error");
     if ("error" in result) expect(result.error).toContain("5초");
+  });
+
+  it("표시 없이 reject하면 시간 초과가 아니라 실행 실패 error", async () => {
+    const run: ShellRunner = async () => {
+      throw Object.assign(new Error("spawn /nope ENOENT"), { code: "ENOENT" });
+    };
+    const result = await loadLoginShellEnv({ shell: "/nope", run });
+    expect(result).toHaveProperty("error");
+    if ("error" in result) {
+      expect(result.error).toContain("실행하지 못했습니다");
+      expect(result.error).toContain("ENOENT");
+      expect(result.error).not.toContain("5초");
+    }
   });
 });
 

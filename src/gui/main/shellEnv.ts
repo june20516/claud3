@@ -12,6 +12,14 @@ export type ShellRunner = (
   timeoutMs: number,
 ) => Promise<{ exitCode: number; stdout: string }>;
 
+/** 러너가 시간 제한에 걸려 끝났을 때 던지는 오류. 다른 실패와 구분하는 표시다. */
+export class ShellTimeoutError extends Error {
+  constructor() {
+    super("로그인 셸 실행 시간이 초과되었습니다");
+    this.name = "ShellTimeoutError";
+  }
+}
+
 /** `env -0` 출력("K=V\0K2=V2\0")을 객체로 바꾼다. 값에는 줄바꿈·=가 들어갈 수 있다. */
 export function parseEnvNul(output: string): Record<string, string> {
   const env: Record<string, string> = {};
@@ -39,7 +47,9 @@ export const defaultShellRunner: ShellRunner = (shell, args, timeoutMs) =>
           resolve({ exitCode: error.code, stdout });
           return;
         }
-        reject(error);
+        // maxBuffer 초과도 프로세스를 죽이므로 killed만으로는 시간 초과를 가릴 수 없다.
+        const overflowed = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        reject(error.killed && !overflowed ? new ShellTimeoutError() : error);
       },
     );
   });
@@ -58,11 +68,14 @@ export async function loadLoginShellEnv(params: {
       return { error: `로그인 셸이 종료 코드 ${exitCode}로 끝났습니다` };
     }
     return { env: parseEnvNul(stdout) };
-  } catch {
-    // 환경 값이 오류에 섞이지 않도록 원인만 적는다.
-    return {
-      error: `로그인 셸 환경을 ${Math.round(timeoutMs / 1000)}초 안에 읽지 못했습니다`,
-    };
+  } catch (error) {
+    // 환경 값이 오류에 섞이지 않도록 원인(코드나 메시지)만 적는다.
+    if (error instanceof ShellTimeoutError) {
+      return {
+        error: `로그인 셸 환경을 ${Math.round(timeoutMs / 1000)}초 안에 읽지 못했습니다`,
+      };
+    }
+    return { error: `로그인 셸을 실행하지 못했습니다: ${describeCause(error)}` };
   }
 }
 
@@ -72,4 +85,12 @@ export function applyShellEnv(target: NodeJS.ProcessEnv, env: Record<string, str
     if (key.startsWith(PROTECTED_PREFIX)) continue;
     target[key] = value;
   }
+}
+
+function describeCause(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return typeof code === "string" ? code : error.message;
+  }
+  return "알 수 없는 오류";
 }
