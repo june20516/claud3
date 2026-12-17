@@ -18,7 +18,8 @@ import {
 const area: Area = { width: 800, height: 600, inputTop: 480 };
 const size: Size = { width: 100, height: 40 };
 const maxX = area.width - size.width - SNAP_INSET; // 688
-const maxY = area.height - size.height - SNAP_INSET; // 548
+// 아래 경계는 입력창 위
+const maxY = area.inputTop - size.height - SNAP_INSET; // 428
 
 describe("portraitSnap 상수", () => {
   it("끌림 거리 24px, 미끄러짐 150ms", () => {
@@ -28,9 +29,10 @@ describe("portraitSnap 상수", () => {
 });
 
 describe("snapPoints", () => {
-  it("귀퉁이 4·가장자리 가운데 4·입력창 위 2이고 패널 자리는 왼쪽 위 귀퉁이와 하나다", () => {
+  it("귀퉁이 4·가장자리 가운데 4이고 패널 자리·입력창 바로 위 자리는 겹치는 귀퉁이와 하나다", () => {
     const points = snapPoints(area, size);
-    expect(points).toHaveLength(10);
+    // 아래 귀퉁이가 입력창 위로 올라와 "입력창 바로 위" 왼쪽·오른쪽과 합쳐진다
+    expect(points).toHaveLength(8);
     const midX = (SNAP_INSET + maxX) / 2;
     const midY = (SNAP_INSET + maxY) / 2;
     expect(points).toEqual(expect.arrayContaining([
@@ -42,9 +44,16 @@ describe("snapPoints", () => {
       { x: midX, y: maxY },
       { x: SNAP_INSET, y: midY },
       { x: maxX, y: midY },
-      { x: SNAP_INSET, y: area.inputTop - size.height },
-      { x: maxX, y: area.inputTop - size.height },
     ]));
+  });
+
+  it("모든 자리는 입력창 위에 있다", () => {
+    for (const point of snapPoints(area, size)) expect(point.y + size.height).toBeLessThanOrEqual(area.inputTop);
+  });
+
+  it("영역 아래가 입력창보다 위면 영역 아래가 경계다", () => {
+    const short: Area = { width: 800, height: 300, inputTop: 480 };
+    for (const point of snapPoints(short, size)) expect(point.y + size.height).toBeLessThanOrEqual(short.height);
   });
 
   it("모든 자리는 영역 안이다(입력창이 영역 위쪽 밖이어도)", () => {
@@ -92,8 +101,12 @@ describe("nearestSnap·dragPosition", () => {
 describe("clampInto", () => {
   it("영역을 줄이면 가장 가까운 안쪽으로 당긴다", () => {
     const small: Area = { width: 400, height: 300, inputTop: 240 };
-    expect(clampInto({ x: 600, y: 500 }, small, size)).toEqual({ x: 400 - 100 - SNAP_INSET, y: 300 - 40 - SNAP_INSET });
+    expect(clampInto({ x: 600, y: 500 }, small, size)).toEqual({ x: 400 - 100 - SNAP_INSET, y: 240 - 40 - SNAP_INSET });
     expect(clampInto({ x: -10, y: 100 }, small, size)).toEqual({ x: SNAP_INSET, y: 100 });
+  });
+
+  it("입력창 쪽으로는 내려가지 않는다", () => {
+    expect(clampInto({ x: 100, y: 470 }, area, size)).toEqual({ x: 100, y: maxY });
   });
 
   it("초상화보다 작은 영역이면 왼쪽 위에 둔다", () => {
@@ -116,7 +129,7 @@ describe("비율 좌표", () => {
     expect(toRatio({ x: maxX, y: maxY }, area, size)).toEqual({ x: 1, y: 1 });
     expect(toRatio({ x: SNAP_INSET, y: SNAP_INSET }, area, size)).toEqual({ x: 0, y: 0 });
     const wide: Area = { width: 1200, height: 900, inputTop: 800 };
-    expect(fromRatio({ x: 1, y: 1 }, wide, size)).toEqual({ x: 1200 - 100 - SNAP_INSET, y: 900 - 40 - SNAP_INSET });
+    expect(fromRatio({ x: 1, y: 1 }, wide, size)).toEqual({ x: 1200 - 100 - SNAP_INSET, y: 800 - 40 - SNAP_INSET });
   });
 
   it("움직일 수 없는 영역이면 비율은 0이다", () => {

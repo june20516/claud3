@@ -274,6 +274,10 @@ describe("ChatWindow", () => {
     // jsdom은 배치를 하지 않으므로 대화 영역 크기를 정해 둔다(초상화 크기는 0)
     const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    // 입력 영역은 대화 영역 위에서 500px 아래(초상화 아래 경계)
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return DOMRect.fromRect({ x: 0, y: this.classList.contains("chat-bottom") ? 500 : 0, width: 0, height: 0 });
+    });
     try {
       const api = setup();
       api.emit({ channel: "persona:display", display: baseState.persona });
@@ -287,6 +291,7 @@ describe("ChatWindow", () => {
     } finally {
       width.mockRestore();
       height.mockRestore();
+      rect.mockRestore();
     }
   });
 

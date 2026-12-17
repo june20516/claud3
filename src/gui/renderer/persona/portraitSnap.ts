@@ -38,7 +38,10 @@ interface Bounds {
   maxY: number;
 }
 
-/** 초상화가 움직일 수 있는 범위. 영역이 초상화보다 작으면 왼쪽 위 한 점이다 */
+/**
+ * 초상화가 움직일 수 있는 범위. 아래 경계는 입력창 위(영역 아래가 더 위면 영역 아래)라 입력창을 가리지 않는다.
+ * 영역이 초상화보다 작으면 왼쪽 위 한 점이다.
+ */
 function boundsOf(area: Area, size: Size): Bounds {
   const minX = SNAP_INSET;
   const minY = SNAP_INSET;
@@ -46,7 +49,7 @@ function boundsOf(area: Area, size: Size): Bounds {
     minX,
     minY,
     maxX: Math.max(minX, area.width - size.width - SNAP_INSET),
-    maxY: Math.max(minY, area.height - size.height - SNAP_INSET),
+    maxY: Math.max(minY, Math.min(area.height, area.inputTop) - size.height - SNAP_INSET),
   };
 }
 
@@ -69,7 +72,8 @@ export function clampInto(pos: Point, area: Area, size: Size): Point {
 
 /**
  * 붙는 자리: 네 귀퉁이, 네 가장자리 가운데, 입력창 바로 위 왼쪽·오른쪽, 패널 자리(왼쪽 위).
- * 모두 영역 안으로 자르고 같은 자리는 하나로 둔다.
+ * 모두 움직일 수 있는 범위 안으로 자르고 같은 자리는 하나로 둔다
+ * (아래 경계가 입력창 위라 보통 아래 귀퉁이와 입력창 바로 위 자리가 하나가 된다).
  */
 export function snapPoints(area: Area, size: Size): Point[] {
   const { minX, maxX, minY, maxY } = boundsOf(area, size);

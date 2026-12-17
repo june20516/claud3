@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CLICK_DELAY_MS, FloatingPortrait, type FloatingPortraitProps } from "../src/gui/renderer/persona/FloatingPortrait.js";
-import { SNAP_INSET, toRatio, type Area } from "../src/gui/renderer/persona/portraitSnap.js";
+import { SNAP_INSET, SNAP_MS, toRatio, type Area } from "../src/gui/renderer/persona/portraitSnap.js";
 import { t } from "../src/gui/renderer/messages.js";
 import type { AgentView } from "../src/gui/renderer/side/state.js";
 import type { PersonaDisplay } from "../src/persona/display.js";
@@ -31,8 +31,8 @@ const setup = (over: Partial<FloatingPortraitProps> = {}) => {
     display, showThinking: true, ratio: { x: 0, y: 0 }, area,
     onMove: vi.fn(), onExpand: vi.fn(), ...over,
   };
-  render(<FloatingPortrait {...props} />);
-  return { props, portrait: screen.getByTestId("persona-portrait") };
+  const view = render(<FloatingPortrait {...props} />);
+  return { props, view, portrait: screen.getByTestId("persona-portrait") };
 };
 
 describe("FloatingPortrait 모양", () => {
@@ -41,7 +41,8 @@ describe("FloatingPortrait 모양", () => {
     expect(portrait.textContent).toContain("유");
     expect(portrait.style.getPropertyValue("--persona-color")).toBe("hsl(10 55% 45%)");
     expect(portrait.style.left).toBe(`${area.width - size.width - SNAP_INSET}px`);
-    expect(portrait.style.top).toBe(`${area.height - size.height - SNAP_INSET}px`);
+    // 아래 경계는 입력창 위
+    expect(portrait.style.top).toBe(`${area.inputTop - size.height - SNAP_INSET}px`);
   });
 
   it("혼잣말 말풍선은 showThinking이고 줄이 있을 때만 보인다", () => {
@@ -67,6 +68,39 @@ describe("FloatingPortrait 모양", () => {
     expect(onOpenSide).toHaveBeenCalledWith({ tab: "work" });
     expect(screen.getByTestId("monologue-bubble")).toBeTruthy();
     expect(props.onExpand).not.toHaveBeenCalled();
+  });
+});
+
+describe("FloatingPortrait 입력창 경계와 미끄러짐", () => {
+  it("입력창 위가 올라오면(카드가 뜸) 놓인 초상화도 위로 밀려나고 미끄러지지 않는다", () => {
+    const { props, view, portrait } = setup({ ratio: { x: 0, y: 1 } });
+    expect(portrait.style.top).toBe(`${area.inputTop - size.height - SNAP_INSET}px`);
+    view.rerender(<FloatingPortrait {...props} area={{ ...area, inputTop: 300 }} />);
+    expect(portrait.style.top).toBe(`${300 - size.height - SNAP_INSET}px`);
+    expect(portrait.style.transition).toBe("none");
+    expect(props.onMove).not.toHaveBeenCalled();
+  });
+
+  it("놓은 직후에만 SNAP_MS 동안 미끄러지고 그 뒤에는 transition이 없다", () => {
+    vi.useFakeTimers();
+    const { portrait } = setup();
+    expect(portrait.style.transition).toBe("none");
+    fireEvent.pointerDown(portrait, { pointerId: 1, button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(portrait, { pointerId: 1, clientX: 200, clientY: 100 });
+    expect(portrait.style.transition).toBe("none");
+    fireEvent.pointerUp(portrait, { pointerId: 1, clientX: 200, clientY: 100 });
+    expect(portrait.style.transition).toContain(`${SNAP_MS}ms`);
+    act(() => { vi.advanceTimersByTime(SNAP_MS); });
+    expect(portrait.style.transition).toBe("none");
+  });
+
+  it("pointer capture를 잃으면 끌기를 끝내고 놓은 자리로 저장한다", () => {
+    const { props, portrait } = setup();
+    fireEvent.pointerDown(portrait, { pointerId: 1, button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(portrait, { pointerId: 1, clientX: 200, clientY: 100, altKey: true });
+    fireEvent.lostPointerCapture(portrait, { pointerId: 1 });
+    expect(portrait.getAttribute("data-dragging")).toBeNull();
+    expect(props.onMove).toHaveBeenLastCalledWith(toRatio({ x: SNAP_INSET + 200, y: SNAP_INSET + 100 }, area, size));
   });
 });
 
@@ -119,10 +153,17 @@ describe("FloatingPortrait 키보드", () => {
     expect(props.onMove).toHaveBeenCalledTimes(2);
   });
 
-  it("Enter는 패널을 편다", () => {
+  it("Enter·Space는 패널을 편다", () => {
     const { props, portrait } = setup();
     fireEvent.keyDown(portrait, { key: "Enter" });
-    expect(props.onExpand).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(portrait, { key: " " });
+    expect(props.onExpand).toHaveBeenCalledTimes(2);
+  });
+
+  it("⇧↓를 반복해도 입력창에 겹치지 않는다", () => {
+    const { portrait } = setup();
+    for (let i = 0; i < 6; i += 1) fireEvent.keyDown(portrait, { key: "ArrowDown", shiftKey: true });
+    expect(Number.parseFloat(portrait.style.top) + size.height).toBeLessThanOrEqual(area.inputTop);
   });
 });
 
@@ -133,7 +174,7 @@ describe("FloatingPortrait 끌기", () => {
     const start = { x: Number.parseFloat(portrait.style.left), y: Number.parseFloat(portrait.style.top) };
     fireEvent.pointerDown(portrait, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
     // 오른쪽 아래 귀퉁이 18px 앞까지 끈다
-    const corner = { x: area.width - size.width - SNAP_INSET, y: area.height - size.height - SNAP_INSET };
+    const corner = { x: area.width - size.width - SNAP_INSET, y: area.inputTop - size.height - SNAP_INSET };
     fireEvent.pointerMove(portrait, { pointerId: 1, clientX: 400 + corner.x - start.x - 18, clientY: 300 + corner.y - start.y });
     expect(portrait.getAttribute("data-dragging")).toBe("true");
     const hint = screen.getByTestId("snap-hint");

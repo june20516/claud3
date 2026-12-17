@@ -126,6 +126,9 @@ export function FloatingPortrait(props: FloatingPortraitProps) {
   const [localRatio, setLocalRatio] = useState<Point>(ratio);
   const [drag, setDrag] = useState<DragView | undefined>(undefined);
   const [bubbleHidden, setBubbleHidden] = useState(false);
+  /** 놓은 직후 붙는 자리로 미끄러지는 동안만 참(창 크기·말풍선 변화 때는 미끄러지지 않게) */
+  const [sliding, setSliding] = useState(false);
+  const slideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const press = useRef<Press | undefined>(undefined);
   const lastDrag = useRef<DragView | undefined>(undefined);
   const suppressClick = useRef(false);
@@ -144,7 +147,10 @@ export function FloatingPortrait(props: FloatingPortraitProps) {
     setSize((prev) => (prev.width === next.width && prev.height === next.height ? prev : next));
   });
 
-  useEffect(() => () => clearTimeout(clickTimer.current), []);
+  useEffect(() => () => {
+    clearTimeout(clickTimer.current);
+    clearTimeout(slideTimer.current);
+  }, []);
 
   const placed: Point = area === undefined
     ? { x: SNAP_INSET, y: SNAP_INSET }
@@ -203,8 +209,15 @@ export function FloatingPortrait(props: FloatingPortraitProps) {
     const view = lastDrag.current;
     lastDrag.current = undefined;
     setDrag(undefined);
-    // 붙는 자리가 있으면 그 자리로(끌기가 끝나 transition으로 미끄러진다), 없으면 놓은 자리
-    if (view !== undefined) commit(view.snap ?? view.pos);
+    if (view === undefined) return;
+    // 붙는 자리가 있으면 그 자리로 SNAP_MS 동안 미끄러지고, 없으면 놓은 자리
+    clearTimeout(slideTimer.current);
+    setSliding(true);
+    slideTimer.current = setTimeout(() => {
+      slideTimer.current = undefined;
+      setSliding(false);
+    }, SNAP_MS);
+    commit(view.snap ?? view.pos);
   };
 
   const onClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
@@ -231,7 +244,7 @@ export function FloatingPortrait(props: FloatingPortraitProps) {
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     // 배지 버튼 등 안쪽 요소의 키는 그 요소가 처리한다
     if (event.target !== event.currentTarget) return;
-    if (event.key === "Enter") {
+    if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       onExpand();
       return;
@@ -269,12 +282,13 @@ export function FloatingPortrait(props: FloatingPortraitProps) {
           ...personaColorStyle(display.color),
           left: `${Math.round(shown.x)}px`,
           top: `${Math.round(shown.y)}px`,
-          transition: dragging ? "none" : `left ${SNAP_MS}ms ease-out, top ${SNAP_MS}ms ease-out`,
+          transition: sliding && !dragging ? `left ${SNAP_MS}ms ease-out, top ${SNAP_MS}ms ease-out` : "none",
         }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endPress}
         onPointerCancel={endPress}
+        onLostPointerCapture={endPress}
         onClick={onClick}
         onDoubleClick={onDoubleClick}
         onKeyDown={onKeyDown}
