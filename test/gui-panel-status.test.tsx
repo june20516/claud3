@@ -15,7 +15,7 @@ const display: PersonaDisplay = {
 };
 
 const panel = (over: Partial<Parameters<typeof PersonaPanel>[0]> = {}) => {
-  const props = { display, collapsed: false, width: 300, showThinking: true, onResize: vi.fn(), onToggle: vi.fn(), ...over };
+  const props = { display, width: 300, showThinking: true, onResize: vi.fn(), onToggle: vi.fn(), ...over };
   return { props, ...render(<PersonaPanel {...props} />) };
 };
 
@@ -44,18 +44,6 @@ describe("PersonaPanel", () => {
     expect(screen.queryByTestId("monologue-bubble")).toBeNull();
   });
 
-  it("접히면 작은 초상화만 보이고 두 번 누르면 펼친다", () => {
-    const { props } = panel({ collapsed: true });
-    expect(screen.queryByText("(고개를 끄덕인다)")).toBeNull();
-    const portrait = screen.getByTestId("persona-portrait");
-    expect(portrait.textContent).toContain("유");
-    // 테두리 인격 색은 변수로 넘기고 CSS가 팔레트와 섞는다
-    expect(portrait.style.getPropertyValue("--persona-color")).toBe("hsl(10 55% 45%)");
-    expect(portrait.style.borderColor).toBe("");
-    fireEvent.doubleClick(portrait);
-    expect(props.onToggle).toHaveBeenCalledTimes(1);
-  });
-
   it("폭 끌기는 200~480으로 자른다", () => {
     const { props } = panel({ width: 300 });
     const handle = screen.getByTestId("panel-resize");
@@ -72,16 +60,6 @@ const state = (over: Partial<WindowState> = {}): WindowState => ({
   windowId: 1, cwd: "/a/b", cwdLabel: "~/b", branch: "main", persona: display,
   model: "claude-opus-5-5", mode: "default", 
   phase: "chat", migrating: false, busy: false, ...over,
-});
-
-describe("PersonaPanel 접힌 초상화 말풍선", () => {
-  it("접혀 있어도 showThinking이고 monologueLine이 있으면 말풍선을 보인다", () => {
-    render(<PersonaPanel display={display} collapsed width={300} showThinking monologueLine="음…" onResize={vi.fn()} onToggle={vi.fn()} />);
-    expect(screen.getByTestId("monologue-bubble").textContent).toBe("음…");
-    cleanup();
-    render(<PersonaPanel display={display} collapsed width={300} showThinking={false} monologueLine="음…" onResize={vi.fn()} onToggle={vi.fn()} />);
-    expect(screen.queryByTestId("monologue-bubble")).toBeNull();
-  });
 });
 
 describe("StatusBar", () => {

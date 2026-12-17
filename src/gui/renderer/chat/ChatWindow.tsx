@@ -24,6 +24,8 @@ import { ConfirmStop } from "../sheets/ConfirmStop.js";
 import { isComposing } from "../sheets/keys.js";
 import { PersonaSheet } from "../sheets/PersonaSheet.js";
 import { SessionSheet } from "../sheets/SessionSheet.js";
+import { FloatingPortrait, useConversationArea } from "../persona/FloatingPortrait.js";
+import type { Point } from "../persona/portraitSnap.js";
 import { CostTab } from "../side/CostTab.js";
 import { clampSideWidth, OpenSideContext, sideAutoCollapsed, type SideOpenRequest } from "../side/layout.js";
 import { DiffTab } from "../side/DiffTab.js";
@@ -144,6 +146,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const dragging = useRef(false);
   const sideCwd = useRef("");
   const inputArea = useRef<HTMLDivElement>(null);
+  const chatMain = useRef<HTMLDivElement>(null);
 
   const phase = windowState?.phase ?? "loading";
   const busy = windowState?.busy ?? false;
@@ -255,6 +258,11 @@ export function ChatWindow({ api }: { api: AppApi }) {
     } catch (error) {
       warn(error);
     }
+  };
+
+  /** 떠 있는 초상화를 놓거나 키로 옮기면 그 비율을 저장한다 */
+  const movePortrait = (portrait: Point): void => {
+    commitPanels({ ...panelsRef.current, portrait }, true);
   };
 
   const togglePanel = (): void => {
@@ -509,12 +517,10 @@ export function ChatWindow({ api }: { api: AppApi }) {
   };
 
   const line = monologueLine(chat.items);
+  const portraitShown = persona !== undefined && panels.personaCollapsed;
+  const conversationArea = useConversationArea(chatMain, inputArea, portraitShown);
   const leading = (
     <>
-      {persona !== undefined && panels.personaCollapsed && (
-        <PersonaPanel display={persona} showThinking={showThinking} collapsed width={panels.personaWidth}
-          onResize={resizePanel} onToggle={togglePanel} agents={side.agents} onOpenSide={openSide} {...(line === undefined ? {} : { monologueLine: line })} />
-      )}
       {phase === "loading" && <p className="chat-loading">{t("opening")}</p>}
       {phase === "error" && (
         <div className="error-screen">
@@ -565,10 +571,10 @@ export function ChatWindow({ api }: { api: AppApi }) {
       <OpenSideContext.Provider value={openSide}>
         <div className="chat-body">
           {persona !== undefined && !panels.personaCollapsed && (
-            <PersonaPanel display={persona} showThinking={showThinking} collapsed={false} width={panels.personaWidth}
+            <PersonaPanel display={persona} showThinking={showThinking} width={panels.personaWidth}
               onResize={resizePanel} onToggle={togglePanel} agents={side.agents} onOpenSide={openSide} {...(line === undefined ? {} : { monologueLine: line })} />
           )}
-          <div className="chat-main">
+          <div className="chat-main" ref={chatMain}>
             <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
               onRetry={(text) => route(text, [], true)} {...(persona === undefined ? {} : { persona })} />
             <div className="chat-bottom" ref={inputArea}>
@@ -587,6 +593,11 @@ export function ChatWindow({ api }: { api: AppApi }) {
                 pathForFile={(file) => api.pathForFile(file)}
               />
             </div>
+            {persona !== undefined && panels.personaCollapsed && (
+              <FloatingPortrait display={persona} showThinking={showThinking} ratio={panels.portrait} area={conversationArea}
+                onMove={movePortrait} onExpand={togglePanel} agents={side.agents} onOpenSide={openSide}
+                {...(line === undefined ? {} : { monologueLine: line })} />
+            )}
           </div>
           {showSide && (
             <SidePanel state={side} panels={panels} autoCollapsed={autoCollapsed && !autoOverride} onPanels={commitPanels}

@@ -45,6 +45,7 @@ export const M = {
   workerDone: "다 했어요",
   workerFailed: "실패했어요",
   workerBadge: "서브에이전트 {count}명 일하는 중",
+  portraitLabel: "{name} 초상화. 끌거나 화살표로 옮기고, 두 번 누르거나 Enter로 패널을 펴요",
   workshopCount: "{count}명",
   planOpenFull: "전체 보기",
   toolOpenDiff: "diff 보기",

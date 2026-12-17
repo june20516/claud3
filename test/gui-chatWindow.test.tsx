@@ -262,11 +262,32 @@ describe("ChatWindow", () => {
     expect(api.setPanels).toHaveBeenCalledTimes(1);
     expect(api.setPanels).toHaveBeenLastCalledWith({ ...DEFAULT_PANELS, personaCollapsed: true });
     const portrait = screen.getByTestId("persona-portrait");
-    // 접힌 초상화는 대화 스크롤 영역 안 맨 앞에 붙는다(sticky)
-    expect(screen.getByTestId("chat-scroll").firstElementChild).toBe(portrait);
+    // 접힌 초상화는 대화 스크롤 밖, 대화 영역 위에 떠 있다
+    expect(screen.getByTestId("chat-scroll").contains(portrait)).toBe(false);
+    expect(portrait.parentElement?.classList.contains("chat-main")).toBe(true);
     fireEvent.doubleClick(portrait);
     expect(api.setPanels).toHaveBeenCalledTimes(2);
     expect(api.setPanels).toHaveBeenLastCalledWith({ ...DEFAULT_PANELS, personaCollapsed: false });
+  });
+
+  it("떠 있는 초상화를 옮기면 portrait 비율로 저장하고 Enter로 패널을 편다", () => {
+    // jsdom은 배치를 하지 않으므로 대화 영역 크기를 정해 둔다(초상화 크기는 0)
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    try {
+      const api = setup();
+      api.emit({ channel: "persona:display", display: baseState.persona });
+      api.emit({ channel: "panels:state", panels: { ...DEFAULT_PANELS, personaCollapsed: true, portrait: { x: 0.25, y: 0.5 } } });
+      const portrait = screen.getByTestId("persona-portrait");
+      // ⇧← 는 왼쪽 가장자리 가운데 자리로
+      fireEvent.keyDown(portrait, { key: "ArrowLeft", shiftKey: true });
+      expect(api.setPanels).toHaveBeenLastCalledWith({ ...DEFAULT_PANELS, personaCollapsed: true, portrait: { x: 0, y: 0.5 } });
+      fireEvent.keyDown(portrait, { key: "Enter" });
+      expect(api.setPanels).toHaveBeenLastCalledWith({ ...DEFAULT_PANELS, personaCollapsed: false, portrait: { x: 0, y: 0.5 } });
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+    }
   });
 
   it("panels:state를 받으면 저장된 폭·접힘으로 그리고 setPanels는 부르지 않는다", () => {

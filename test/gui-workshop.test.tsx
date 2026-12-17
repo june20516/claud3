@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PersonaPanel } from "../src/gui/renderer/chat/PersonaPanel.js";
+import { FloatingPortrait } from "../src/gui/renderer/persona/FloatingPortrait.js";
 import { t } from "../src/gui/renderer/messages.js";
 import { initialSideState, reduceSide, type AgentView } from "../src/gui/renderer/side/state.js";
 import { Workshop } from "../src/gui/renderer/persona/Workshop.js";
@@ -141,18 +142,19 @@ describe("Workshop", () => {
   });
 });
 
-describe("PersonaPanel의 작업장과 배지", () => {
+describe("PersonaPanel의 작업장과 떠 있는 초상화의 배지", () => {
   const props = { display, showThinking: true, width: 300, onResize: vi.fn(), onToggle: vi.fn() };
+  const floating = { display, showThinking: true, ratio: { x: 0, y: 0 }, area: undefined, onMove: vi.fn(), onExpand: vi.fn() };
 
   it("펼친 패널에는 작업장이 보이고 배지는 없다", () => {
-    render(<PersonaPanel {...props} collapsed={false} agents={[agent("a")]} onOpenSide={vi.fn()} />);
+    render(<PersonaPanel {...props} agents={[agent("a")]} onOpenSide={vi.fn()} />);
     expect(screen.getByTestId("workshop")).toBeTruthy();
     expect(screen.queryByTestId("worker-badge")).toBeNull();
   });
 
-  it("접힌 초상화에는 작업장 대신 진행 중 수 배지가 보이고 누르면 작업 탭을 연다", () => {
+  it("떠 있는 초상화에는 작업장 대신 진행 중 수 배지가 보이고 누르면 작업 탭을 연다", () => {
     const onOpenSide = vi.fn();
-    render(<PersonaPanel {...props} collapsed agents={[agent("a"), agent("b"), agent("c", { status: "done" })]} onOpenSide={onOpenSide} />);
+    render(<FloatingPortrait {...floating} agents={[agent("a"), agent("b"), agent("c", { status: "done" })]} onOpenSide={onOpenSide} />);
     expect(screen.queryByTestId("workshop")).toBeNull();
     const badge = screen.getByTestId("worker-badge");
     expect(badge.textContent).toBe(t("workerBadge", { count: 2 }));
@@ -161,7 +163,7 @@ describe("PersonaPanel의 작업장과 배지", () => {
   });
 
   it("진행 중이 없으면 배지가 없다", () => {
-    render(<PersonaPanel {...props} collapsed agents={[agent("a", { status: "done" })]} onOpenSide={vi.fn()} />);
+    render(<FloatingPortrait {...floating} agents={[agent("a", { status: "done" })]} onOpenSide={vi.fn()} />);
     expect(screen.queryByTestId("worker-badge")).toBeNull();
   });
 });
