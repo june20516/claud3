@@ -196,7 +196,7 @@ function parseJudgeOutput(output: unknown): { stress: number; dopamine: number; 
 async function askHaiku(
   modelClient: ModelClient,
   onCost: (usd: number) => void,
-  request: { prompt: string; schema: Record<string, unknown>; signal: AbortSignal },
+  request: { prompt: string; schema: Record<string, unknown>; signal: AbortSignal; purpose: "toneJudge" | "reactionJudge" },
 ): Promise<unknown> {
   try {
     const result = await modelClient.structured({
@@ -204,6 +204,7 @@ async function askHaiku(
       prompt: request.prompt,
       schema: request.schema,
       maxTokens: JUDGE_MAX_TOKENS,
+      purpose: request.purpose,
       signal: request.signal,
     });
     onCost(result.costUsd);
@@ -223,6 +224,7 @@ export function createReactionJudge(modelClient: ModelClient, onCost: (usd: numb
       prompt: buildJudgePrompt(profile, state, action),
       schema: REACTION_SCHEMA,
       signal,
+      purpose: "reactionJudge",
     });
     const parsed = parseJudgeOutput(output);
     return parsed === undefined ? undefined : { action, ...parsed };
@@ -334,6 +336,7 @@ export function createToneJudge(modelClient: ModelClient, onCost: (usd: number) 
       prompt: buildTonePrompt(profile, prompt, recentPrompts, candidates),
       schema: toneSchema(candidates),
       signal,
+      purpose: "toneJudge",
     });
     return parseToneOutput(output, candidates);
   };

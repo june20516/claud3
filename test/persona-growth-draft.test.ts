@@ -242,6 +242,7 @@ describe("createGrowthDraftModel", () => {
       prompt: buildGrowthDraftPrompt(input),
       schema: GROWTH_DRAFT_SCHEMA,
       maxTokens: 2048,
+      purpose: "growthDraft",
     });
     expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
   });

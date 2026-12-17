@@ -225,6 +225,7 @@ export function createGrowthDraftModel(
         prompt: buildGrowthDraftPrompt(input),
         schema: GROWTH_DRAFT_SCHEMA,
         maxTokens: PROPOSAL_MAX_TOKENS,
+        purpose: "growthDraft",
         signal: abortController.signal,
       });
       onCost(result.costUsd);

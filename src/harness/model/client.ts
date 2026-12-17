@@ -10,12 +10,16 @@ export type PersonaPurpose =
   | "conditionSheet"
   | "personaGenerate";
 
+/** 구조화 호출의 목적. 인격 호출 갈래에 룰북 합치기를 더한다 */
+export type ModelCallPurpose = PersonaPurpose | "rulebookMerge";
+
 export interface StructuredRequest {
   model: string;
   system?: string;
   prompt: string;
   schema: Record<string, unknown>;
   maxTokens: number;
+  purpose: ModelCallPurpose;
   signal?: AbortSignal;
 }
 
@@ -36,6 +40,8 @@ export class ModelCallError extends Error {
     /** API의 `stop_reason`(`refusal`, `max_tokens`), `invalid_json`, `no_text` */
     readonly reason: string,
     readonly costUsd: number,
+    /** 응답을 받았을 때의 토큰 사용량 */
+    readonly usage?: TokenUsage,
   ) {
     super(`모델 호출 실패: ${reason}`);
     this.name = "ModelCallError";

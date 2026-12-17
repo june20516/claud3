@@ -31,6 +31,7 @@ export function createRecordModel(modelClient: ModelClient): RecordModel {
         prompt,
         schema: RECORD_SCHEMA,
         maxTokens: RECORD_MAX_TOKENS,
+        purpose: "memoryRecord",
         signal: abortController.signal,
       });
       return { output: result.value, costUsd: result.costUsd };

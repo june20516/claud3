@@ -463,6 +463,7 @@ async function generatePart(
       prompt: generationPrompt(draft, part),
       schema: GENERATION_PARTS[part].schema,
       maxTokens: GENERATION_MAX_TOKENS,
+      purpose: "personaGenerate",
       signal,
     });
     deps.onCost(costUsd);

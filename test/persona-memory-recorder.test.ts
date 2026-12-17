@@ -375,7 +375,7 @@ describe("createRecordModel", () => {
     const { client, requests } = fakeModelClient({ value: { experiences: [] }, costUsd: 0.001 });
     const result = await createRecordModel(client)("프롬프트");
     expect(result).toEqual({ output: { experiences: [] }, costUsd: 0.001 });
-    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", prompt: "프롬프트", maxTokens: 2048 });
+    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", prompt: "프롬프트", maxTokens: 2048, purpose: "memoryRecord" });
     expect(requests[0]!.schema).toMatchObject({ required: ["experiences"] });
   });
 

@@ -265,6 +265,7 @@ describe("createStageProposalModel", () => {
       prompt: buildStageProposalPrompt(input),
       schema: STAGE_PROPOSAL_SCHEMA,
       maxTokens: 2048,
+      purpose: "stageProposal",
     });
     expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
   });

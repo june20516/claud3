@@ -38,7 +38,7 @@ function setup(message: Message) {
   return { calls, client };
 }
 
-const request = { model: "claude-haiku-5-5", system: "시스템", prompt: "질문", schema, maxTokens: 500 };
+const request = { model: "claude-haiku-5-5", system: "시스템", prompt: "질문", schema, maxTokens: 500, purpose: "toneJudge" as const };
 
 describe("createAnthropicModelClient", () => {
   it("모델·max_tokens·system·사용자 메시지·구조화 출력 schema를 요청에 담는다", async () => {
@@ -83,6 +83,7 @@ describe("createAnthropicModelClient", () => {
     expect(error).toBeInstanceOf(ModelCallError);
     expect((error as ModelCallError).reason).toBe(reason);
     expect((error as ModelCallError).costUsd).toBeGreaterThan(0);
+    expect((error as ModelCallError).usage).toEqual({ input: 100, cacheRead: 30, cacheWrite: 10, output: 20 });
   });
 
   it("응답 글이 JSON이 아니면 invalid_json", async () => {

@@ -112,6 +112,7 @@ async function askPart(
       prompt: `${base}\n이번에는 ${part.label} 만든다.`,
       schema: part.schema,
       maxTokens: SHEET_MAX_TOKENS,
+      purpose: "conditionSheet",
       signal: abortController.signal,
     });
     deps.onCost(costUsd);

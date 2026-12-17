@@ -206,6 +206,7 @@ export function createStageProposalModel(
         prompt: buildStageProposalPrompt(input),
         schema: STAGE_PROPOSAL_SCHEMA,
         maxTokens: PROPOSAL_MAX_TOKENS,
+        purpose: "stageProposal",
         signal: abortController.signal,
       });
       onCost(result.costUsd);

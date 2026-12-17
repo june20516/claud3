@@ -144,7 +144,7 @@ describe("createConditionSheet", () => {
     expect(costs).toEqual([0.02, 0.02]);
     expect(requests).toHaveLength(2);
     CONDITION_SHEET_PART_SCHEMAS.forEach((part, index) => {
-      expect(requests[index]).toMatchObject({ model: "claude-haiku-5-5", schema: part.schema, maxTokens: 4096 });
+      expect(requests[index]).toMatchObject({ model: "claude-haiku-5-5", schema: part.schema, maxTokens: 4096, purpose: "conditionSheet" });
       expect(requests[index]!.prompt).toContain(`이번에는 ${part.label} 만든다.`);
     });
     expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);

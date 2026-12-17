@@ -30,6 +30,7 @@ describe("mergeRulebook", () => {
     expect(draft).toEqual(DRAFT);
     expect(requests).toHaveLength(1);
     const request = requests[0];
+    expect(request?.purpose).toBe("rulebookMerge");
     expect(request?.prompt).toContain("한국어로 답한다");
     expect(request?.prompt).toContain("새 원문");
     expect(request?.prompt).toContain("지난 원문");

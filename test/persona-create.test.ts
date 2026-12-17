@@ -263,7 +263,7 @@ describe("createPersona", () => {
     expect(queries.research).toHaveLength(0);
     // 한 schema에 합치면 API가 문법이 너무 크다고 거부하므로 방향별 성향과 반응을 따로 묻는다.
     expect(queries.generation).toHaveLength(2);
-    expect(queries.generation[0]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096 });
+    expect(queries.generation[0]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096, purpose: "personaGenerate" });
     expect(queries.generation[0]!.schema).toMatchObject({ required: ["directions"] });
     expect(queries.generation[1]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096 });
     expect(queries.generation[1]!.schema).toMatchObject({ required: ["reactions"] });

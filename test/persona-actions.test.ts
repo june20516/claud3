@@ -122,7 +122,7 @@ describe("createReactionJudge", () => {
 
     expect(result).toEqual({ action: "냉각수를 넣는다", stress: 40, dopamine: -13, note: "시원함" });
     expect(costs).toEqual([0.001]);
-    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", maxTokens: 512 });
+    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", maxTokens: 512, purpose: "reactionJudge" });
     expect(requests[0]!.schema).toMatchObject({ type: "object", required: ["stress", "dopamine", "note"] });
     expect(requests[0]!.prompt).toContain("냉각수를 넣는다");
     expect(requests[0]!.prompt).toContain(PROFILE.summary);
@@ -227,7 +227,7 @@ describe("createToneJudge", () => {
 
     expect(await judge(params)).toEqual({ insult: "other" });
     expect(costs).toEqual([0.002]);
-    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", maxTokens: 512 });
+    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", maxTokens: 512, purpose: "toneJudge" });
     const prompt = requests[0]!.prompt;
     expect(prompt).toContain(PROFILE.displayName);
     expect(prompt).toContain(PROFILE.name);
