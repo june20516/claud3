@@ -12,7 +12,7 @@ const PROTECTED_PREFIX = "ELECTRON_";
 const ENV_MARKER = "\0__SHELL_ENV__\0";
 /** 환경 뒤에 종료 스크립트(.zlogout 등)가 찍는 글이 마지막 변수 값에 붙지 않게 끝 표시도 찍는다 */
 const ENV_END_MARKER = "\0__SHELL_ENV_END__\0";
-const ENV_COMMAND = "printf '\\0__SHELL_ENV__\\0'; env -0; printf '\\0__SHELL_ENV_END__\\0'";
+const ENV_COMMAND = "printf '\\0__SHELL_ENV__\\0'; env -0 && printf '\\0__SHELL_ENV_END__\\0'";
 
 export type ShellRunner = (
   shell: string,

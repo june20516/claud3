@@ -24,7 +24,12 @@ export async function runHostStart(params: HostStartParams): Promise<void> {
     threw = true;
     params.notifyError(error);
   } finally {
-    if ((threw || params.openFailed()) && params.isCurrent()) params.releasePersona();
+    try {
+      if ((threw || params.openFailed()) && params.isCurrent()) params.releasePersona();
+    } catch (error) {
+      // 잠금을 못 풀어도 세션 맞추기는 한다
+      params.notifyError(error);
+    }
     params.sync();
   }
 }

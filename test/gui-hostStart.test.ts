@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createWindowManager, type ManagedWindow } from "../src/gui/main/windowManager.js";
 import { runHostStart, type HostStartParams } from "../src/gui/main/hostStart.js";
 
 function params(overrides: Partial<HostStartParams> = {}) {
@@ -19,6 +20,7 @@ describe("runHostStart", () => {
     await runHostStart(p);
     expect(p.releasePersona).toHaveBeenCalledTimes(1);
     expect(p.notifyError).toHaveBeenCalledTimes(1);
+    expect(p.notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: "열기 실패" }));
     expect(p.sync).toHaveBeenCalledTimes(1);
   });
 
@@ -39,5 +41,27 @@ describe("runHostStart", () => {
     const p = params({ isCurrent: vi.fn(() => false), openFailed: vi.fn(() => true) });
     await runHostStart(p);
     expect(p.releasePersona).not.toHaveBeenCalled();
+  });
+
+  it("start가 던진 뒤 잠금을 풀면 같은 인격을 다른 창이 열 수 있다", async () => {
+    const manager = createWindowManager();
+    const win = (id: number): ManagedWindow => ({ id, kind: "chat", cwd: "/p", focus: () => undefined });
+    manager.add(win(1));
+    manager.add(win(2));
+    expect(manager.claimPersona(1, "rapi")).toEqual({ ok: true });
+    expect(manager.claimPersona(2, "rapi").ok).toBe(false);
+    await runHostStart(params({
+      start: vi.fn(async () => { throw new Error("열기 실패"); }),
+      releasePersona: () => manager.releasePersona(1),
+    }));
+    expect(manager.claimPersona(2, "rapi")).toEqual({ ok: true });
+  });
+
+  it("잠금을 푸는 중 던져도 오류를 알리고 세션 맞추기는 한다", async () => {
+    const boom = new Error("해제 실패");
+    const p = params({ openFailed: vi.fn(() => true), releasePersona: vi.fn(() => { throw boom; }) });
+    await runHostStart(p);
+    expect(p.notifyError).toHaveBeenCalledWith(boom);
+    expect(p.sync).toHaveBeenCalledTimes(1);
   });
 });

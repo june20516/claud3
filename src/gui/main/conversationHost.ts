@@ -347,16 +347,22 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       // 같은 창에서 인격을 바꿨으면 화면에 옛 대화가 남아 있다. 빈 대화로 시작한다(resume이면 history가 뒤따른다)
       post({ channel: "conversation:reset" });
       postState();
-      const result = await deps.open(services, {
-        cwd,
-        persona: deps.persona,
-        prompter,
-        asker: askerFor("ask_user"),
-        initialMode,
-        interactive: true,
-        // GUI는 생각 요약을 받아 설정(showThinking)에 따라 혼잣말로 보인다
-        thinkingSummary: true,
-      });
+      let result: Awaited<ReturnType<typeof deps.open>>;
+      try {
+        result = await deps.open(services, {
+          cwd,
+          persona: deps.persona,
+          prompter,
+          asker: askerFor("ask_user"),
+          initialMode,
+          interactive: true,
+          // GUI는 생각 요약을 받아 설정(showThinking)에 따라 혼잣말로 보인다
+          thinkingSummary: true,
+        });
+      } catch (error) {
+        // 던져도 열기 실패로 다룬다: 화면이 실패를 알고 인격 잠금도 풀린다
+        result = { ok: false, message: errorText(error) };
+      }
       if (!result.ok) {
         errorMessage = result.message;
         setPhase("error");
@@ -463,18 +469,20 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     async replaceSession(resume) {
       const session = conversation?.session;
       if (session === undefined || closed) return false;
-      // 옮기는 중인 기록을 열지 않게 옮기기가 끝난 뒤 연다.
-      if (resume !== undefined) await services.migration.done;
-      let replaced: boolean;
+      // 교체가 시작되는 순간부터 보낸 말을 모은다(옮기기를 기다리는 동안도 포함)
       const sent: string[] = [];
       sentWhileReplacing = sent;
+      let replaced: boolean;
       try {
+        // 옮기는 중인 기록을 열지 않게 옮기기가 끝난 뒤 연다.
+        if (resume !== undefined) await services.migration.done;
         replaced = await session.replace(resume);
       } catch (error) {
         warn(errorText(error));
         return false;
       } finally {
-        sentWhileReplacing = undefined;
+        // 겹친 다음 교체가 이미 자기 배열을 걸었으면 지우지 않는다
+        if (sentWhileReplacing === sent) sentWhileReplacing = undefined;
       }
       if (replaced) {
         resumeTarget = resume;
@@ -485,9 +493,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         latestAction = undefined;
         postPersona();
         // 빈 새 대화면 화면의 옛 대화를 비운다. 기록이 있는 세션은 history가 갈아 끼운다
-        if (!session.hasRecord) {
-          postOpen(sent.length === 0 ? { channel: "conversation:reset" } : { channel: "conversation:reset", sent });
-        }
+        if (!session.hasRecord) postOpen({ channel: "conversation:reset" });
+        // 교체 중 보낸 말은 비우기·history가 끝난 뒤 새 대화에 다시 그린다
+        if (sent.length > 0) postOpen({ channel: "conversation:resent", texts: sent });
         setPhase(session.hasRecord || sentInput ? "chat" : "empty");
       }
       return replaced;

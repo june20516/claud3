@@ -83,9 +83,10 @@ export type MainToRenderer =
   /**
    * 빈 새 대화가 됐다(새 호스트 시작, 같은 인격 새 대화·/clear). 화면은 대화·카드·대기 메시지를 비운다.
    * 이전 세션 열기는 보내지 않는다(history가 대화를 갈아 끼운다).
-   * sent는 교체 중 사용자가 보낸 말로, 비운 뒤 새 대화의 첫 줄로 다시 그린다
    */
-  | { channel: "conversation:reset"; sent?: string[] };
+  | { channel: "conversation:reset" }
+  /** 교체 중 사용자가 보낸 말을 새 대화(비우기·history 뒤)에 사용자 줄로 다시 그린다 */
+  | { channel: "conversation:resent"; texts: string[] };
 
 export interface AppApi {
   on(listener: (message: MainToRenderer) => void): () => void;
@@ -175,7 +176,9 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
         typeof value.panels.personaCollapsed === "boolean"
       );
     case "conversation:reset":
-      return value.sent === undefined || (Array.isArray(value.sent) && value.sent.every((text) => typeof text === "string"));
+      return true;
+    case "conversation:resent":
+      return Array.isArray(value.texts) && value.texts.every((text) => typeof text === "string");
     default:
       return false;
   }

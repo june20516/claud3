@@ -34,7 +34,7 @@ const samples: MainToRenderer[] = [
   { channel: "find:result", matches: 3, active: 1 },
   { channel: "panels:state", panels: { personaWidth: 280, personaCollapsed: false } },
   { channel: "conversation:reset" },
-  { channel: "conversation:reset", sent: ["a"] },
+  { channel: "conversation:resent", texts: ["a"] },
 ];
 
 describe("IPC 계약", () => {
@@ -58,7 +58,7 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "window:state", state: { ...state, phase: "error", errorKind: "apiKey" } })).toBe(true);
     expect(isMainToRenderer({ channel: "window:state", state: { ...state, phase: "error", errorKind: "other" } })).toBe(false);
     expect(isMainToRenderer({ channel: "find:result", matches: "3", active: 1 })).toBe(false);
-    expect(isMainToRenderer({ channel: "conversation:reset", sent: [1] })).toBe(false);
+    expect(isMainToRenderer({ channel: "conversation:resent", texts: [1] })).toBe(false);
     expect(isMainToRenderer({ channel: "notice", text: "x", level: "error" })).toBe(false);
     expect(isMainToRenderer({ channel: "ui:open", target: "nowhere" })).toBe(false);
     expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: "280", personaCollapsed: false } })).toBe(false);

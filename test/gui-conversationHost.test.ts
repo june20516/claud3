@@ -343,10 +343,52 @@ describe("createConversationHost", () => {
     ctx.host.send("교체 중 보낸 말", []);
     finish(true);
     await replacing;
-    expect(ctx.of("conversation:reset").at(-1)).toEqual({ channel: "conversation:reset", sent: ["교체 중 보낸 말"] });
+    expect(ctx.messages.slice(-4).map((m) => m.channel)).toContain("conversation:resent");
+    const resetAt = ctx.messages.findLastIndex((m) => m.channel === "conversation:reset");
+    const resentAt = ctx.messages.findLastIndex((m) => m.channel === "conversation:resent");
+    expect(resentAt).toBeGreaterThan(resetAt);
+    expect(ctx.of("conversation:resent")).toEqual([{ channel: "conversation:resent", texts: ["교체 중 보낸 말"] }]);
     // 다음 교체에는 이어지지 않는다
     await ctx.host.replaceSession();
-    expect(ctx.of("conversation:reset").at(-1)).toEqual({ channel: "conversation:reset" });
+    expect(ctx.of("conversation:resent")).toHaveLength(1);
+  });
+
+  it("겹친 교체에서 먼저 끝난 교체가 나중 교체의 모으기를 지우지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const finishers: Array<(value: boolean) => void> = [];
+    ctx.fake.session.replace.mockImplementation(() => new Promise<boolean>((resolve) => finishers.push(resolve)));
+    const first = ctx.host.replaceSession();
+    const second = ctx.host.replaceSession();
+    finishers[0]?.(false);
+    await first;
+    ctx.host.send("두 번째 교체 중", []);
+    finishers[1]?.(true);
+    await second;
+    expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["두 번째 교체 중"]);
+  });
+
+  it("옮기기를 기다리는 동안, 그리고 기록 있는 세션 교체에서도 보낸 말이 history 뒤에 다시 그려진다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    ctx.fake.state.hasRecord = true;
+    const replacing = ctx.host.replaceSession("old");
+    ctx.host.send("옮기는 중 보낸 말", []);
+    await replacing;
+    expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["옮기는 중 보낸 말"]);
+    // reset은 보내지 않는다(history가 갈아 끼운다)
+    expect(ctx.of("conversation:reset")).toHaveLength(1);
+  });
+
+  it("deps.open이 던지면 열기 실패(error phase)로 다룬다", async () => {
+    const ctx = await setup();
+    ctx.deps.open = async () => {
+      throw new Error("열기 폭발");
+    };
+    const host = createConversationHost(ctx.deps);
+    await host.start();
+    expect(host.openFailed).toBe(true);
+    expect(ctx.phases().at(-1)).toBe("error");
   });
 
   it("닫힌 호스트의 늦은 warn은 창으로 보내지 않는다", async () => {

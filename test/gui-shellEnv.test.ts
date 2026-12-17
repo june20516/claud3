@@ -27,7 +27,7 @@ describe("loadLoginShellEnv", () => {
     const result = await loadLoginShellEnv({ shell: "/bin/zsh", run });
     expect(result).toEqual({ env: { PATH: "/a:/b", HOME: "/h" } });
     expect(calls).toEqual([
-      { shell: "/bin/zsh", args: ["-ilc", "printf '\\0__SHELL_ENV__\\0'; env -0; printf '\\0__SHELL_ENV_END__\\0'"], timeoutMs: 5000 },
+      { shell: "/bin/zsh", args: ["-ilc", "printf '\\0__SHELL_ENV__\\0'; env -0 && printf '\\0__SHELL_ENV_END__\\0'"], timeoutMs: 5000 },
     ]);
   });
 
