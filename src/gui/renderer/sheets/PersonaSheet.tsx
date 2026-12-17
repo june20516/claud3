@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { PersonaCard } from "../../shared/ipc.js";
 import { t } from "../messages.js";
+import { isComposing } from "./keys.js";
 
 export interface PersonaSheetProps {
   mode: "here" | "newWindow";
@@ -25,7 +26,7 @@ export function PersonaSheet({ mode, current, personas, onPick, onCreate, onClos
 
   return (
     <div className="sheet" role="dialog" aria-label={t("personaSheetTitle")} data-testid="persona-sheet" tabIndex={-1} ref={ref}
-      onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      onKeyDown={(e) => { if (!isComposing(e) && e.key === "Escape") onClose(); }}>
       <h2>{t("personaSheetTitle")}</h2>
       {allBusy && <p className="sheet-note">{t("allPersonasBusy")}</p>}
       <ul className="sheet-list">

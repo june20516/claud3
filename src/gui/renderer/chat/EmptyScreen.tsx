@@ -1,6 +1,6 @@
 import type { SessionCard } from "../../shared/ipc.js";
 import { t } from "../messages.js";
-import { formatDate } from "../sheets/SessionSheet.js";
+import { SessionItem } from "../sheets/SessionItem.js";
 
 /** 빈 화면에 보이는 최근 세션 수 */
 const RECENT_LIMIT = 8;
@@ -23,12 +23,7 @@ export function EmptyScreen({ sessions, migrating, onOpen, onShowAll, onNewConve
         <ul className="sheet-list">
           {recent.map((s) => (
             <li key={s.sessionId}>
-              <button type="button" className={`sheet-item${s.resumable ? "" : " dimmed"}`} aria-disabled={!s.resumable} title={s.reason}
-                onClick={() => { if (s.resumable) onOpen(s.sessionId); }}>
-                <span className="sheet-name">{s.title}</span>
-                <span className="sheet-summary">{formatDate(s.lastModified)}</span>
-                {s.openInWindow !== undefined && <span className="sheet-badge">{t("busyElsewhere")}</span>}
-              </button>
+              <SessionItem session={s} onOpen={() => onOpen(s.sessionId)} />
             </li>
           ))}
         </ul>

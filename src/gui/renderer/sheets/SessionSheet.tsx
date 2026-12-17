@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { PersonaCard, SessionCard } from "../../shared/ipc.js";
 import { t } from "../messages.js";
+import { isComposing, isControlTarget } from "./keys.js";
+import { SessionItem } from "./SessionItem.js";
 
 export interface SessionSheetProps {
   sessions: SessionCard[];
@@ -15,11 +17,6 @@ export function filterSessions(sessions: SessionCard[], query: string, persona?:
   const needle = query.trim().toLowerCase();
   return sessions.filter((s) =>
     (persona === undefined || s.persona === persona) && s.title.toLowerCase().includes(needle));
-}
-
-/** 시간 문구는 터미널 규칙이 화면 허용 목록에 없어 단순한 날짜로 보인다. */
-export function formatDate(ms: number): string {
-  return new Date(ms).toLocaleDateString("ko-KR");
 }
 
 export function SessionSheet({ sessions, personas, migrating, onOpen, onClose }: SessionSheetProps) {
@@ -40,7 +37,9 @@ export function SessionSheet({ sessions, personas, migrating, onOpen, onClose }:
   };
 
   const onKeyDown = (event: React.KeyboardEvent): void => {
+    if (isComposing(event)) return;
     if (event.key === "Escape") { onClose(); return; }
+    if (isControlTarget(event)) return;
     if (event.key === "ArrowDown") { event.preventDefault(); setIndex(Math.min(active + 1, shown.length - 1)); return; }
     if (event.key === "ArrowUp") { event.preventDefault(); setIndex(Math.max(active - 1, 0)); return; }
     if (event.key === "Enter") {
@@ -66,14 +65,7 @@ export function SessionSheet({ sessions, personas, migrating, onOpen, onClose }:
       <ul className="sheet-list">
         {shown.map((s, i) => (
           <li key={s.sessionId}>
-            <button type="button" aria-disabled={!s.resumable} title={s.reason}
-              className={`sheet-item${i === active ? " selected" : ""}${s.resumable ? "" : " dimmed"}`}
-              onClick={() => open(s, false)}>
-              <span className="sheet-name">{s.title}</span>
-              <span className="sheet-summary">{formatDate(s.lastModified)}</span>
-              {s.openInWindow !== undefined && <span className="sheet-badge">{t("busyElsewhere")}</span>}
-              {!s.resumable && s.reason !== undefined && <span className="sheet-reason">{s.reason}</span>}
-            </button>
+            <SessionItem session={s} selected={i === active} onOpen={() => open(s, false)} />
           </li>
         ))}
       </ul>

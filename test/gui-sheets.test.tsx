@@ -114,3 +114,88 @@ describe("ConfirmStop·CompactPopover", () => {
     expect(onCompact).toHaveBeenCalledWith("요약 위주");
   });
 });
+
+describe("수정 라운드 1", () => {
+  it("(1) 한글 조합 확정 Enter는 세션을 열지 않는다", () => {
+    const onOpen = vi.fn();
+    render(<SessionSheet sessions={[session("1")]} personas={[]} migrating={false} onOpen={onOpen} onClose={vi.fn()} />);
+    fireEvent.keyDown(screen.getByPlaceholderText("제목 검색"), { key: "Enter", isComposing: true });
+    fireEvent.keyDown(screen.getByPlaceholderText("제목 검색"), { key: "Enter", keyCode: 229 });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+  it("(1) 조합 중 Esc는 닫지 않는다(PersonaSheet·CompactPopover)", () => {
+    const onClose = vi.fn();
+    render(<PersonaSheet mode="here" current="a" personas={[persona("a")]} onPick={vi.fn()} onCreate={vi.fn()} onClose={onClose} />);
+    fireEvent.keyDown(screen.getByTestId("persona-sheet"), { key: "Escape", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+    cleanup();
+    render(<CompactPopover busy={false} onCompact={vi.fn()} onClose={onClose} />);
+    fireEvent.keyDown(screen.getByPlaceholderText("압축 지시(선택)"), { key: "Escape", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+  it("(2)(3) 닫기 버튼에서 Enter는 세션을 열지 않고 select의 화살표는 막지 않는다", () => {
+    const onOpen = vi.fn(); const onClose = vi.fn();
+    render(<SessionSheet sessions={[session("1")]} personas={[persona("a")]} migrating={false} onOpen={onOpen} onClose={onClose} />);
+    fireEvent.keyDown(screen.getByText("닫기"), { key: "Enter" });
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("닫기"));
+    expect(onClose).toHaveBeenCalled();
+    const notPrevented = fireEvent.keyDown(screen.getByLabelText("모든 인격"), { key: "ArrowDown" });
+    expect(notPrevented).toBe(true);
+  });
+  it("(6) Esc로 닫고, 검색·인격 select가 목록을 거르고, 이어갈 수 없으면 Enter도 막힌다", () => {
+    const onOpen = vi.fn(); const onClose = vi.fn();
+    const list = [session("1", { title: "사과", persona: "a" }), session("2", { title: "배", persona: "b" }), session("3", { title: "바나나", resumable: false, reason: "없음" })];
+    render(<SessionSheet sessions={list} personas={[persona("a"), persona("b")]} migrating={false} onOpen={onOpen} onClose={onClose} />);
+    const sheet = screen.getByTestId("session-sheet");
+    fireEvent.keyDown(sheet, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+    fireEvent.change(screen.getByPlaceholderText("제목 검색"), { target: { value: "사" } });
+    expect(screen.queryByText("배")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("제목 검색"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("모든 인격"), { target: { value: "b" } });
+    expect(screen.queryByText("사과")).toBeNull();
+    expect(screen.getByText("배")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("모든 인격"), { target: { value: "" } });
+    fireEvent.keyDown(sheet, { key: "ArrowDown" });
+    fireEvent.keyDown(sheet, { key: "ArrowDown" });
+    fireEvent.keyDown(sheet, { key: "Enter" });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+  it("(4) CompactPopover: 마운트 시 포커스, busy에서도 Esc, 빈 지시는 undefined", () => {
+    const onClose = vi.fn(); const onCompact = vi.fn();
+    render(<CompactPopover busy={true} onCompact={onCompact} onClose={onClose} />);
+    const dialog = screen.getByRole("dialog");
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+    cleanup();
+    render(<CompactPopover busy={false} onCompact={onCompact} onClose={onClose} />);
+    fireEvent.change(screen.getByPlaceholderText("압축 지시(선택)"), { target: { value: "  " } });
+    fireEvent.click(screen.getByText("압축"));
+    expect(onCompact).toHaveBeenCalledWith(undefined);
+  });
+  it("(5) EmptyScreen: 이어갈 수 없는 항목은 이유를 보이고 열지 않으며 다른 창 배지를 보인다", () => {
+    const onOpen = vi.fn();
+    const list = [session("x", { resumable: false, reason: "기록이 없어요" }), session("y", { openInWindow: 2 })];
+    render(<EmptyScreen sessions={list} migrating={false} onOpen={onOpen} onShowAll={vi.fn()} onNewConversation={vi.fn()} onCreatePersona={vi.fn()} />);
+    expect(screen.getByText("기록이 없어요")).toBeTruthy();
+    expect(screen.getByText("다른 창에서 대화 중")).toBeTruthy();
+    fireEvent.click(screen.getByText("제목 x"));
+    expect(onOpen).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("제목 y"));
+    expect(onOpen).toHaveBeenCalledWith("y");
+  });
+  it("(7) PersonaSheet Esc 닫기, ConfirmStop Esc 취소와 취소 버튼 초기 포커스", () => {
+    const onClose = vi.fn();
+    render(<PersonaSheet mode="here" current="a" personas={[persona("a")]} onPick={vi.fn()} onCreate={vi.fn()} onClose={onClose} />);
+    fireEvent.keyDown(screen.getByTestId("persona-sheet"), { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+    cleanup();
+    const onCancel = vi.fn();
+    render(<ConfirmStop onConfirm={vi.fn()} onCancel={onCancel} />);
+    expect(document.activeElement).toBe(screen.getByText("취소"));
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    expect(onCancel).toHaveBeenCalled();
+  });
+});
