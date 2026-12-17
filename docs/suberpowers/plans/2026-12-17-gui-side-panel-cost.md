@@ -49,7 +49,7 @@
   - `estimateModelUsageCost(usageByModel: UsageByModel, table?: PriceTable): CostEstimate` (웹 검색 포함, 이유 우선순위 `maxPrice` > `family`)
   - `estimateCostUsd`·`estimateModelUsageCostUsd`는 위 두 함수의 `.usd`를 돌려주는 얇은 함수로 남긴다.
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 ```ts
 it("같은 이름·접두어는 어림이 아니다", () => {
@@ -73,10 +73,10 @@ it("여러 모델이면 maxPrice가 family보다 우선하고 웹 검색을 더�
 
 `maxInputOf`·`maxOf`는 테스트 안에서 `DEFAULT_PRICE_TABLE`로 계산하는 도우미. 계열 판정은 이름에서 `opus`·`sonnet`·`haiku`·`fable`·`mythos` 중 가장 앞에 나온 것.
 
-- [ ] **Step 2:** `npx vitest run test/harness-pricing.test.ts` → FAIL (`estimateCost` 없음)
-- [ ] **Step 3:** 구현. 찾기 순서는 spec 6.3(같은 이름 → 가장 긴 접두어 → 계열 최댓값 → 칸별 최댓값). 지금의 "모르면 Opus 5.5" 대체를 없앤다. 기존 테스트 중 그 대체를 기대하던 것은 새 규칙으로 고친다.
-- [ ] **Step 4:** 같은 명령 → PASS, `npm test` → PASS
-- [ ] **Step 5:** Commit `feat: 가격 어림을 같은 계열·가장 비싼 단가 순서로 바꾸고 이유를 돌려준다`
+- [x] **Step 2:** `npx vitest run test/harness-pricing.test.ts` → FAIL (`estimateCost` 없음)
+- [x] **Step 3:** 구현. 찾기 순서는 spec 6.3(같은 이름 → 가장 긴 접두어 → 계열 최댓값 → 칸별 최댓값). 지금의 "모르면 Opus 5.5" 대체를 없앤다. 기존 테스트 중 그 대체를 기대하던 것은 새 규칙으로 고친다.
+- [x] **Step 4:** 같은 명령 → PASS, `npm test` → PASS
+- [x] **Step 5:** Commit `feat: 가격 어림을 같은 계열·가장 비싼 단가 순서로 바꾸고 이유를 돌려준다`
 
 ### Task 2: 호출 기록 `usageLog`와 `usage.json` 날짜
 
@@ -100,7 +100,7 @@ it("여러 모델이면 maxPrice가 family보다 우선하고 웹 검색을 더�
   - `UsageSnapshot`에 `startedOn?: string`(`YYYY-MM-DD`)
   - `resetStartingCredit(usd: number, today: string, dir?: string): Promise<UsageSnapshot>` — `{ startingCreditUsd: usd, spentUsd: 0, startedOn: today }`, `usd`가 유한한 0 이상이 아니면 던진다.
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 ```ts
 it("달별 파일에 한 줄씩 쓰고 다시 읽는다", async () => { /* 두 줄 쓰고 parseUsageLines로 같은 두 개 */ });
@@ -120,10 +120,10 @@ it("resetStartingCredit은 음수·NaN을 거절한다", async () => {});
 it("onUsageCall 구독자는 기록된 줄을 받는다", async () => {});
 ```
 
-- [ ] **Step 2:** `npx vitest run test/usageLog.test.ts test/usageStore.test.ts` → FAIL
-- [ ] **Step 3:** 구현. `parseSnapshot`이 `startedOn`(날짜 형식만)을 보존하도록 고친다. 줄 검증은 `unknown`에서 좁힌다(`models` 값마다 다섯 칸 숫자).
-- [ ] **Step 4:** PASS, `npm test` PASS
-- [ ] **Step 5:** Commit `feat: 호출 단위 비용 기록과 시작 잔액 날짜를 더한다`
+- [x] **Step 2:** `npx vitest run test/usageLog.test.ts test/usageStore.test.ts` → FAIL
+- [x] **Step 3:** 구현. `parseSnapshot`이 `startedOn`(날짜 형식만)을 보존하도록 고친다. 줄 검증은 `unknown`에서 좁힌다(`models` 값마다 다섯 칸 숫자).
+- [x] **Step 4:** PASS, `npm test` PASS
+- [x] **Step 5:** Commit `feat: 호출 단위 비용 기록과 시작 잔액 날짜를 더한다`
 
 ### Task 3: 모델 호출 `purpose`와 기록 래퍼
 
@@ -140,7 +140,7 @@ it("onUsageCall 구독자는 기록된 줄을 받는다", async () => {});
   - `createRecordingModelClient(inner: ModelClient, ctx: { sessionId: () => string | undefined; record: (call: UsageCall) => void; now?: () => Date }): ModelClient`
   - `noResponseEstimate(request: StructuredRequest): CostEstimate` — 입력 토큰 = `system`·`prompt`·`JSON.stringify(schema)` 글자 수(코드 포인트) 합, 출력 = `maxTokens`, `approx: "noResponse"`.
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 ```ts
 it("성공하면 kind persona·purpose·세션 id·모델 사용량으로 한 줄", async () => {
@@ -157,10 +157,10 @@ it("가격표에 없는 모델의 성공 호출은 approx를 싣는다", async (
 
 anthropic 테스트: `max_tokens`로 끝난 응답의 `ModelCallError.usage`가 응답 토큰과 같은지.
 
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현. 래퍼는 금액을 `inner` 결과의 `costUsd`가 아니라 `estimateCost(request.model, usage)`로 다시 계산해 `approx`를 얻는다(`costUsd`와 같은 값). `record` 예외는 삼킨다. 이 task에서 `purpose` 필수화로 깨지는 호출처 일곱 곳은 Task 4에서 고치므로, 이 task에서는 각 호출처에 해당 `purpose` 값만 넣어 컴파일을 맞춘다: `actions.ts`의 대상 판단 `toneJudge`·행동 반응 `reactionJudge`, `memory/recorder.ts` `memoryRecord`, `relationship/proposal.ts` `stageProposal`, `growth/draft.ts` `growthDraft`, `condition/create.ts` `conditionSheet`, `persona/create.ts` `personaGenerate`, `import/rulebookMerge.ts` `rulebookMerge`. 각 호출처 테스트에 `purpose` 값을 확인하는 단언 하나씩.
-- [ ] **Step 4:** PASS, `npm test`·`npm run typecheck` PASS
-- [ ] **Step 5:** Commit `feat: 모델 호출에 종류를 싣고 모든 호출을 한 줄씩 기록하는 래퍼를 더한다`
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현. 래퍼는 금액을 `inner` 결과의 `costUsd`가 아니라 `estimateCost(request.model, usage)`로 다시 계산해 `approx`를 얻는다(`costUsd`와 같은 값). `record` 예외는 삼킨다. 이 task에서 `purpose` 필수화로 깨지는 호출처 일곱 곳은 Task 4에서 고치므로, 이 task에서는 각 호출처에 해당 `purpose` 값만 넣어 컴파일을 맞춘다: `actions.ts`의 대상 판단 `toneJudge`·행동 반응 `reactionJudge`, `memory/recorder.ts` `memoryRecord`, `relationship/proposal.ts` `stageProposal`, `growth/draft.ts` `growthDraft`, `condition/create.ts` `conditionSheet`, `persona/create.ts` `personaGenerate`, `import/rulebookMerge.ts` `rulebookMerge`. 각 호출처 테스트에 `purpose` 값을 확인하는 단언 하나씩.
+- [x] **Step 4:** PASS, `npm test`·`npm run typecheck` PASS
+- [x] **Step 5:** Commit `feat: 모델 호출에 종류를 싣고 모든 호출을 한 줄씩 기록하는 래퍼를 더한다`
 
 ### Task 4: 인격 쪽 `onCost` 없애고 래퍼로 기록
 
@@ -177,7 +177,7 @@ anthropic 테스트: `max_tokens`로 끝난 응답의 `ModelCallError.usage`가 
   - `PersonaCreatorDeps`: `onCost` 대신 `recordResearch: (models: UsageByModel, usd: number) => void`. `personaCreator`가 `onResearchCost`에 이어 준다. conversation과 GUI `personaCreate.ts`는 이것을 `recordCall({ kind: "personaResearch", sessionId(대화면 그 세션 id, 시작 창이면 없음), … })`로 잇는다.
   - 인격 모듈의 `onCost` 인자·필드는 모두 없앤다(`bootstrap` deps, `createReactionJudge`·`createToneJudge`·`createStageProposalModel`·`createGrowthDraftModel`·`createRecordModel` 등의 둘째 인자).
 
-- [ ] **Step 1: 실패하는 테스트 작성** — `test/app-conversation.test.ts`에:
+- [x] **Step 1: 실패하는 테스트 작성** — `test/app-conversation.test.ts`에:
 
 ```ts
 it("인격 호출은 이 대화의 세션 id로 기록된다", async () => {
@@ -188,10 +188,10 @@ it("인격 만들기 조사는 턴마다 personaResearch 한 줄", async () => {
 
 `createAppServices` 옵션 `modelClient?`는 테스트 주입용으로 남기되(래핑 전 inner), 서비스 밖으로는 래핑한 것만 나간다.
 
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현. 인격 모듈 테스트에서 `onCost` 스파이를 쓰던 단언은 지우고(비용 기록 책임이 래퍼로 옮겨 감), Task 3에서 넣은 `purpose` 단언은 둔다.
-- [ ] **Step 4:** `npm test`·`npm run typecheck` PASS. `rg -n 'onCost|recordUsageInBackground' src` 결과 없음.
-- [ ] **Step 5:** Commit `refactor: 인격 쪽 비용 기록을 모델 호출 기록 래퍼 한 곳으로 모은다`
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현. 인격 모듈 테스트에서 `onCost` 스파이를 쓰던 단언은 지우고(비용 기록 책임이 래퍼로 옮겨 감), Task 3에서 넣은 `purpose` 단언은 둔다.
+- [x] **Step 4:** `npm test`·`npm run typecheck` PASS. `rg -n 'onCost|recordUsageInBackground' src` 결과 없음.
+- [x] **Step 5:** Commit `refactor: 인격 쪽 비용 기록을 모델 호출 기록 래퍼 한 곳으로 모은다`
 
 ### Task 5: 턴 사용량과 턴 기록을 앱 코어로
 
@@ -208,7 +208,7 @@ it("인격 만들기 조사는 턴마다 personaResearch 한 줄", async () => {
   - `openConversation`은 세션 이벤트를 구독해 `turn_result`마다 `recordCall({ kind: "turn", sessionId, models, usd, approx })`. `models`는 `usageByModel`, 없으면 `{ [model]: { ...usage, webSearchRequests: 0 } }`. 금액·이유는 `estimateModelUsageCost(models)`.
   - GUI 호스트의 `afterTurn`은 `addUsage`를 부르지 않는다.
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 ```ts
 it("turn_result는 실행기의 usageByModel을 싣는다", () => {}); // harness-session
@@ -219,10 +219,10 @@ it("usage.json 누적은 턴 금액만큼만 는다(두 번 더하지 않음)", 
 it("터미널 plain은 턴 뒤 usageAfterTurn 스냅숏으로 잔액 줄을 그린다", async () => {});
 ```
 
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현
-- [ ] **Step 4:** `npm test`·`npm run typecheck` PASS. `rg -n 'addUsage\(' src` 결과는 `src/usageLog.ts`·`src/usageStore.ts`만.
-- [ ] **Step 5:** Commit `feat: 턴 비용 기록을 앱 코어로 옮기고 모델별 사용량을 기록한다`
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현
+- [x] **Step 4:** `npm test`·`npm run typecheck` PASS. `rg -n 'addUsage\(' src` 결과는 `src/usageLog.ts`·`src/usageStore.ts`만.
+- [x] **Step 5:** Commit `feat: 턴 비용 기록을 앱 코어로 옮기고 모델별 사용량을 기록한다`
 
 ### Task 6: 비용 집계 `costSummary`
 
@@ -243,7 +243,7 @@ it("터미널 plain은 턴 뒤 usageAfterTurn 스냅숏으로 잔액 줄을 그�
   - `sessionId`가 없거나 줄이 없으면 세션 합계 0, `rows` 빈 배열.
   - 기록 폴더를 읽지 못하면(ENOENT 아닌 오류) `readFailed: true`.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — 임시 폴더에 줄을 써 두고:
+- [x] **Step 1: 실패하는 테스트 작성** — 임시 폴더에 줄을 써 두고:
 
 ```ts
 it("세션·오늘·이번 달 합계와 잔액", async () => {});
@@ -255,10 +255,10 @@ it("지난달 파일의 같은 세션 줄도 세션 합계에 넣는다", async 
 it("깨진 줄 경고는 파일마다 한 번", async () => {});
 ```
 
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현
-- [ ] **Step 4:** PASS
-- [ ] **Step 5:** Commit `feat: 비용 기록을 세션·오늘·이번 달로 집계한다`
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현
+- [x] **Step 4:** PASS
+- [x] **Step 5:** Commit `feat: 비용 기록을 세션·오늘·이번 달로 집계한다`
 
 ### Task 7: IPC 계약·앱 상태 넓히기
 
@@ -283,11 +283,11 @@ it("깨진 줄 경고는 파일마다 한 번", async () => {});
 - `appState.ts`의 `parseAppState`는 새 항목을 항목마다 검증(`sideWidth` 양수, `sideTab` 목록 안, `portrait` 0~1 숫자 둘)하고 틀리면 그 항목만 기본값과 기존 경고 형식.
 - `ipcArgs.ts`: `path`는 비어 있지 않은 문자열, `paths`는 문자열 배열(최대 500), `usd`는 유한한 0 이상.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — `mergeSummaryBlocks`(모르는 id·빠진 id·중복), `parseAppState` 새 항목(깨진 값은 그 항목만 기본), `isMainToRenderer`(두 메시지), 인자 좁히기, 메뉴 항목과 단축키.
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현. preload는 새 invoke 이름만 더하면 된다(목록에서 만든다면 변경 없음).
-- [ ] **Step 4:** `npm test`·`npm run typecheck` PASS (`WindowState` 필드 제거로 깨지는 화면 코드는 상태 줄에서 비용 표시를 잠시 빼서 맞추고, Task 13에서 다시 그린다)
-- [ ] **Step 5:** Commit `feat: 보조 패널·비용·파일 접근 IPC 계약과 앱 상태를 넓힌다`
+- [x] **Step 1: 실패하는 테스트 작성** — `mergeSummaryBlocks`(모르는 id·빠진 id·중복), `parseAppState` 새 항목(깨진 값은 그 항목만 기본), `isMainToRenderer`(두 메시지), 인자 좁히기, 메뉴 항목과 단축키.
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현. preload는 새 invoke 이름만 더하면 된다(목록에서 만든다면 변경 없음).
+- [x] **Step 4:** `npm test`·`npm run typecheck` PASS (`WindowState` 필드 제거로 깨지는 화면 코드는 상태 줄에서 비용 표시를 잠시 빼서 맞추고, Task 13에서 다시 그린다)
+- [x] **Step 5:** Commit `feat: 보조 패널·비용·파일 접근 IPC 계약과 앱 상태를 넓힌다`
 
 ### Task 8: main 파일 접근과 비용·생성물 연결
 
@@ -307,7 +307,7 @@ it("깨진 줄 경고는 파일마다 한 번", async () => {});
   - 호스트: `onUsageCall` 구독, 이 창 세션 id 줄이나 세션 밖 줄을 받으면 1,000ms 모아 `cost:summary`(`brief`). 턴 뒤에도 보낸다. 닫히면 구독 해제.
   - `index.ts`: 새 IPC 메서드를 창의 호스트·`fileAccess`(창 cwd의 프로젝트 루트 `findProjectRoot`)에 잇는다. `setStartingCredit`는 `resetStartingCredit(usd, 오늘)` 뒤 열린 모든 창에 `cost:summary`.
 
-- [ ] **Step 1: 실패하는 테스트 작성**
+- [x] **Step 1: 실패하는 테스트 작성**
 
 ```ts
 it("프로젝트 밖 경로는 거절", async () => {});
@@ -320,10 +320,10 @@ it("있는 파일 Write면 tool:created 없음", () => {});
 it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); // fake timers
 ```
 
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현
-- [ ] **Step 4:** PASS, `npm test`·`npm run typecheck`
-- [ ] **Step 5:** Commit `feat: main에 프로젝트 파일 접근과 생성물 판정·비용 알림을 더한다`
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현
+- [x] **Step 4:** PASS, `npm test`·`npm run typecheck`
+- [x] **Step 5:** Commit `feat: main에 프로젝트 파일 접근과 생성물 판정·비용 알림을 더한다`
 
 ### Task 9: 화면 리듀서 `sidePanelState`
 
@@ -342,11 +342,11 @@ it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); //
   - 도우미: `editedFiles(state): { path: string; count: number; added: number; removed: number; lastAt: number }[]`(최근순), `editsOf(state, path): EditRecord[]`(시각순), `touched(state): { read: Set<string>; edited: Set<string> }`
 - 규칙(spec 4.3·D4): 경로는 `cwd` 기준 절대 경로. Edit·MultiEdit·Write `tool_start`를 `running`으로 넣고, `tool_end` isError면 빼고 아니면 `ok`. `created`는 그 `toolUseId`가 들어오면 그 Write 경로를 `generated`에(이미 있으면 시각만). Read `file_path`, Grep·Glob `path`(있을 때)는 `read`. `todo_update`는 `todos`. `agent_start`·`agent_end`·`agentId` 있는 `tool_start`·`tool_end`는 `agents`. `turn_result`면 `turnOpen` false이고 아직 running인 agent는 `done`. `history`: 상태를 비우고 `tool_call` 항목으로 수정·읽기를 다시 만들며(결과 항목 `tool_result` isError면 뺌), 그 세션에서 앞서 Read·Edit·Write한 적 없는 경로의 Write는 생성물, 마지막 `update_todos` 호출 입력으로 `todos`(입력 모양이 다르면 건너뜀). 서브에이전트는 만들지 않는다.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — 위 규칙마다 하나씩: 실패한 수정 빼기, 서브에이전트 안 수정도 모으기, MultiEdit diff 줄 수, `created` 순서(먼저 와도 뒤에 와도), `history`로 다시 만들기와 생성물 어림, 모양이 다른 입력 건너뛰기, 턴 끝 정리, 부모 agent 들여쓰기 정보.
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현
-- [ ] **Step 4:** PASS
-- [ ] **Step 5:** Commit `feat: 보조 패널 상태를 하네스 이벤트에서 모으는 리듀서를 더한다`
+- [x] **Step 1: 실패하는 테스트 작성** — 위 규칙마다 하나씩: 실패한 수정 빼기, 서브에이전트 안 수정도 모으기, MultiEdit diff 줄 수, `created` 순서(먼저 와도 뒤에 와도), `history`로 다시 만들기와 생성물 어림, 모양이 다른 입력 건너뛰기, 턴 끝 정리, 부모 agent 들여쓰기 정보.
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현
+- [x] **Step 4:** PASS
+- [x] **Step 5:** Commit `feat: 보조 패널 상태를 하네스 이벤트에서 모으는 리듀서를 더한다`
 
 ### Task 10: 보조 패널 틀(탭·폭·접기·다른 곳에서 열기)
 
@@ -366,11 +366,11 @@ it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); //
   - ⌥⌘B·메뉴 `toggleSidePanel` → `sideCollapsed` 뒤집기(저장). 자동 접힘은 저장하지 않는다.
   - `ChatWindow`의 `chatReducer`와 별도로 `useReducer(reduceSide)`를 두고, `session:event`·`tool:created`·`conversation:reset`·계획 카드 요청을 같이 넘긴다.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — `clampSideWidth`·`sideAutoCollapsed` 경계값, 탭 전환과 `sideTab` 저장, 계획 탭 보이기, "아직 없어요", 다른 곳에서 열기 네 경로(상태 줄 비용은 Task 13에서 단언), 접힌 상태에서 열면 펼침, 자동 접힘이 `setPanels`를 부르지 않음, ⌥⌘B.
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현. 탭 머리는 글자 탭 + 선택 탭 밑줄(`--c-accent` 계열 기존 변수), 경계 끌기는 `PersonaPanel`의 끌기 방식과 같게.
-- [ ] **Step 4:** PASS, `npm test`·`npm run typecheck`
-- [ ] **Step 5:** Commit `feat: 대화 창에 보조 패널 틀과 탭 열기 경로를 더한다`
+- [x] **Step 1: 실패하는 테스트 작성** — `clampSideWidth`·`sideAutoCollapsed` 경계값, 탭 전환과 `sideTab` 저장, 계획 탭 보이기, "아직 없어요", 다른 곳에서 열기 네 경로(상태 줄 비용은 Task 13에서 단언), 접힌 상태에서 열면 펼침, 자동 접힘이 `setPanels`를 부르지 않음, ⌥⌘B.
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현. 탭 머리는 글자 탭 + 선택 탭 밑줄(`--c-accent` 계열 기존 변수), 경계 끌기는 `PersonaPanel`의 끌기 방식과 같게.
+- [x] **Step 4:** PASS, `npm test`·`npm run typecheck`
+- [x] **Step 5:** Commit `feat: 대화 창에 보조 패널 틀과 탭 열기 경로를 더한다`
 
 ### Task 11: diff·파일·생성물·작업·계획 탭
 
@@ -384,11 +384,11 @@ it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); //
 - Produces: 각 탭 컴포넌트(`{ state, api, request? }`)
 - 규칙(spec 5.2~5.6): diff 넘기기 "1/3 · 오후 2:14"(시각은 `toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" })`), 처음은 최근 수정, `request.toolUseId`가 있으면 그 수정. 파일 탭 폴더는 펼칠 때 `listDir`, 읽음·고침 점과 상위 폴더 점, "이 세션에서 본 파일만" 토글(모은 경로로 트리), 2,000개 넘으면 "N개 더 있어요". `FileViewer`: 텍스트는 기존 하이라이트, 이미지 미리보기, `hidden`이면 "여기서는 보이지 않아요" + "기본 앱으로 열기", 머리에 "기본 앱으로 열기"·"Finder에서 보기", 실패하면 알림. 생성물 탭은 열 때 `pathsExist`, 없으면 흐리게 "지금은 없어요". 작업 탭: "4개 중 2개 완료", ○◐●, 서브에이전트 들여쓰기·경과 시간(1초 갱신)·펼치면 도구 줄, 진행 중 펼침·끝나면 접힘(사용자가 바꾼 건 유지), `request.agentId`면 그 줄 펼치고 스크롤. 계획 탭: 마크다운.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — 탭마다 핵심 규칙 하나 이상(위 목록), 가짜 `api`.
-- [ ] **Step 2:** FAIL 확인
-- [ ] **Step 3:** 구현
-- [ ] **Step 4:** PASS
-- [ ] **Step 5:** Commit `feat: 보조 패널의 diff·파일·생성물·작업·계획 탭을 그린다`
+- [x] **Step 1: 실패하는 테스트 작성** — 탭마다 핵심 규칙 하나 이상(위 목록), 가짜 `api`.
+- [x] **Step 2:** FAIL 확인
+- [x] **Step 3:** 구현
+- [x] **Step 4:** PASS
+- [x] **Step 5:** Commit `feat: 보조 패널의 diff·파일·생성물·작업·계획 탭을 그린다`
 
 ### Task 12: 요약 탭
 
@@ -401,9 +401,9 @@ it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); //
 - Consumes: Task 7 `summaryBlocks`·`mergeSummaryBlocks`, Task 9 도우미, Task 13의 `CostBrief`(prop으로 받음, 없으면 비용 블록은 "아직 없어요")
 - 규칙(spec 5.1): 블록 내용(diff 파일 수와 최근 3개·+/−, 작업 진행 중 할 일과 일하는 서브에이전트, 비용 두 줄, 생성물 개수와 최근 3개, 파일 본 수, 계획 첫 3줄), 제목 줄 접기·"크게 보기", 제목 줄 끌어 순서 바꾸기(HTML 드래그 앤 드롭), 키보드 ⌥↑·⌥↓, 바뀌면 `onPanels(…, true)`, 빈 블록은 "아직 없어요"와 낮은 높이.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — 접기 저장, ⌥↓로 순서 바꿈 저장, 끌어 놓기(dragstart/drop 이벤트) 저장, "크게 보기"가 그 탭을 엶, 빈 블록.
-- [ ] **Step 2–4:** FAIL → 구현 → PASS
-- [ ] **Step 5:** Commit `feat: 보조 패널 요약 탭 블록과 순서 기억을 더한다`
+- [x] **Step 1: 실패하는 테스트 작성** — 접기 저장, ⌥↓로 순서 바꿈 저장, 끌어 놓기(dragstart/drop 이벤트) 저장, "크게 보기"가 그 탭을 엶, 빈 블록.
+- [x] **Step 2–4:** FAIL → 구현 → PASS
+- [x] **Step 5:** Commit `feat: 보조 패널 요약 탭 블록과 순서 기억을 더한다`
 
 ### Task 13: 비용 탭과 상태 줄
 
@@ -421,9 +421,9 @@ it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); //
   - 턴 목록: 시각·모델(여럿이면 "모델 N개", 펼치면 모델별)·보낸·받은 토큰(`formatTokenCount`와 같은 모양으로 화면 쪽에 따로 둔 함수)·금액, "인격 호출 N건 ≈ $" 펼치면 종류별(종류 이름 문구: 대상 판단·행동 반응·기억 기록·단계 서술·성장 초안·컨디션 시트·인격 만들기 생성). 어림 줄 `title` 문구 세 가지는 spec 6.6 그대로.
   - 시작 잔액 시트: 금액 입력, "오늘부터 다시 셉니다", 0 미만·숫자 아님은 저장 버튼 비활성과 안내, 저장 실패면 시트 안에 이유.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — 상태 줄 `≈`·툴팁·누르면 비용 탭, 세 줄·안내 줄, 시작 날짜 모름, 어림 툴팁 세 문구, 인격 호출 묶음 펼치기, 시트 검증·실패 유지, `readFailed` 문구.
-- [ ] **Step 2–4:** FAIL → 구현 → PASS
-- [ ] **Step 5:** Commit `feat: 비용 탭과 상태 줄 추정 금액을 그린다`
+- [x] **Step 1: 실패하는 테스트 작성** — 상태 줄 `≈`·툴팁·누르면 비용 탭, 세 줄·안내 줄, 시작 날짜 모름, 어림 툴팁 세 문구, 인격 호출 묶음 펼치기, 시트 검증·실패 유지, `readFailed` 문구.
+- [x] **Step 2–4:** FAIL → 구현 → PASS
+- [x] **Step 5:** Commit `feat: 비용 탭과 상태 줄 추정 금액을 그린다`
 
 ### Task 14: SD 작업장과 서브에이전트 배지
 
@@ -441,9 +441,9 @@ it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); //
   - `SdCharacter`: `{ shape, number?, label, mood }`, CSS 클래스 `sd-shape-<n>`·`sd-<mood>`, 흔들림 1.2s 주기(`@media (prefers-reduced-motion: reduce)`에서 끔).
   - 접힌 초상화에 배지 "서브에이전트 N명 일하는 중"(진행 중 수), 누르면 작업 탭. 패널이 접힌 동안 작업장 띠는 그리지 않는다.
 
-- [ ] **Step 1: 실패하는 테스트 작성** — 모양 순환·번호, 16자 자르기, 끝남·실패 표정, 2초 뒤 사라짐(fake timers), 턴 끝(`turn_result`)에 남은 캐릭터 정리(Task 9 리듀서가 done으로 바꿈 → 2초 뒤 사라짐), 누르면 작업 탭 요청, 배지 수.
-- [ ] **Step 2–4:** FAIL → 구현 → PASS
-- [ ] **Step 5:** Commit `feat: 서브에이전트를 SD 캐릭터로 보이는 작업장과 배지를 더한다`
+- [x] **Step 1: 실패하는 테스트 작성** — 모양 순환·번호, 16자 자르기, 끝남·실패 표정, 2초 뒤 사라짐(fake timers), 턴 끝(`turn_result`)에 남은 캐릭터 정리(Task 9 리듀서가 done으로 바꿈 → 2초 뒤 사라짐), 누르면 작업 탭 요청, 배지 수.
+- [x] **Step 2–4:** FAIL → 구현 → PASS
+- [x] **Step 5:** Commit `feat: 서브에이전트를 SD 캐릭터로 보이는 작업장과 배지를 더한다`
 
 ### Task 15: 떠 있는 초상화 끌기와 자석
 
@@ -463,9 +463,9 @@ it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); //
   - `clampInto(pos, area, size)`, `toRatio(pos, area, size): { x; y }`(0~1, 이동 가능 범위 기준), `fromRatio(ratio, area, size)`
 - `FloatingPortrait`: 포인터 끌기(`pointerdown`/`move`/`up`, 창 밖으로 못 나감), 놓으면 붙는 자리면 `SNAP_MS` 미끄러짐(CSS transition, reduced-motion이면 없음), 위치는 놓을 때 `toRatio`로 저장, 창 크기가 바뀌면 `fromRatio`로 다시 놓고 `clampInto`. 한 번 누르기 = 말풍선 토글, 두 번 = 패널 펼치기. 키보드: 화살표 16px, ⇧+화살표는 그 방향의 다음 붙는 자리, Enter 펼치기. 끄는 중 붙을 자리에 헤어라인 표시(`data-testid="snap-hint"`).
 
-- [ ] **Step 1: 실패하는 테스트 작성** — `snapPoints` 개수와 영역 안, 24px 경계(24 당김·25 안 당김), ⌥ 무시, `clampInto`(영역을 줄였을 때), 비율 왕복, 컴포넌트: 화살표 이동 저장, ⇧→ 다음 자리, Enter 펼침, 두 번 누르기, 끌기 중 힌트.
-- [ ] **Step 2–4:** FAIL → 구현 → PASS
-- [ ] **Step 5:** Commit `feat: 떠 있는 초상화를 끌어 옮기고 붙는 자리에 끌려가게 한다`
+- [x] **Step 1: 실패하는 테스트 작성** — `snapPoints` 개수와 영역 안, 24px 경계(24 당김·25 안 당김), ⌥ 무시, `clampInto`(영역을 줄였을 때), 비율 왕복, 컴포넌트: 화살표 이동 저장, ⇧→ 다음 자리, Enter 펼침, 두 번 누르기, 끌기 중 힌트.
+- [x] **Step 2–4:** FAIL → 구현 → PASS
+- [x] **Step 5:** Commit `feat: 떠 있는 초상화를 끌어 옮기고 붙는 자리에 끌려가게 한다`
 
 ### Task 16: probe와 문서
 
@@ -473,8 +473,8 @@ it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {}); //
 - Modify: `docs/suberpowers/notes/probe-results.md`, `CLAUDE.md`, `README.md`, `docs/roadmap.md`, 이 plan의 체크박스
 - (버릴 스크립트는 scratchpad에)
 
-- [ ] **Step 1: probe** — spec 13절: 가짜가 아닌 SDK 실행기의 이벤트 순서를 확인하는 버릴 스크립트로, 실제 API 호출 없이 확인할 수 없으면 기존 `src/runner/claudeSdk/events.ts`의 매핑(assistant 메시지 → `tool_start`, user 메시지의 도구 결과 → `tool_end`)과 SDK가 assistant 메시지를 낸 뒤 도구를 실행한다는 문서 근거를 적는다. 실제 실행 확인은 사용자 확인 목록에 "새 파일을 만든 Write가 생성물 탭에 보이는지"로 남긴다. 결과를 `probe-results.md`에 적는다.
-- [ ] **Step 2: 사용자 확인 목록** — `probe-results.md`에 "spec 3b-1 사용자 확인": 보조 패널 끌기·⌥⌘B·자동 접힘, 탭 네 경로, 파일 트리와 Finder·기본 앱 열기, 생성물, 비용 탭 합계가 턴마다 느는지, 시작 잔액 바꾸기, SD 작업장 흔들림·사라짐, 초상화 끌기와 자석 느낌·⌥, 창 크기 바꾼 뒤 초상화 위치, 다크 모드에서 색.
-- [ ] **Step 3: 문서** — CLAUDE.md 구조 표(`src/usageLog.ts`, `src/app/recordingModelClient.ts`, `src/gui/main/fileAccess.ts`·`costSummary.ts`, `src/gui/renderer/side/`·`persona/`, `pricing.ts` 설명 갱신, `usageStore.ts`의 `startedOn`, `turn_result.usageByModel`, `AppServices.modelClientFor`·`recordCall`, `onCost` 언급 제거), README(비용 기록 파일 위치), `docs/roadmap.md`(3b-1 구현 완료, 다음 3b-2).
-- [ ] **Step 4:** `npm test`·`npm run typecheck` PASS
-- [ ] **Step 5:** Commit `docs: spec 3b-1 구현을 구조 표·README·로드맵·사용자 확인 목록에 반영한다`
+- [x] **Step 1: probe** — spec 13절: 가짜가 아닌 SDK 실행기의 이벤트 순서를 확인하는 버릴 스크립트로, 실제 API 호출 없이 확인할 수 없으면 기존 `src/runner/claudeSdk/events.ts`의 매핑(assistant 메시지 → `tool_start`, user 메시지의 도구 결과 → `tool_end`)과 SDK가 assistant 메시지를 낸 뒤 도구를 실행한다는 문서 근거를 적는다. 실제 실행 확인은 사용자 확인 목록에 "새 파일을 만든 Write가 생성물 탭에 보이는지"로 남긴다. 결과를 `probe-results.md`에 적는다.
+- [x] **Step 2: 사용자 확인 목록** — `probe-results.md`에 "spec 3b-1 사용자 확인": 보조 패널 끌기·⌥⌘B·자동 접힘, 탭 네 경로, 파일 트리와 Finder·기본 앱 열기, 생성물, 비용 탭 합계가 턴마다 느는지, 시작 잔액 바꾸기, SD 작업장 흔들림·사라짐, 초상화 끌기와 자석 느낌·⌥, 창 크기 바꾼 뒤 초상화 위치, 다크 모드에서 색.
+- [x] **Step 3: 문서** — CLAUDE.md 구조 표(`src/usageLog.ts`, `src/app/recordingModelClient.ts`, `src/gui/main/fileAccess.ts`·`costSummary.ts`, `src/gui/renderer/side/`·`persona/`, `pricing.ts` 설명 갱신, `usageStore.ts`의 `startedOn`, `turn_result.usageByModel`, `AppServices.modelClientFor`·`recordCall`, `onCost` 언급 제거), README(비용 기록 파일 위치), `docs/roadmap.md`(3b-1 구현 완료, 다음 3b-2).
+- [x] **Step 4:** `npm test`·`npm run typecheck` PASS
+- [x] **Step 5:** Commit `docs: spec 3b-1 구현을 구조 표·README·로드맵·사용자 확인 목록에 반영한다`
