@@ -71,12 +71,17 @@ function stringField(input: Record<string, unknown>, key: string): string | unde
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-function addRead(state: SidePanelState, name: string, input: Record<string, unknown>): SidePanelState {
+/** 읽기 도구(Read·Grep·Glob)가 본 경로. 경로 입력이 없으면 undefined. */
+function readPathOf(cwd: string, name: string, input: Record<string, unknown>): string | undefined {
   const raw = name === "Read" ? stringField(input, "file_path") : name === "Grep" || name === "Glob" ? stringField(input, "path") : undefined;
-  if (raw === undefined) {
+  return raw === undefined ? undefined : resolvePath(cwd, raw);
+}
+
+function addRead(state: SidePanelState, name: string, input: Record<string, unknown>): SidePanelState {
+  const path = readPathOf(state.cwd, name, input);
+  if (path === undefined) {
     return state;
   }
-  const path = resolvePath(state.cwd, raw);
   return state.read.includes(path) ? state : { ...state, read: [...state.read, path] };
 }
 
@@ -133,12 +138,16 @@ function endTool(state: SidePanelState, toolUseId: string, isError: boolean, age
   if (edit === undefined) {
     return next;
   }
+  const wasCreated = next.createdIds.includes(toolUseId);
+  const createdIds = next.createdIds.filter((id) => id !== toolUseId);
   if (!isError) {
-    return { ...next, edits: next.edits.map((e) => (e.toolUseId === toolUseId ? { ...e, status: "ok" } : e)) };
+    return { ...next, createdIds, edits: next.edits.map((e) => (e.toolUseId === toolUseId ? { ...e, status: "ok" } : e)) };
   }
   const edits = next.edits.filter((e) => e.toolUseId !== toolUseId);
-  const generated = next.createdIds.includes(toolUseId) ? next.generated.filter((g) => g.path !== edit.path) : next.generated;
-  return { ...next, edits, generated };
+  // 같은 경로에 앞서 성공한 Write가 남아 있으면 그 생성물은 둔다
+  const keep = edits.some((e) => e.path === edit.path && e.tool === "Write" && e.status === "ok");
+  const generated = wasCreated && !keep ? next.generated.filter((g) => g.path !== edit.path) : next.generated;
+  return { ...next, createdIds, edits, generated };
 }
 
 function parseTodos(input: unknown): SidePanelState["todos"] | undefined {
@@ -192,12 +201,10 @@ function fromHistory(cwd: string, entries: RecordEntry[]): SidePanelState {
       };
       continue;
     }
-    const before = state.read;
     state = addRead(state, entry.name, input);
-    if (state.read !== before) {
-      seen.add(state.read[state.read.length - 1] as string);
-    } else if (entry.name === "Read" && stringField(input, "file_path") !== undefined) {
-      seen.add(resolvePath(cwd, stringField(input, "file_path") as string));
+    const readPath = readPathOf(cwd, entry.name, input);
+    if (readPath !== undefined) {
+      seen.add(readPath);
     }
   }
   return { ...state, todos };
@@ -255,11 +262,13 @@ export function reduceSide(state: SidePanelState, action: SideAction): SidePanel
     case "event":
       return reduceEvent(state, action.event, action.at);
     case "created": {
-      const next = state.createdIds.includes(action.toolUseId)
-        ? state
-        : { ...state, createdIds: [...state.createdIds, action.toolUseId] };
-      const edit = next.edits.find((e) => e.toolUseId === action.toolUseId && e.tool === "Write");
-      return edit === undefined ? next : { ...next, generated: addGenerated(next.generated, edit.path, edit.at) };
+      const edit = state.edits.find((e) => e.toolUseId === action.toolUseId && e.tool === "Write");
+      if (edit !== undefined) {
+        // 이미 시작된 Write면 바로 넣는다. 끝난 뒤에 온 알림은 기억하지 않는다
+        const next = edit.status === "running" ? { ...state, createdIds: [...state.createdIds, action.toolUseId] } : state;
+        return { ...next, generated: addGenerated(state.generated, edit.path, edit.at) };
+      }
+      return state.createdIds.includes(action.toolUseId) ? state : { ...state, createdIds: [...state.createdIds, action.toolUseId] };
     }
     case "plan":
       return { ...state, plan: action.text };

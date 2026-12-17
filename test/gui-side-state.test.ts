@@ -178,4 +178,90 @@ describe("sidePanelState", () => {
     expect(s.read).toHaveLength(1);
     expect(reduceSide(s, { type: "reset" })).toEqual(initialSideState("/q"));
   });
+
+  it("실패한 Write는 같은 경로의 앞선 성공 생성물을 지우지 않는다", () => {
+    const s = run([
+      { type: "created", toolUseId: "w1" },
+      ev(toolStart("w1", "Write", { file_path: "/p/new.ts", content: "x" }), 1),
+      ev(toolEnd("w1")),
+      { type: "created", toolUseId: "w2" },
+      ev(toolStart("w2", "Write", { file_path: "/p/new.ts", content: "y" }), 2),
+      ev(toolEnd("w2", true)),
+    ]);
+    expect(s.generated.map((g) => g.path)).toEqual(["/p/new.ts"]);
+  });
+
+  it("createdIds는 끝나면 비고, 끝난 뒤의 created는 기억하지 않는다", () => {
+    const a = run([
+      { type: "created", toolUseId: "w" },
+      ev(toolStart("w", "Write", { file_path: "/p/n.ts", content: "x" })),
+      ev(toolEnd("w")),
+    ]);
+    expect(a.createdIds).toEqual([]);
+    const b = run([
+      ev(toolStart("w", "Write", { file_path: "/p/n.ts", content: "x" })),
+      ev(toolEnd("w")),
+      { type: "created", toolUseId: "w" },
+    ]);
+    expect(b.createdIds).toEqual([]);
+    expect(b.generated).toHaveLength(1);
+    expect(reduceSide(a, ev({ type: "history", entries: [] })).createdIds).toEqual([]);
+  });
+
+  it("실시간 이벤트와 history로 만든 상태가 같다", () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const t = Date.parse(at);
+    const todo = { items: [{ text: "a", status: "done" }] };
+    const live = run([
+      ev(toolStart("r", "Read", { file_path: "/p/r.ts" }), t),
+      ev(toolEnd("r"), t),
+      ev(toolStart("e", "Edit", { file_path: "/p/r.ts", old_string: "a", new_string: "b" }), t),
+      ev(toolEnd("e"), t),
+      ev(toolStart("w", "Write", { file_path: "/p/w.ts", content: "x" }), t),
+      ev(toolEnd("w"), t),
+      ev(toolStart("f", "Edit", { file_path: "/p/f.ts", old_string: "a", new_string: "b" }), t),
+      ev(toolEnd("f", true), t),
+      ev(toolStart("t", "update_todos", todo), t),
+      ev({ type: "todo_update", items: [{ text: "a", status: "done" }] }, t),
+    ]);
+    const call = (id: string, name: string, input: Record<string, unknown>): RecordEntry => ({ id, at, type: "tool_call", toolUseId: id, name, input });
+    const entries: RecordEntry[] = [
+      call("r", "Read", { file_path: "/p/r.ts" }),
+      call("e", "Edit", { file_path: "/p/r.ts", old_string: "a", new_string: "b" }),
+      call("w", "Write", { file_path: "/p/w.ts", content: "x" }),
+      call("f", "Edit", { file_path: "/p/f.ts", old_string: "a", new_string: "b" }),
+      { id: "fr", at, type: "tool_result", toolUseId: "f", isError: true, text: "x" },
+      call("t", "update_todos", todo),
+    ];
+    const replay = run([ev({ type: "history", entries })]);
+    const pick = (s: SidePanelState) => ({
+      edits: s.edits.map((e) => [e.path, e.status, e.tool]),
+      read: s.read,
+      todos: s.todos,
+    });
+    expect(pick(replay)).toEqual(pick(live));
+  });
+
+  it("입력 상태를 바꾸지 않는다", () => {
+    const start = run([
+      ev(toolStart("a", "Edit", { file_path: "/p/x.ts", old_string: "a", new_string: "b" })),
+      ev({ type: "agent_start", agentId: "g", description: "d", agentType: "x" }),
+    ]);
+    const copy = structuredClone(start);
+    const actions: SideAction[] = [
+      ev(toolEnd("a")),
+      ev({ type: "agent_end", agentId: "g", isError: false }),
+      { type: "created", toolUseId: "a" },
+      { type: "plan", text: "p" },
+      ev({ type: "history", entries: [] }),
+    ];
+    for (const action of actions) {
+      reduceSide(start, action);
+    }
+    expect(start).toEqual(copy);
+  });
+
+  it("path 없는 Grep은 read에 넣지 않는다", () => {
+    expect(run([ev(toolStart("g", "Grep", { pattern: "x" }))]).read).toEqual([]);
+  });
 });
