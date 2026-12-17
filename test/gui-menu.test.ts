@@ -13,6 +13,7 @@ function fakeActions(): MenuActions {
     focusInput: vi.fn(),
     find: vi.fn(),
     toggleShowThinking: vi.fn(),
+    setTheme: vi.fn(),
     zoom: vi.fn(),
   };
 }
@@ -35,7 +36,7 @@ function click(item: MenuItemConstructorOptions): void {
 
 describe("buildMenuTemplate", () => {
   it("단축키는 정해진 목록과 정확히 같다(⌘,·⌥⌘B·⇧⌘M 없음)", () => {
-    const template = buildMenuTemplate({ productName: "앱", showThinking: true, actions: fakeActions() });
+    const template = buildMenuTemplate({ productName: "앱", showThinking: true, theme: "system", actions: fakeActions() });
     const accelerators = flatten(template).flatMap((item) => (item.accelerator === undefined ? [] : [String(item.accelerator)]));
     expect(new Set(accelerators)).toEqual(
       new Set([
@@ -47,22 +48,36 @@ describe("buildMenuTemplate", () => {
   });
 
   it("첫 메뉴 이름은 제품 이름", () => {
-    const template = buildMenuTemplate({ productName: "앱이름", showThinking: true, actions: fakeActions() });
+    const template = buildMenuTemplate({ productName: "앱이름", showThinking: true, theme: "system", actions: fakeActions() });
     expect(template[0]?.label).toBe("앱이름");
   });
 
   it.each([true, false])("혼잣말 보이기는 checkbox이고 checked=%s, 누르면 toggleShowThinking 1회", (showThinking) => {
     const actions = fakeActions();
-    const item = findByLabel(buildMenuTemplate({ productName: "앱", showThinking, actions }), "혼잣말 보이기");
+    const item = findByLabel(buildMenuTemplate({ productName: "앱", showThinking, theme: "system", actions }), "혼잣말 보이기");
     expect(item.type).toBe("checkbox");
     expect(item.checked).toBe(showThinking);
     click(item);
     expect(actions.toggleShowThinking).toHaveBeenCalledTimes(1);
   });
 
+  it.each([["system", "시스템 설정 따르기"], ["light", "밝게"], ["dark", "어둡게"]] as const)(
+    "화면 밝기: theme=%s이면 %s만 checked인 radio이고 항목마다 setTheme에 값을 넘긴다",
+    (theme, checkedLabel) => {
+      const actions = fakeActions();
+      const template = buildMenuTemplate({ productName: "앱", showThinking: true, theme, actions });
+      const parent = findByLabel(template, "화면 밝기");
+      const items = parent.submenu as MenuItemConstructorOptions[];
+      expect(items.map((item) => item.type)).toEqual(["radio", "radio", "radio"]);
+      expect(items.filter((item) => item.checked === true).map((item) => item.label)).toEqual([checkedLabel]);
+      for (const item of items) click(item);
+      expect(vi.mocked(actions.setTheme).mock.calls).toEqual([["system"], ["light"], ["dark"]]);
+    },
+  );
+
   it("각 항목이 맞는 동작을 부른다", () => {
     const actions = fakeActions();
-    const template = buildMenuTemplate({ productName: "앱", showThinking: true, actions });
+    const template = buildMenuTemplate({ productName: "앱", showThinking: true, theme: "system", actions });
     const byAccelerator = (accelerator: string): MenuItemConstructorOptions => {
       const found = flatten(template).find((item) => item.accelerator === accelerator);
       if (found === undefined) throw new Error(accelerator);

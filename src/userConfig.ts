@@ -10,6 +10,15 @@ import { configDir } from "./usageStore.js";
 
 const CONFIG_FILE_NAME = "config.json";
 
+/** GUI 화면 밝기. `system`은 운영체제 설정을 따른다. */
+export type GuiTheme = "system" | "light" | "dark";
+
+const GUI_THEMES: readonly GuiTheme[] = ["system", "light", "dark"];
+
+function isGuiTheme(value: unknown): value is GuiTheme {
+  return GUI_THEMES.some((theme) => theme === value);
+}
+
 /** claud3 전용 설정. Claude Code 설정(~/.claude)과 따로 둔다. */
 export interface UserConfig {
   /** 시작 권한 모드. --permission-mode가 있으면 그쪽이 우선한다. */
@@ -20,6 +29,8 @@ export interface UserConfig {
   rulebookNames?: string[];
   /** GUI에서 모델의 생각 요약을 혼잣말로 보일지. 읽는 쪽 기본값은 true(`config.showThinking ?? true`). */
   showThinking?: boolean;
+  /** GUI 화면 밝기. 읽는 쪽 기본값은 `system`(`config.guiTheme ?? "system"`). */
+  guiTheme?: GuiTheme;
 }
 
 export interface UserConfigResult {
@@ -76,6 +87,13 @@ export async function readUserConfig(dir: string = configDir()): Promise<UserCon
       config.showThinking = record.showThinking;
     } else {
       warnings.push(`${filePath}: showThinking 값을 무시했습니다: ${JSON.stringify(record.showThinking)}`);
+    }
+  }
+  if (record.guiTheme !== undefined) {
+    if (isGuiTheme(record.guiTheme)) {
+      config.guiTheme = record.guiTheme;
+    } else {
+      warnings.push(`${filePath}: guiTheme 값을 무시했습니다: ${JSON.stringify(record.guiTheme)}`);
     }
   }
   return { config, warnings };

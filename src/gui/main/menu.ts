@@ -1,5 +1,6 @@
 // 앱 메뉴 템플릿(순수). Electron 값은 쓰지 않고 타입만 가져온다. Menu.buildFromTemplate는 index.ts가 부른다.
 import type { MenuItemConstructorOptions } from "electron";
+import type { GuiTheme } from "../../userConfig.js";
 import type { MainToRenderer, UiOpenTarget } from "../shared/ipc.js";
 
 export interface MenuActions {
@@ -12,6 +13,7 @@ export interface MenuActions {
   focusInput(): void;
   find(): void;
   toggleShowThinking(): void;
+  setTheme(theme: GuiTheme): void;
   zoom(dir: "in" | "out" | "reset"): void;
 }
 
@@ -31,9 +33,16 @@ export function menuActionToMessage(action: UiMenuAction): MainToRenderer {
   return { channel: "ui:open", target: UI_TARGETS[action] };
 }
 
+const THEME_CHOICES: readonly { theme: GuiTheme; label: string }[] = [
+  { theme: "system", label: "시스템 설정 따르기" },
+  { theme: "light", label: "밝게" },
+  { theme: "dark", label: "어둡게" },
+];
+
 export function buildMenuTemplate(params: {
   productName: string;
   showThinking: boolean;
+  theme: GuiTheme;
   actions: MenuActions;
 }): MenuItemConstructorOptions[] {
   const { actions } = params;
@@ -83,6 +92,15 @@ export function buildMenuTemplate(params: {
         { label: "인격 패널", accelerator: "CmdOrCtrl+B", click: () => actions.togglePersonaPanel() },
         { label: "입력창으로", accelerator: "CmdOrCtrl+L", click: () => actions.focusInput() },
         { label: "혼잣말 보이기", type: "checkbox", checked: params.showThinking, click: () => actions.toggleShowThinking() },
+        {
+          label: "화면 밝기",
+          submenu: THEME_CHOICES.map(({ theme, label }) => ({
+            label,
+            type: "radio" as const,
+            checked: params.theme === theme,
+            click: () => actions.setTheme(theme),
+          })),
+        },
         { type: "separator" },
         { label: "글자 크게", accelerator: "CmdOrCtrl+Plus", click: () => actions.zoom("in") },
         { label: "글자 작게", accelerator: "CmdOrCtrl+-", click: () => actions.zoom("out") },

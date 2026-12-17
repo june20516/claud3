@@ -71,6 +71,19 @@ describe("readUserConfig", () => {
     });
   });
 
+  it("guiTheme 문자열 값을 그대로 읽는다", async () => {
+    await writeConfig(JSON.stringify({ guiTheme: "dark" }));
+    expect(await readUserConfig(dir)).toEqual({ config: { guiTheme: "dark" }, warnings: [] });
+  });
+
+  it.each([[3, "3"], ["blue", '"blue"']])("guiTheme %j는 경고 하나를 내고 키를 넣지 않는다", async (value, shown) => {
+    await writeConfig(JSON.stringify({ guiTheme: value }));
+    expect(await readUserConfig(dir)).toEqual({
+      config: {},
+      warnings: [`${join(dir, "config.json")}: guiTheme 값을 무시했습니다: ${shown}`],
+    });
+  });
+
   it("writeUserConfig({ showThinking })는 다른 키를 보존한다", async () => {
     await writeConfig(JSON.stringify({ permissionMode: "plan", holidays: ["2026-12-25"] }));
     await writeUserConfig({ showThinking: false }, dir);

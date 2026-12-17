@@ -1,5 +1,5 @@
 // Electron main: 앱 수명·창·메뉴·IPC를 조립한다. 대화 하나는 창마다 대화 호스트(conversationHost.ts)가 맡는다.
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, type OpenDialogOptions, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, type OpenDialogOptions, type WebContents } from "electron";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { listPersonas, loadProfile } from "../../persona/store.js";
 import { CLAUDE_SDK_RUNNER_ID } from "../../runner/claudeSdk/runner.js";
 import { SESSION_LIST_LIMIT } from "../../sessionList.js";
 import { configDir } from "../../usageStore.js";
-import { readUserConfig, writeUserConfig } from "../../userConfig.js";
+import { readUserConfig, writeUserConfig, type GuiTheme } from "../../userConfig.js";
 import { readWorkspaceInfo } from "../../workspaceInfo.js";
 import {
   INVOKE_CHANNELS,
@@ -104,6 +104,7 @@ const entries = new Map<number, Entry>();
 
 let services: AppServices | undefined;
 let showThinking = true;
+let guiTheme: GuiTheme = "system";
 /** 종료를 시작함(대화를 닫는 중) */
 let quitting = false;
 /** 대화를 다 닫고 옮기기를 기다렸음 — 이제 정말 끝낸다 */
@@ -705,6 +706,18 @@ async function toggleShowThinking(): Promise<void> {
   rebuildMenu();
 }
 
+/** 화면 밝기를 바꾼다. nativeTheme이 렌더러의 prefers-color-scheme을 따라 바꾼다. 저장이 실패해도 이번 실행에는 적용한다 */
+async function setTheme(theme: GuiTheme): Promise<void> {
+  guiTheme = theme;
+  nativeTheme.themeSource = theme;
+  try {
+    await writeUserConfig({ guiTheme: theme }, configRoot);
+  } catch (error) {
+    warn(`${SETTINGS_WRITE_FAILED_MESSAGE}: ${errorText(error)}`);
+  }
+  rebuildMenu();
+}
+
 function zoom(dir: "in" | "out" | "reset"): void {
   const contents = focusedWindow()?.webContents;
   if (contents === undefined) return;
@@ -716,6 +729,7 @@ function rebuildMenu(): void {
   const template = buildMenuTemplate({
     productName: productName(app),
     showThinking,
+    theme: guiTheme,
     actions: {
       newConversation: () => sendToFocused("newConversation"),
       newWindow: () => sendToFocused("newWindow"),
@@ -726,6 +740,7 @@ function rebuildMenu(): void {
       focusInput: () => sendToFocused("focusInput"),
       find: () => sendToFocused("find"),
       toggleShowThinking: () => void toggleShowThinking(),
+      setTheme: (theme) => void setTheme(theme),
       zoom,
     },
   });
@@ -770,6 +785,8 @@ function loadServices(): Promise<void> {
     }
     services = result.services;
     showThinking = result.config.showThinking ?? true;
+    guiTheme = result.config.guiTheme ?? "system";
+    nativeTheme.themeSource = guiTheme;
     for (const warning of result.warnings) warn(warning);
     void result.services.migration.done.then(postStartStates);
     await prepareServices(result.services);
