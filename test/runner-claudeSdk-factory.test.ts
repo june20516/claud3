@@ -1,10 +1,13 @@
+import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
+import type { RunnerOpenParams } from "../src/harness/runner.js";
 import {
   buildBaseOptions,
   buildResearchOptions,
   createChatSdkRunner,
   createResearchSdkRunner,
 } from "../src/runner/claudeSdk/factory.js";
+import type { QueryFn } from "../src/runner/claudeSdk/runner.js";
 
 describe("buildBaseOptions", () => {
   it("Claude Code 설정을 읽지 않고(settingSources 빈 목록) includePartialMessages를 설정", () => {
@@ -53,5 +56,45 @@ describe("실행기 팩토리", () => {
     };
     expect(createChatSdkRunner({ apiKey: "sk-test", queryFn }).id).toBe("claude-sdk");
     expect(createResearchSdkRunner({ apiKey: "sk-test", queryFn }).id).toBe("claude-sdk");
+  });
+});
+
+describe("claudeExecutablePath", () => {
+  /** 실행기를 열어 queryFn에 실제로 넘어간 옵션을 잡는다. 잡은 뒤에는 던져 연결을 끝낸다. */
+  function capturedOptions(create: typeof createChatSdkRunner, claudeExecutablePath?: string): Options {
+    let captured: Options | undefined;
+    const queryFn: QueryFn = ({ options }) => {
+      captured = options;
+      throw new Error("옵션만 잡는다");
+    };
+    const runner = create({
+      apiKey: "sk-test",
+      queryFn,
+      ...(claudeExecutablePath === undefined ? {} : { claudeExecutablePath }),
+    });
+    const params: RunnerOpenParams = {
+      sessionId: "h-1",
+      cwd: "/work",
+      config: { systemAppend: "", tools: [], mcpServers: {}, disabledBuiltinTools: [] },
+      permissionMode: () => "default",
+      callbacks: { canUseTool: async () => ({ behavior: "allow" }), hook: async () => ({}) },
+    };
+    try {
+      runner.open(params);
+    } catch {
+      // 연결 중 던진 것은 무시한다(옵션만 본다)
+    }
+    if (captured === undefined) throw new Error("queryFn이 불리지 않았습니다");
+    return captured;
+  }
+
+  it("본 대화: 있으면 pathToClaudeCodeExecutable로 넘기고, 없으면 키가 없다", () => {
+    expect(capturedOptions(createChatSdkRunner, "/x/claude").pathToClaudeCodeExecutable).toBe("/x/claude");
+    expect("pathToClaudeCodeExecutable" in capturedOptions(createChatSdkRunner)).toBe(false);
+  });
+
+  it("조사: 있으면 pathToClaudeCodeExecutable로 넘기고, 없으면 키가 없다", () => {
+    expect(capturedOptions(createResearchSdkRunner, "/x/claude").pathToClaudeCodeExecutable).toBe("/x/claude");
+    expect("pathToClaudeCodeExecutable" in capturedOptions(createResearchSdkRunner)).toBe(false);
   });
 });
