@@ -15,6 +15,16 @@ export const M = {
   monologueExpand: "전체 펼치기",
   monologueCollapse: "접기",
   turnFailed: "응답을 마치지 못했어요",
+  inputPlaceholder: "메시지를 입력하세요",
+  send: "보내기",
+  stop: "중단",
+  queuedLabel: "대기 중",
+  cancelQueued: "대기 취소",
+  removeFile: "첨부 빼기",
+  imageNotYet: "이미지 첨부는 아직 지원하지 않아요",
+  answerToQuestion: "질문에 대한 답으로 보내집니다",
+  answerToPermission: "거절하고 지시로 보내집니다",
+  answerToPlan: "거절하고 계획 수정 요청으로 보내집니다",
 } as const;
 
 /** 문구 키로 글을 찾고 `{이름}` 자리를 값으로 바꾼다. */
