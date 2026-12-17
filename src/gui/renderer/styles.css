@@ -412,6 +412,93 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 }
 .side-handle:hover { background: var(--c-surface-2); color: var(--c-text); }
 
+/* 보조 패널 탭 공용: 헤어라인 목록 줄, 짧은 알림, 접는 소제목 */
+.side-list { margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--c-line); }
+.side-list li { border-bottom: 1px solid var(--c-line); }
+.side-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 5px 4px;
+  text-align: left;
+  font-size: 13px;
+}
+.side-row[aria-current="true"] { background: var(--c-brand-tint); }
+.side-row-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+.side-row-meta { flex: none; font-family: var(--font-mono); font-size: 11px; font-weight: 400; color: var(--c-text-3); }
+.side-row.missing .side-row-path { color: var(--c-text-3); }
+.side-notice { margin: 4px 0 8px; font-size: 12px; color: var(--c-danger); }
+.side-section { margin-bottom: 14px; }
+.side-section-title { display: flex; gap: 8px; align-items: baseline; margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--c-text-2); }
+.side-toggle { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 12px; color: var(--c-text-2); }
+
+/* diff 탭: 넘겨 보기 줄 */
+.side-diff-nav { display: flex; gap: 8px; align-items: center; justify-content: center; margin-bottom: 6px; font-family: var(--font-mono); font-size: 12px; color: var(--c-text-2); }
+.side-diff-nav button { padding: 0 8px; }
+
+/* 파일 탭 트리: 들여쓰기는 인라인 padding, 점은 읽음 회색·고침 유자 */
+.tree-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  width: 100%;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.tree-row:hover:not(:disabled) { background: var(--c-surface); }
+.tree-row[data-ignored="true"] { color: var(--c-text-3); }
+.tree-twisty { flex: none; width: 10px; color: var(--c-text-3); }
+.tree-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.tree-dot.read { background: var(--c-text-3); }
+.tree-dot.edited { background: var(--c-brand); }
+.tree-row[aria-expanded] .tree-dot { width: 4px; height: 4px; }
+.tree-note { padding-top: 2px; padding-bottom: 2px; font-size: 12px; }
+
+/* 파일 보기: 머리 줄(경로·열기·Finder) 아래 내용 */
+.file-viewer-head { display: flex; gap: 6px; align-items: center; padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--c-line); }
+.file-viewer-head button { flex: none; font-size: 12px; }
+.file-back { padding: 0 8px; }
+.file-viewer-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--c-text-2); }
+.file-viewer-body .markdown pre { margin: 0; }
+.file-image { display: block; max-width: 100%; border: 1px solid var(--c-line); border-radius: 6px; }
+.file-hidden { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+
+/* 작업 탭: 할 일 기호와 서브에이전트 줄(도구 줄은 대화의 .tool-line 모양) */
+.todo-list { margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.todo { display: flex; gap: 8px; padding: 2px 0; }
+.todo-mark { flex: none; color: var(--c-text-3); }
+.todo.in_progress .todo-mark, .todo.done .todo-mark { color: var(--c-brand); }
+.todo.done > span:last-child { color: var(--c-text-3); }
+.agent-line {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  width: 100%;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  padding: 3px 4px;
+  text-align: left;
+  font-size: 13px;
+}
+.agent-line:hover:not(:disabled) { background: var(--c-surface); }
+.agent-line.failed .agent-desc { color: var(--c-danger); }
+.agent-desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-tools { margin: 2px 0 6px 10px; padding-left: 8px; border-left: 1px solid var(--c-line); }
+.agent-tools .tool-line { cursor: default; }
+.agent-tools .tool-line:hover { background: none; }
+
 /* ── 상태 줄: 창 전체 폭, 위 헤어라인, 고정폭 ──────── */
 .status-bar {
   display: flex;

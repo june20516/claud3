@@ -6,6 +6,7 @@ import type { HarnessEvent } from "../src/harness/events.js";
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
 import { t } from "../src/gui/renderer/messages.js";
 import { SidePanel } from "../src/gui/renderer/side/SidePanel.js";
+import type { SideOpenRequest } from "../src/gui/renderer/side/layout.js";
 import { initialSideState } from "../src/gui/renderer/side/state.js";
 import { defaultPanels, type AppApi, type MainToRenderer, type PanelsState, type WindowState } from "../src/gui/shared/ipc.js";
 
@@ -35,7 +36,7 @@ describe("SidePanel", () => {
     const state = { ...initialSideState("/p"), ...(extra.plan === undefined ? {} : { plan: extra.plan }) };
     render(
       <SidePanel state={state} panels={panels} autoCollapsed={extra.autoCollapsed ?? false}
-        onPanels={onPanels} onToggle={onToggle} tabs={{ cost: <p>비용 내용</p> }} />,
+        onPanels={onPanels} onToggle={onToggle} tabs={{ cost: () => <p>비용 내용</p> }} />,
     );
     return { onPanels, onToggle };
   };
@@ -152,6 +153,22 @@ describe("SidePanel", () => {
     expect(onToggle).toHaveBeenCalledTimes(2);
   });
 
+  it("열기 요청은 그 탭 내용에만 넘기고, 사용자가 탭을 바꾸면 다시 넘기지 않는다", () => {
+    const diffTab = vi.fn((_request?: SideOpenRequest) => <p>diff 내용</p>);
+    const filesTab = vi.fn((_request?: SideOpenRequest) => <p>파일 내용</p>);
+    const request: SideOpenRequest = { tab: "diff", path: "/p/a.ts", toolUseId: "t1" };
+    const panels = { ...defaultPanels(), sideTab: "diff" as const };
+    const props = { state: initialSideState("/p"), autoCollapsed: false, onPanels: vi.fn(), onToggle: vi.fn(), request,
+      tabs: { diff: diffTab, files: filesTab } };
+    const { rerender } = render(<SidePanel {...props} panels={panels} />);
+    expect(diffTab).toHaveBeenLastCalledWith(request);
+    rerender(<SidePanel {...props} panels={{ ...panels, sideTab: "files" }} />);
+    expect(filesTab).toHaveBeenLastCalledWith(undefined);
+    fireEvent.click(screen.getByRole("tab", { name: t("sideTabDiff") }));
+    rerender(<SidePanel {...props} panels={panels} />);
+    expect(diffTab).toHaveBeenLastCalledWith(undefined);
+  });
+
   it("끄는 폭은 최소 280으로 자른다", () => {
     const { onPanels } = renderPanel();
     fireEvent.mouseDown(screen.getByTestId("side-resize"), { clientX: 1000 });
@@ -262,6 +279,21 @@ describe("ChatWindow 보조 패널", () => {
     fireEvent.click(screen.getByRole("button", { name: t("toolOpenDiff") }));
     expect(api.setPanels).toHaveBeenLastCalledWith({ ...defaultPanels(), sideCollapsed: false, sideTab: "diff" });
     expect(selectedTab()).toBe(t("sideTabDiff"));
+  });
+
+  it("diff 보기는 diff 탭에서 그 수정을 보인다", () => {
+    const api = setup();
+    event(api, { type: "tool_start", toolUseId: "t1", name: "Edit", summary: "a.ts", input: { file_path: "/p/a.ts", old_string: "옛 줄", new_string: "새 줄" } });
+    fireEvent.click(screen.getByRole("button", { name: t("toolOpenDiff") }));
+    const panel = screen.getByTestId("side-panel");
+    expect(within(panel).getByTestId("diff-file-path").textContent).toBe("a.ts");
+    expect(within(panel).getByText("새 줄")).toBeTruthy();
+  });
+
+  it("파일 탭은 창의 api로 프로젝트 루트를 읽는다", async () => {
+    const api = setup({ ...defaultPanels(), sideTab: "files" });
+    await act(async () => {});
+    expect(api.listDir).toHaveBeenCalledWith("/p");
   });
 
   it("수정 도구가 아니면 diff 보기가 없다", () => {

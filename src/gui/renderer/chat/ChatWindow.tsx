@@ -24,7 +24,12 @@ import { isComposing } from "../sheets/keys.js";
 import { PersonaSheet } from "../sheets/PersonaSheet.js";
 import { SessionSheet } from "../sheets/SessionSheet.js";
 import { clampSideWidth, OpenSideContext, sideAutoCollapsed, type SideOpenRequest } from "../side/layout.js";
-import { SidePanel } from "../side/SidePanel.js";
+import { DiffTab } from "../side/DiffTab.js";
+import { FilesTab } from "../side/FilesTab.js";
+import { GeneratedTab } from "../side/GeneratedTab.js";
+import { PlanTab } from "../side/PlanTab.js";
+import { SidePanel, type SidePanelProps } from "../side/SidePanel.js";
+import { WorkTab } from "../side/WorkTab.js";
 import { initialSideState, reduceSide } from "../side/state.js";
 import { ChatView } from "./ChatView.js";
 import { EmptyScreen } from "./EmptyScreen.js";
@@ -517,6 +522,14 @@ export function ChatWindow({ api }: { api: AppApi }) {
   );
 
   const hint = current === undefined ? undefined : current.kind;
+  /** 보조 패널 탭 내용. 요약·비용 탭은 아직 없다 */
+  const sideTabs: SidePanelProps["tabs"] = {
+    diff: (request) => <DiffTab state={side} {...(request === undefined ? {} : { request })} />,
+    files: (request) => <FilesTab state={side} api={api} {...(request === undefined ? {} : { request })} />,
+    generated: () => <GeneratedTab state={side} api={api} />,
+    work: (request) => <WorkTab state={side} {...(request === undefined ? {} : { request })} />,
+    plan: () => <PlanTab state={side} />,
+  };
   // 대화를 열지 못했거나 여는 중에는 보조 패널을 두지 않는다
   const showSide = phase !== "loading" && phase !== "error";
 
@@ -561,7 +574,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
           </div>
           {showSide && (
             <SidePanel state={side} panels={panels} autoCollapsed={autoCollapsed && !autoOverride} onPanels={commitPanels}
-              onToggle={toggleSide} tabs={{}} {...(sideRequest === undefined ? {} : { request: sideRequest })} />
+              onToggle={toggleSide} tabs={sideTabs} {...(sideRequest === undefined ? {} : { request: sideRequest })} />
           )}
         </div>
       </OpenSideContext.Provider>

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { SIDE_TABS, type PanelsState, type SideTab } from "../../shared/ipc.js";
 import { t } from "../messages.js";
@@ -25,9 +25,12 @@ export interface SidePanelProps {
   onPanels(next: PanelsState, save: boolean): void;
   /** 접기·펴기(▶·◀). 저장 여부와 자동 접힘 처리는 부르는 쪽이 정한다 */
   onToggle(): void;
-  /** 탭별 내용. 없는 탭은 "아직 없어요" */
-  tabs: Partial<Record<SideTab, ReactNode>>;
+  /** 탭별 내용. 그 탭을 연 요청(path·toolUseId·agentId)이 아직 살아 있으면 받는다. 없는 탭은 "아직 없어요" */
+  tabs: Partial<Record<SideTab, SideTabRender>>;
 }
+
+/** 탭 내용 그리기. request는 이 탭을 연 요청이고, 사용자가 탭을 바꾼 뒤에는 undefined */
+export type SideTabRender = (request: SideOpenRequest | undefined) => ReactNode;
 
 /** 폭 손잡이를 방향키로 바꿀 때 한 번에 바뀌는 폭(px) */
 const RESIZE_KEY_STEP = 16;
@@ -68,6 +71,8 @@ export function SidePanel(props: SidePanelProps) {
   /** 접기·펴기 버튼을 누른 뒤 다음 모양에서 포커스를 줄 곳 */
   const pendingFocus = useRef<"handle" | "tab" | undefined>(undefined);
   const collapsed = panels.sideCollapsed || autoCollapsed;
+  /** 사용자가 탭을 직접 바꿔 다 쓴 요청. 탭으로 돌아와도 다시 적용하지 않는다 */
+  const [usedRequest, setUsedRequest] = useState<SideOpenRequest | undefined>(undefined);
 
   const shownTabs = visibleTabs(state);
   const selected = shownTabs.includes(panels.sideTab) ? panels.sideTab : "summary";
@@ -127,6 +132,7 @@ export function SidePanel(props: SidePanelProps) {
   };
 
   const selectTab = (tab: SideTab): void => {
+    if (request !== undefined) setUsedRequest(request);
     if (tab !== panels.sideTab) onPanels({ ...panels, sideTab: tab }, true);
   };
 
@@ -151,7 +157,8 @@ export function SidePanel(props: SidePanelProps) {
     onPanels({ ...panels, sideWidth: clampSideWidth(shownWidth + delta, window.innerWidth) }, true);
   };
 
-  const content = tabs[selected];
+  const liveRequest = request !== undefined && request !== usedRequest && request.tab === selected ? request : undefined;
+  const content = tabs[selected]?.(liveRequest);
 
   return (
     <aside className="side-panel" data-testid="side-panel" style={{ width: shownWidth }}>
