@@ -18,7 +18,8 @@
     "promote": "bash scripts/promote.sh",
     "rollback": "bash scripts/rollback.sh",
     "gui:dev": "electron-vite dev",
-    "gui:build": "electron-vite build"
+    "gui:build": "electron-vite build",
+    "gui:package": "npm run gui:build && electron-builder --config electron-builder.config.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.306",
@@ -41,6 +42,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.8.0",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "ink-testing-library": "^4.0.0",
     "jsdom": "^31.3.0",
