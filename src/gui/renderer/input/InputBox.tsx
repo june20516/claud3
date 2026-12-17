@@ -14,6 +14,7 @@ export interface InputBoxProps {
   /** undefined = 대기 취소 */
   onEditQueued(text: string | undefined): void;
   onInterrupt(): void;
+  /** 최근 것부터(history[0]이 가장 최근) — 터미널 입력 기록과 같은 순서 */
   history: string[];
   commands: { name: string; description: string }[];
   pathForFile(file: File): string;
@@ -124,6 +125,7 @@ export function InputBox(props: InputBoxProps) {
 
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    if (locked) return;
     const added = Array.from(e.dataTransfer.files).map((file): Attachment => {
       const path = props.pathForFile(file);
       return { path, name: baseName(path), image: isImagePath(path) };
@@ -152,6 +154,7 @@ export function InputBox(props: InputBoxProps) {
           >✕</button>
         </div>
       ))}
+      {text.trim() === "" && attachments.length > 0 && <div className="input-hint">{t("needMessage")}</div>}
       {suggestions.length > 0 && (
         <ul className="slash-list" role="listbox">
           {suggestions.map((c, i) => (

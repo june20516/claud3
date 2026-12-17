@@ -20,7 +20,7 @@ const setup = (over: Partial<InputBoxProps> = {}) => {
 
 describe("순수 도우미", () => {
   it("기록 이동: 위로 갈수록 오래된 것, 아래 끝에서 쓰던 글로 돌아온다", () => {
-    const nav = historyNavigator(["a", "b"]);
+    const nav = historyNavigator(["b", "a"]);
     expect(nav.down("쓰는 중")).toBeUndefined();
     expect(nav.up("쓰는 중")).toBe("b");
     expect(nav.up("b")).toBe("a");
@@ -66,8 +66,8 @@ describe("InputBox", () => {
     expect(box.value).toBe("");
   });
   it("↑↓는 첫 줄·마지막 줄에서만 기록을 넘긴다", async () => {
-    const { box } = setup({ history: ["old", "new"] });
-        await userEvent.click(box);
+    const { box } = setup({ history: ["new", "old"] });
+    await userEvent.click(box);
     await userEvent.keyboard("{ArrowUp}");
     expect(box.value).toBe("new");
     await userEvent.keyboard("{ArrowUp}");
@@ -123,6 +123,23 @@ describe("InputBox", () => {
     expect(screen.getByText("이미지 첨부는 아직 지원하지 않아요")).toBeTruthy();
     await userEvent.type(box, "봐줘{Enter}");
     expect(props.onSubmit).toHaveBeenCalledWith("봐줘", ["/x/b.txt"]);
+  });
+  it("locked면 파일을 놓아도 칩이 생기지 않는다", () => {
+    const { box } = setup({ locked: true });
+    const area = box.parentElement as HTMLElement;
+    const ev = createEvent.drop(area);
+    Object.defineProperty(ev, "dataTransfer", { value: { files: [new File(["x"], "b.txt")] } });
+    fireEvent(area, ev);
+    expect(screen.queryByText("b.txt")).toBeNull();
+  });
+  it("글 없이 첨부만 있으면 이유 문구를 보인다", () => {
+    const { box } = setup();
+    const area = box.parentElement as HTMLElement;
+    expect(screen.queryByText("메시지를 함께 써 주세요")).toBeNull();
+    const ev = createEvent.drop(area);
+    Object.defineProperty(ev, "dataTransfer", { value: { files: [new File(["x"], "b.txt")] } });
+    fireEvent(area, ev);
+    expect(screen.getByText("메시지를 함께 써 주세요")).toBeTruthy();
   });
   it("hint 문구와 locked", () => {
     const { box } = setup({ hint: "question", locked: true });
