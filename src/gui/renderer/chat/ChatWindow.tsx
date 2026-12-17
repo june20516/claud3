@@ -29,6 +29,7 @@ import { FilesTab } from "../side/FilesTab.js";
 import { GeneratedTab } from "../side/GeneratedTab.js";
 import { PlanTab } from "../side/PlanTab.js";
 import { SidePanel, type SidePanelProps } from "../side/SidePanel.js";
+import { SummaryTab } from "../side/SummaryTab.js";
 import { WorkTab } from "../side/WorkTab.js";
 import { initialSideState, reduceSide } from "../side/state.js";
 import { ChatView } from "./ChatView.js";
@@ -522,8 +523,9 @@ export function ChatWindow({ api }: { api: AppApi }) {
   );
 
   const hint = current === undefined ? undefined : current.kind;
-  /** 보조 패널 탭 내용. 요약·비용 탭은 아직 없다 */
+  /** 보조 패널 탭 내용. 비용 탭은 아직 없다 */
   const sideTabs: SidePanelProps["tabs"] = {
+    summary: () => <SummaryTab state={side} panels={panels} onPanels={commitPanels} />,
     diff: (request) => <DiffTab state={side} {...(request === undefined ? {} : { request })} />,
     files: (request) => <FilesTab state={side} api={api} {...(request === undefined ? {} : { request })} />,
     generated: () => <GeneratedTab state={side} api={api} />,

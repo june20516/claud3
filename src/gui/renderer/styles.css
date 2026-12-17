@@ -629,3 +629,19 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 @media (prefers-reduced-motion: reduce) {
   .chat-spinner { animation: none; }
 }
+
+/* 보조 패널 요약 탭 */
+.side-summary { display: flex; flex-direction: column; gap: 8px; }
+.summary-block { border: 1px solid var(--c-line); border-radius: 6px; background: var(--c-surface); }
+.summary-block[data-empty="true"] .summary-head { padding-top: 3px; padding-bottom: 3px; }
+.summary-head { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; cursor: grab; }
+.summary-title { display: flex; gap: 4px; align-items: baseline; border: 0; background: none; padding: 0; font-size: 12px; font-weight: 600; color: var(--c-text-2); cursor: pointer; }
+.summary-title:hover { color: var(--c-text); }
+.summary-head .side-row-meta { flex: 1; }
+.summary-full { margin-left: auto; border: 0; background: none; padding: 0; font-size: 11px; color: var(--c-text-3); cursor: pointer; }
+.summary-full:hover { color: var(--c-text); }
+.summary-body { border-top: 1px solid var(--c-line); padding: 6px 8px 8px; font-size: 13px; }
+.summary-line { margin: 0 0 4px; font-size: 13px; }
+.summary-row { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+.summary-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary-plan { margin: 0; white-space: pre-wrap; font-size: 12px; color: var(--c-text-2); }
