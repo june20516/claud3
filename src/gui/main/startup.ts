@@ -34,3 +34,12 @@ export async function loadAppServicesSteps<T>(steps: StartupSteps<T>): Promise<S
     return { ok: false, message: `${START_FAILED_PREFIX}: ${errorText(error)}` };
   }
 }
+
+/**
+ * 다시 확인을 눌렀을 때 할 일. 공용 기능이 없으면 처음부터(load),
+ * 만들었는데 그 뒤 준비 단계가 실패해 오류 화면이면 준비 단계만(prepare). 옮기기를 두 번 돌리지 않는다
+ */
+export function retryAction(params: { hasServices: boolean; phase: string }): "load" | "prepare" | "none" {
+  if (!params.hasServices) return "load";
+  return params.phase === "error" ? "prepare" : "none";
+}

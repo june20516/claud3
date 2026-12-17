@@ -45,9 +45,9 @@ import {
 import { buildMenuTemplate, menuActionToMessage, type UiMenuAction } from "./menu.js";
 import { choosePersona, orderPersonaNames, recentProjectCards, sessionCards } from "./projectOpen.js";
 import { applyShellEnv, loadLoginShellEnv } from "./shellEnv.js";
-import { loadAppServicesSteps, START_FAILED_PREFIX } from "./startup.js";
+import { loadAppServicesSteps, retryAction, START_FAILED_PREFIX } from "./startup.js";
 import { createWindowManager } from "./windowManager.js";
-import { cascadeBounds } from "./windowPolicy.js";
+import { nextChatBounds } from "./windowPolicy.js";
 import { createAppWindow, focusWindow, isDev } from "./windows.js";
 
 /** 패키징한 앱에서 SDK가 실행할 claude 실행 파일(asar 밖에 풀어 둔 것) */
@@ -108,6 +108,8 @@ const orphanNotices: MainToRenderer[] = [];
 /** 여는 중인 세션 id. 같은 세션을 거의 동시에 두 번 열지 않게 한다 */
 const openingSessions = new Set<string>();
 let loadingServices: Promise<void> | undefined;
+/** 공용 알림 채널을 구독했는지(준비 단계를 다시 돌 때 두 번 구독하지 않게) */
+let noticesSubscribed = false;
 
 const appStateStore = createAppStateStore({ file: join(configRoot, "gui", "state.json"), onWarning: warn });
 const saveHistory = createHistorySaver(historyFile, (error) => warn(`입력 기록을 저장하지 못했습니다: ${errorText(error)}`));
@@ -321,11 +323,11 @@ async function openChatWindow(params: { cwd: string; persona: string; resume?: s
   const { windowBounds } = await appStateStore.read();
   if (quitting) return;
   // 이미 열린 대화 창과 같은 자리면 조금 비켜 연다
-  const openPositions = chatEntries().map((entry) => entry.window.getBounds());
+  const openBounds = chatEntries().map((entry) => entry.window.getBounds());
   const window = createAppWindow({
     kind: "chat",
     title: productName(app),
-    bounds: windowBounds === undefined ? undefined : cascadeBounds(windowBounds, openPositions),
+    bounds: nextChatBounds(windowBounds, openBounds),
     onBoundsChanged: (bounds) => void updateAppState((state) => ({ ...state, windowBounds: bounds })),
     onReloadGaveUp: showReloadGaveUp,
   });
@@ -613,7 +615,7 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
       recentProjects: state.recentProjects.filter((project) => project.path !== path),
     }));
   },
-  retryApiKey: () => (services === undefined ? loadServices() : undefined),
+  retryApiKey: () => retryStartup(),
   setPanels: (_entry, args) => {
     const panels = required(parsePanelsArgs(args), "setPanels");
     return updateAppState((state) => ({ ...state, panels }));
@@ -726,22 +728,46 @@ function loadServices(): Promise<void> {
       showStartError(result.message);
       return;
     }
-    const appServices = result.services;
-    services = appServices;
+    services = result.services;
     showThinking = result.config.showThinking ?? true;
     for (const warning of result.warnings) warn(warning);
-    // 알림 채널은 프로세스 공용이라 여기서 한 번만 구독해 모든 창에 보낸다
-    appServices.notices.subscribe((text, kind) => notifyAll(text, kind === "info" ? "info" : "warn"));
-    void appServices.migration.done.then(postStartStates);
-    broadcast({ channel: "settings:changed", settings: { showThinking } });
-    rebuildMenu();
-    await refreshStartPhase();
+    void result.services.migration.done.then(postStartStates);
+    await prepareServices(result.services);
   })()
     .catch((error: unknown) => showStartError(`${START_FAILED_PREFIX}: ${errorText(error)}`))
     .finally(() => {
       loadingServices = undefined;
     });
   return loadingServices;
+}
+
+/** 공용 기능을 만든 뒤의 준비 단계. 실패하면 오류 화면으로 두고, 다시 확인이 이 단계만 다시 돈다 */
+async function prepareServices(appServices: AppServices): Promise<void> {
+  try {
+    // 알림 채널은 프로세스 공용이라 한 번만 구독해 모든 창에 보낸다
+    if (!noticesSubscribed) {
+      appServices.notices.subscribe((text, kind) => notifyAll(text, kind === "info" ? "info" : "warn"));
+      noticesSubscribed = true;
+    }
+    broadcast({ channel: "settings:changed", settings: { showThinking } });
+    rebuildMenu();
+    startError = undefined;
+    await refreshStartPhase();
+  } catch (error) {
+    showStartError(`${START_FAILED_PREFIX}: ${errorText(error)}`);
+  }
+}
+
+/** 시작 창의 "다시 확인" */
+async function retryStartup(): Promise<void> {
+  const action = retryAction({ hasServices: services !== undefined, phase: startPhase });
+  if (action === "load") await loadServices();
+  else if (action === "prepare" && services !== undefined) {
+    startPhase = "loading";
+    startError = undefined;
+    postStartStates();
+    await prepareServices(services);
+  }
 }
 
 async function boot(): Promise<void> {

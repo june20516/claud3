@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MissingApiKeyError } from "../src/auth.js";
-import { loadAppServicesSteps } from "../src/gui/main/startup.js";
+import { loadAppServicesSteps, retryAction } from "../src/gui/main/startup.js";
 
 describe("loadAppServicesSteps", () => {
   it("키 → 설정 → 공용 기능 순서로 돌고 결과를 돌려준다", async () => {
@@ -54,5 +54,14 @@ describe("loadAppServicesSteps", () => {
       },
     });
     expect(createFailed).toEqual({ ok: false, message: "앱을 시작하지 못했습니다: 깨짐" });
+  });
+});
+
+describe("retryAction", () => {
+  it("공용 기능이 없으면 처음부터, 있는데 오류 화면이면 준비 단계만, 그 밖은 아무것도", () => {
+    expect(retryAction({ hasServices: false, phase: "error" })).toBe("load");
+    expect(retryAction({ hasServices: true, phase: "error" })).toBe("prepare");
+    expect(retryAction({ hasServices: true, phase: "startup" })).toBe("none");
+    expect(retryAction({ hasServices: false, phase: "loading" })).toBe("load");
   });
 });

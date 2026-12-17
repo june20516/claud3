@@ -25,3 +25,12 @@ export function cascadeBounds<B extends { x: number; y: number }>(bounds: B, ope
   }
   return next;
 }
+
+/**
+ * 새 대화 창의 자리. 저장 위치가 없으면 마지막으로 연 대화 창의 지금 자리를 기준으로 삼고,
+ * 열린 창과 겹치면 비킨다. 기준이 없으면 undefined(Electron 기본 배치)
+ */
+export function nextChatBounds<B extends { x: number; y: number }>(saved: B | undefined, openBounds: B[]): B | undefined {
+  const base = saved ?? openBounds.at(-1);
+  return base === undefined ? undefined : cascadeBounds(base, openBounds);
+}
