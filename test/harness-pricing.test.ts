@@ -99,8 +99,18 @@ describe("estimateCost", () => {
     expect(estimateCost("x-HAIKU-opus", tokens(1_000_000, 0), table).usd).toBeCloseTo(1);
   });
 
+  it("같은 계열 항목이 여럿이면 입력 단가가 큰 항목의 가격 전체를 쓴다", () => {
+    const table = {
+      "claude-opus-1": { input: 1, output: 100, cacheRead: 1, cacheWrite: 1 },
+      "claude-opus-2": { input: 9, output: 2, cacheRead: 3, cacheWrite: 4 },
+    };
+    const usage = { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 1_000_000 };
+    expect(estimateCost("claude-opus-9", usage, table)).toEqual({ usd: 9 + 2 + 3 + 4, approx: "family" });
+  });
+
   it("가격표에 그 계열이 없으면 칸마다 가장 비싼 단가", () => {
     const r = estimateCost("claude-mythos-1", tokens(1_000_000, 1_000_000));
+    expect(r.usd).toBeCloseTo(maxOf("input") + maxOf("output"));
     expect(r.approx).toBe("maxPrice");
   });
 
@@ -115,7 +125,15 @@ describe("estimateModelUsageCost", () => {
   it("여러 모델이면 maxPrice가 family보다 우선하고 웹 검색을 더한다", () => {
     const r = estimateModelUsageCost({ "claude-opus-9": m(1, 0, 0), foo: m(1, 0, 2) });
     expect(r.approx).toBe("maxPrice");
-    expect(r.usd).toBeGreaterThan(2 * WEB_SEARCH_USD_PER_REQUEST);
+    const expected = (1 * maxInputOf("opus") + 1 * maxOf("input")) / 1_000_000 + 2 * WEB_SEARCH_USD_PER_REQUEST;
+    expect(r.usd).toBeCloseTo(expected, 10);
+  });
+
+  it("순서를 뒤집어 maxPrice 모델이 먼저 나와도 maxPrice가 남는다", () => {
+    const r = estimateModelUsageCost({ foo: m(1, 0, 0), "claude-opus-9": m(1, 0, 1) });
+    expect(r.approx).toBe("maxPrice");
+    const expected = (maxOf("input") + maxInputOf("opus")) / 1_000_000 + WEB_SEARCH_USD_PER_REQUEST;
+    expect(r.usd).toBeCloseTo(expected, 10);
   });
 
   it("어림이 family뿐이면 family, 없으면 이유 없음", () => {
