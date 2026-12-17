@@ -19,6 +19,7 @@ import type { PersonaRuntime } from "../persona/runtime.js";
 import { loadSessionList } from "../sessionList.js";
 import { countGlobalRules, runStartupFlow } from "../startupFlow.js";
 import type { StartupIo } from "../ui/runOptions.js";
+import type { UsageCall } from "../usageLog.js";
 import { readUsage, type UsageSnapshot } from "../usageStore.js";
 import { personaCreator } from "./personaCreator.js";
 import type { AppServices } from "./services.js";
@@ -167,20 +168,22 @@ export async function openConversation(
   const importDeps = services.importDeps(cwd);
   const researchRunner = services.researchRunner();
 
-  // 턴마다 호출 기록 한 줄을 남긴다. 화면이 session을 구독하기 전에 구독해 usageAfterTurn이 항상 이 기록을 기다린다.
+  // 턴마다 호출 기록 한 줄을 남긴다. 화면이 session을 구독하기 전에 구독해야 화면 리스너가 turn_result 직후 부른 usageAfterTurn도 이 기록을 기다린다.
+  // 기록은 앞 턴이 끝난 뒤 차례로 해서 usageAfterTurn이 앞 턴까지 반영된 값을 읽게 한다.
   let lastTurnRecord: Promise<void> = Promise.resolve();
   session.onEvent((event) => {
     if (event.type !== "turn_result") return;
     const models = event.usageByModel ?? { [event.model]: { ...event.usage, webSearchRequests: 0 } };
     const { usd, approx } = estimateModelUsageCost(models);
-    lastTurnRecord = services.recordCall({
+    const call: UsageCall = {
       at: new Date().toISOString(),
       sessionId: session.sessionId,
       kind: "turn",
       models,
       usd,
       ...(approx === undefined ? {} : { approx }),
-    });
+    };
+    lastTurnRecord = lastTurnRecord.catch(() => undefined).then(() => services.recordCall(call));
   });
   const usageAfterTurn = async (): Promise<UsageSnapshot> => {
     await lastTurnRecord.catch(() => undefined);

@@ -263,8 +263,8 @@ describe("턴 사용량 기록", () => {
         "claude-opus-5-5": { ...usage, webSearchRequests: 1 },
         "claude-haiku-5-5": { ...usage, webSearchRequests: 0 },
       };
-      const turnResults = (): number => results;
       let results = 0;
+      const turnResults = (): number => results;
       conversation.session.onEvent((event) => {
         if (event.type === "turn_result") results++;
       });
@@ -290,6 +290,36 @@ describe("턴 사용량 기록", () => {
     } finally {
       off();
     }
+  });
+
+  it("화면이 구독한 리스너 안에서 turn_result 직후 동기로 부른 usageAfterTurn이 이번 턴 금액을 포함한다", async () => {
+    const driven = drivenRunner();
+    const { services } = makeServices({ chatRunner: () => driven.runner });
+    const result = await openConversation(services, {
+      cwd: tempDir("app-cwd-"),
+      prompter,
+      asker,
+      initialMode: "default",
+      interactive: false,
+    });
+    if (!result.ok) throw new Error(result.message);
+    const { conversation } = result;
+    // 화면처럼 openConversation 뒤에 구독한다
+    const seen: Promise<number>[] = [];
+    conversation.session.onEvent((event) => {
+      if (event.type === "turn_result") {
+        seen.push(conversation.usageAfterTurn().then((snapshot) => snapshot.spentUsd));
+      }
+    });
+    await conversation.session.start();
+    for (let turn = 0; turn < 2; turn++) {
+      driven.emit({ type: "turn_end", usage, model: "claude-opus-5-5", isError: false });
+      await vi.waitFor(() => expect(seen).toHaveLength(turn + 1));
+    }
+    const [first, second] = await Promise.all(seen);
+    expect(first).toBeGreaterThan(0);
+    expect(second).toBeCloseTo((first ?? 0) * 2);
+    await conversation.close();
   });
 
   it("턴 기록이 없으면 usageAfterTurn은 바로 사용량 파일을 읽는다", async () => {
