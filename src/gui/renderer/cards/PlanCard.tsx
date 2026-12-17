@@ -11,6 +11,8 @@ const PREVIEW_LINES = 8;
 export interface PlanCardProps {
   request: PermissionCardRequest;
   onDecide(decision: PermissionDecision): void;
+  /** 보조 패널 계획 탭에서 전체를 본다. 없으면 버튼을 그리지 않는다 */
+  onOpenFull?(): void;
 }
 
 const CHOICES: { key: string; label: "planApprove" | "planApproveEdits" | "planKeep"; decision: PermissionDecision }[] = [
@@ -19,7 +21,7 @@ const CHOICES: { key: string; label: "planApprove" | "planApproveEdits" | "planK
   { key: "3", label: "planKeep", decision: "deny" },
 ];
 
-export function PlanCard({ request, onDecide }: PlanCardProps) {
+export function PlanCard({ request, onDecide, onOpenFull }: PlanCardProps) {
   const [expanded, setExpanded] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { focusUnlessTyping(ref.current); }, []);
@@ -47,6 +49,7 @@ export function PlanCard({ request, onDecide }: PlanCardProps) {
       <div className="card-title">{t("planTitle")}</div>
       <div className="plan-body"><Markdown text={shown} /></div>
       {long && <button type="button" onClick={() => setExpanded(!expanded)}>{t(expanded ? "planCollapse" : "planExpand")}</button>}
+      {onOpenFull !== undefined && <button type="button" onClick={onOpenFull}>{t("planOpenFull")}</button>}
       <div className="card-actions">
         {CHOICES.map((choice) => (
           <button key={choice.decision} type="button" className={choice.decision === "allow" ? "primary" : undefined} onClick={() => onDecide(choice.decision)}>

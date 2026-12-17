@@ -23,6 +23,9 @@ import { ConfirmStop } from "../sheets/ConfirmStop.js";
 import { isComposing } from "../sheets/keys.js";
 import { PersonaSheet } from "../sheets/PersonaSheet.js";
 import { SessionSheet } from "../sheets/SessionSheet.js";
+import { clampSideWidth, OpenSideContext, sideAutoCollapsed, type SideOpenRequest } from "../side/layout.js";
+import { SidePanel } from "../side/SidePanel.js";
+import { initialSideState, reduceSide } from "../side/state.js";
 import { ChatView } from "./ChatView.js";
 import { EmptyScreen } from "./EmptyScreen.js";
 import { lastSentence } from "./Monologue.js";
@@ -115,12 +118,19 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const [overlay, setOverlay] = useState<Overlay | undefined>(undefined);
   const [find, setFind] = useState<FindState | undefined>(undefined);
   const [sessions, setSessions] = useState<SessionCard[]>([]);
+  const [side, dispatchSide] = useReducer(reduceSide, "", initialSideState);
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  /** 자동 접힘 중 사용자가 연 경우 참. 창이 넓어져 자동 접힘이 풀리면 거짓으로 돌아간다 */
+  const [autoOverride, setAutoOverride] = useState(false);
+  /** 마지막 열기 요청. 열 때마다 새 객체라 같은 요청을 두 번 처리하지 않는다 */
+  const [sideRequest, setSideRequest] = useState<SideOpenRequest | undefined>(undefined);
 
   // 메시지가 같은 틱에 이어 와도 최신 값을 보게 바로 바꾸는 사본
   const requestsRef = useRef<PendingRequest[]>([]);
   const queuedRef = useRef<Queued | undefined>(undefined);
   const panelsRef = useRef<PanelsState>(DEFAULT_PANELS);
   const dragging = useRef(false);
+  const sideCwd = useRef("");
   const inputArea = useRef<HTMLDivElement>(null);
 
   const phase = windowState?.phase ?? "loading";
@@ -137,6 +147,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
     // ready() 때 main이 기다리던 요청을 다시 보내도 겹치지 않게
     if (requestsRef.current.some((request) => request.id === item.id)) return;
     commitRequests(reduceRequests(requestsRef.current, { type: "add", item }));
+    // 계획 카드의 본문은 보조 패널 계획 탭에도 둔다
+    if (item.kind === "plan") dispatchSide({ type: "plan", text: item.request.plan?.text ?? "" });
   };
   const commitQueued = (next: Queued | undefined): void => {
     queuedRef.current = next;
@@ -237,6 +249,38 @@ export function ChatWindow({ api }: { api: AppApi }) {
     commitPanels({ ...panelsRef.current, personaCollapsed: !panelsRef.current.personaCollapsed }, true);
   };
 
+  // 인격 패널이 펼쳐져 있을 때만 그 폭을 대화 영역에서 뺀다
+  const personaShownWidth = persona !== undefined && !panels.personaCollapsed ? panels.personaWidth : 0;
+  const autoCollapsed = sideAutoCollapsed(windowWidth, personaShownWidth, clampSideWidth(panels.sideWidth, windowWidth));
+
+  // 창이 넓어져 자동 접힘이 풀리면 사용자가 연 표시도 지운다(다시 좁아지면 또 자동으로 접는다)
+  useEffect(() => {
+    if (!autoCollapsed) setAutoOverride(false);
+  }, [autoCollapsed]);
+
+  /** 보조 패널이 지금 화면에서 접혀 보이는지 */
+  const sideHidden = (): boolean => panelsRef.current.sideCollapsed || (autoCollapsed && !autoOverride);
+
+  /** ⌥⌘B·메뉴·패널의 ▶◀: 보이면 접어 저장하고, 접혀 보이면 편다(사용자 접힘만 저장) */
+  const toggleSide = (): void => {
+    if (!sideHidden()) {
+      commitPanels({ ...panelsRef.current, sideCollapsed: true }, true);
+      return;
+    }
+    if (panelsRef.current.sideCollapsed) commitPanels({ ...panelsRef.current, sideCollapsed: false }, true);
+    if (autoCollapsed) setAutoOverride(true);
+  };
+
+  /** 다른 곳(도구 줄·계획 카드·상태 줄)에서 보조 패널의 탭을 연다. 접혀 있으면 펼친다 */
+  const openSide = (request: SideOpenRequest): void => {
+    const current = panelsRef.current;
+    if (current.sideCollapsed || current.sideTab !== request.tab) {
+      commitPanels({ ...current, sideCollapsed: false, sideTab: request.tab }, true);
+    }
+    if (autoCollapsed) setAutoOverride(true);
+    setSideRequest({ ...request });
+  };
+
   /** 끄는 동안은 화면만 바꾸고 놓을 때 한 번 저장한다 */
   const resizePanel = (width: number): void => {
     commitPanels({ ...panelsRef.current, personaWidth: width }, false);
@@ -280,6 +324,9 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "togglePersonaPanel":
         togglePanel();
         return;
+      case "toggleSidePanel":
+        toggleSide();
+        return;
     }
   };
 
@@ -287,6 +334,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
     switch (message.channel) {
       case "session:event": {
         dispatchChat({ type: "event", event: message.event });
+        dispatchSide({ type: "event", event: message.event, at: Date.now() });
         const waiting = queuedRef.current;
         if (message.event.type === "turn_result" && waiting !== undefined) {
           commitQueued(undefined);
@@ -318,6 +366,13 @@ export function ChatWindow({ api }: { api: AppApi }) {
         return;
       case "window:state":
         setWindowState(message.state);
+        if (message.state.cwd !== sideCwd.current) {
+          sideCwd.current = message.state.cwd;
+          dispatchSide({ type: "cwd", cwd: message.state.cwd });
+        }
+        return;
+      case "tool:created":
+        dispatchSide({ type: "created", toolUseId: message.toolUseId });
         return;
       case "settings:changed":
         setShowThinking(message.settings.showThinking);
@@ -334,6 +389,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "conversation:reset":
         // 빈 새 대화: 옛 대화·카드·대기 메시지·직접 쓴 답을 비운다
         dispatchChat({ type: "reset" });
+        dispatchSide({ type: "reset" });
+        setSideRequest(undefined);
         commitRequests([]);
         commitQueued(undefined);
         setTyped(undefined);
@@ -380,6 +437,12 @@ export function ChatWindow({ api }: { api: AppApi }) {
   }, [api]);
 
   useEffect(() => {
+    const onResize = (): void => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent): void => latest.current.onWindowKey(event);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -420,7 +483,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
       );
     }
     if (current.kind === "plan") {
-      return <PlanCard key={current.id} request={current.request} onDecide={(decision) => decide(current.id, decision)} />;
+      return <PlanCard key={current.id} request={current.request} onDecide={(decision) => decide(current.id, decision)}
+        onOpenFull={() => openSide({ tab: "plan" })} />;
     }
     return <PermissionCard key={current.id} request={current.request} position={position} onDecide={(decision) => decide(current.id, decision)} />;
   };
@@ -453,6 +517,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
   );
 
   const hint = current === undefined ? undefined : current.kind;
+  // 대화를 열지 못했거나 여는 중에는 보조 패널을 두지 않는다
+  const showSide = phase !== "loading" && phase !== "error";
 
   return (
     <div className="chat-window">
@@ -467,32 +533,38 @@ export function ChatWindow({ api }: { api: AppApi }) {
           onFind={(forward) => { if (find.text !== "") api.findInPage(find.text, forward).catch(warn); }}
           onClose={closeFind} />
       )}
-      <div className="chat-body">
-        {persona !== undefined && !panels.personaCollapsed && (
-          <PersonaPanel display={persona} showThinking={showThinking} collapsed={false} width={panels.personaWidth}
-            onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
-        )}
-        <div className="chat-main">
-          <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
-            onRetry={(text) => route(text, [], true)} {...(persona === undefined ? {} : { persona })} />
-          <div className="chat-bottom" ref={inputArea}>
-            {renderCard()}
-            <InputBox
-              busy={busy}
-              locked={phase === "startup"}
-              interruptOnEscape={current === undefined}
-              {...(hint === undefined ? {} : { hint })}
-              {...(queued === undefined ? {} : { queued: queued.text })}
-              onSubmit={submit}
-              onEditQueued={(text) => commitQueued(text === undefined || queued === undefined ? undefined : { ...queued, text })}
-              onInterrupt={() => { api.interrupt().catch(warn); }}
-              history={history}
-              commands={SLASH_COMMANDS}
-              pathForFile={(file) => api.pathForFile(file)}
-            />
+      <OpenSideContext.Provider value={openSide}>
+        <div className="chat-body">
+          {persona !== undefined && !panels.personaCollapsed && (
+            <PersonaPanel display={persona} showThinking={showThinking} collapsed={false} width={panels.personaWidth}
+              onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
+          )}
+          <div className="chat-main">
+            <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
+              onRetry={(text) => route(text, [], true)} {...(persona === undefined ? {} : { persona })} />
+            <div className="chat-bottom" ref={inputArea}>
+              {renderCard()}
+              <InputBox
+                busy={busy}
+                locked={phase === "startup"}
+                interruptOnEscape={current === undefined}
+                {...(hint === undefined ? {} : { hint })}
+                {...(queued === undefined ? {} : { queued: queued.text })}
+                onSubmit={submit}
+                onEditQueued={(text) => commitQueued(text === undefined || queued === undefined ? undefined : { ...queued, text })}
+                onInterrupt={() => { api.interrupt().catch(warn); }}
+                history={history}
+                commands={SLASH_COMMANDS}
+                pathForFile={(file) => api.pathForFile(file)}
+              />
+            </div>
           </div>
+          {showSide && (
+            <SidePanel state={side} panels={panels} autoCollapsed={autoCollapsed && !autoOverride} onPanels={commitPanels}
+              onToggle={toggleSide} tabs={{}} {...(sideRequest === undefined ? {} : { request: sideRequest })} />
+          )}
         </div>
-      </div>
+      </OpenSideContext.Provider>
       {windowState !== undefined && (
         <StatusBar state={windowState}
           onSetMode={(mode) => { api.setMode(mode).catch(warn); }}

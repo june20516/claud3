@@ -151,6 +151,10 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 /* 도구 줄 */
 .tools { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .tool { width: 100%; }
+.tool-row { display: flex; align-items: baseline; gap: 4px; }
+.tool-row .tool-line { flex: 1; min-width: 0; }
+.tool-open-side { flex: none; border: 0; background: none; padding: 2px 4px; font: inherit; font-size: 12px; color: var(--c-text-3); cursor: pointer; }
+.tool-open-side:hover { color: var(--c-text); background: var(--c-surface); border-radius: 4px; }
 .tool-line {
   display: flex;
   gap: 0.6em;
@@ -353,6 +357,60 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 .persona-portrait[style*="--persona-color"] {
   border-color: color-mix(in oklab, var(--persona-color) 60%, var(--c-text));
 }
+
+/* ── 보조 패널: 대화 창 오른쪽, 면 한 단계와 왼쪽 헤어라인 ── */
+.side-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+  box-sizing: border-box;
+  border-left: 1px solid var(--c-line);
+  background: var(--c-surface);
+}
+.side-resize { position: absolute; top: 0; left: -3px; bottom: 0; width: 5px; cursor: col-resize; z-index: 1; }
+.side-resize:hover { background: var(--c-line-strong); }
+.side-head { display: flex; align-items: stretch; border-bottom: 1px solid var(--c-line); }
+/* 탭 줄: 넘치면 가로로 넘기고 양끝을 흐리게 */
+.side-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, transparent, var(--c-text) 12px, var(--c-text) calc(100% - 12px), transparent);
+}
+.side-tab {
+  flex: none;
+  margin-bottom: -1px;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--c-text-3);
+  cursor: pointer;
+}
+.side-tab:hover { color: var(--c-text); }
+.side-tab[aria-selected="true"] { color: var(--c-text); border-bottom-color: var(--c-brand); }
+.side-collapse { flex: none; border: 0; background: none; padding: 0 10px; font-size: 11px; color: var(--c-text-3); cursor: pointer; }
+.side-collapse:hover { color: var(--c-text); }
+.side-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
+.side-empty { margin: 0; font-size: 13px; color: var(--c-text-3); }
+/* 접힌 보조 패널: 오른쪽 가장자리의 세로 손잡이 */
+.side-handle {
+  flex: none;
+  width: 18px;
+  border: 0;
+  border-left: 1px solid var(--c-line);
+  background: var(--c-surface);
+  font-size: 10px;
+  color: var(--c-text-3);
+  cursor: pointer;
+}
+.side-handle:hover { background: var(--c-surface-2); color: var(--c-text); }
 
 /* ── 상태 줄: 창 전체 폭, 위 헤어라인, 고정폭 ──────── */
 .status-bar {
