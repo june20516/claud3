@@ -2,7 +2,8 @@
 
 import type { HarnessEvent } from "../../../harness/events.js";
 import { summarizeToolInput } from "../../../harness/toolSummary.js";
-import { isVisibleEntry } from "../../../historyFilter.js";
+import { t } from "../messages.js";
+import { isVisibleEntry, userText } from "../../../historyFilter.js";
 import { TOOL_RESULT_MAX_CHARS } from "../../../harness/record/types.js";
 import type { RecordEntry } from "../../../harness/record/types.js";
 
@@ -148,6 +149,11 @@ function closeStreaming(state: ChatState): ChatState {
   return { ...state, items };
 }
 
+function withoutProgress(state: ChatState): ChatState {
+  const { progress: _progress, ...rest } = state;
+  return rest;
+}
+
 function setSubagentStatus(state: ChatState, agentId: string, status: "done" | "failed"): ChatState {
   const items = state.items.map((item): ChatItem =>
     item.kind === "subagent" && item.agentId === agentId ? { ...item, status } : item,
@@ -173,7 +179,10 @@ function withTruncated(text: string): string {
   return Array.from(text).slice(0, TOOL_RESULT_MAX_CHARS).join("");
 }
 
-/** 기록 항목을 대화 항목으로 바꾼다(최대 100개, 끝에 구분선) */
+/**
+ * 기록 항목을 대화 항목으로 바꾼다(최대 100개, 끝에 구분선).
+ * 전제: items를 통째로 대체하므로 세션 시작·교체 직후에만 온다(대화 호스트가 ready·replace 때 보냄).
+ */
 function historyItems(state: ChatState, entries: readonly RecordEntry[]): ChatState {
   let current = state;
   let persona: Extract<ChatItem, { kind: "persona" }> | undefined;
@@ -189,11 +198,14 @@ function historyItems(state: ChatState, entries: readonly RecordEntry[]): ChatSt
   };
   for (const entry of entries.filter(isVisibleEntry)) {
     if (entry.type === "user") {
+      const text = userText(entry.text);
+      if (text === undefined) continue;
       persona = undefined;
       const [id, next] = nextId(current);
       current = next;
-      items.push({ kind: "user", id, text: entry.text });
+      items.push({ kind: "user", id, text });
     } else if (entry.type === "assistant") {
+      if (entry.text.trim() === "") continue;
       const target = openPersona();
       const last = target.blocks.at(-1);
       target.blocks =
@@ -288,11 +300,14 @@ function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatSt
       };
       return { ...state, items: [...state.items, item], ...(progress === undefined ? {} : { progress }) };
     }
-    case "compact_failed":
-    case "error": {
-      const message = event.message;
-      return addWarning(state, message);
+    case "compact_failed": {
+      const progress = state.progress === undefined ? undefined : { ...state.progress, compacting: false };
+      const next = addWarning(state, event.message);
+      return progress === undefined ? next : { ...next, progress };
     }
+    case "error":
+      // 오류는 턴을 끝낸다(터미널 화면과 같다)
+      return addWarning(withoutProgress(closeStreaming(state)), event.message);
     case "notice":
       return pushItem(state, (id) => ({ kind: "notice", id, text: event.text, level: "info" }));
     case "todo_update": {
@@ -300,16 +315,17 @@ function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatSt
       return setTodo(state, done, event.items.length);
     }
     case "turn_result": {
-      const { progress: _progress, ...rest } = closeStreaming(state);
+      const rest = withoutProgress(closeStreaming(state));
       return event.isError
-        ? addWarning(rest, event.errorMessage ?? "", state.lastInput)
+        ? addWarning(rest, event.errorMessage ?? t("turnFailed"), state.lastInput)
         : rest;
     }
     case "history":
       return historyItems(state, event.entries);
+    case "session_closed":
+      return withoutProgress(closeStreaming(state));
     case "input":
     case "permission_mode":
-    case "session_closed":
       return state;
   }
 }

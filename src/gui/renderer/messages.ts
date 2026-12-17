@@ -11,6 +11,7 @@ export const M = {
   diffAdded: "+{added} −{removed}",
   monologueExpand: "전체 펼치기",
   monologueCollapse: "접기",
+  turnFailed: "응답을 마치지 못했어요",
 } as const;
 
 /** 문구 키로 글을 찾고 `{이름}` 자리를 값으로 바꾼다. */

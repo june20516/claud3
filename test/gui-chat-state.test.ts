@@ -231,4 +231,41 @@ describe("reduceChat", () => {
     reduceChat(before, { type: "event", event: text("b") }, 1);
     expect(JSON.stringify(before)).toBe(snapshot);
   });
+
+  it("error는 턴을 끝낸다(진행 persona 닫기, progress 제거)", () => {
+    const state = run([{ type: "userSent", text: "hi" }, text("중"), { type: "error", message: "끊김" }]);
+    expect(state.progress).toBeUndefined();
+    expect(personaOf(state).streaming).toBe(false);
+    expect(state.items.at(-1)).toMatchObject({ kind: "warning", text: "끊김" });
+  });
+
+  it("compact_failed는 compacting을 되돌린다", () => {
+    const state = run([{ type: "compact_start" }, { type: "compact_failed", message: "실패" }]);
+    expect(state.progress?.compacting).toBe(false);
+  });
+
+  it("history는 슬래시 명령 기록·빈 글·공백 assistant를 건너뛴다", () => {
+    const base = { id: "x", at: "t" };
+    const entries = [
+      { ...base, type: "user", text: "<command-name>/x</command-name>", source: "human" },
+      { ...base, type: "user", text: "  안녕  ", source: "human" },
+      { ...base, type: "assistant", text: "   " },
+    ] as unknown as RecordEntry[];
+    const state = run([{ type: "history", entries }]);
+    expect(state.items).toMatchObject([{ kind: "user", text: "안녕" }, { kind: "historyDivider" }]);
+  });
+
+  it("errorMessage 없는 isError turn_result는 기본 문구", () => {
+    const event = { ...turnResult(true) } as Extract<HarnessEvent, { type: "turn_result" }>;
+    delete event.errorMessage;
+    expect(run([event]).items[0]).toMatchObject({ kind: "warning", text: "응답을 마치지 못했어요" });
+  });
+
+  it("session_closed는 progress를 지운다", () => {
+    const state = run([
+      { type: "userSent", text: "hi" },
+      { type: "session_closed", sessionId: "s", totalCostUsd: 0, resumable: false },
+    ]);
+    expect(state.progress).toBeUndefined();
+  });
 });
