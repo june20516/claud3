@@ -47,6 +47,18 @@ describe("parseAppState", () => {
     expect(warn.length).toBeGreaterThan(0);
   });
 
+  it("0 이하인 폭·높이는 버리고 x·y 음수는 받는다", () => {
+    const state = parseAppState(
+      { panels: { personaWidth: 0 }, windowBounds: { x: -1200, y: -5, width: 0, height: 100 } },
+      () => undefined,
+    );
+    expect(state.panels.personaWidth).toBe(280);
+    expect(state.windowBounds).toBeUndefined();
+    const ok = parseAppState({ panels: { personaWidth: -3 }, windowBounds: { x: -1200, y: -5, width: 800, height: 600 } }, () => undefined);
+    expect(ok.panels.personaWidth).toBe(280);
+    expect(ok.windowBounds).toEqual({ x: -1200, y: -5, width: 800, height: 600 });
+  });
+
   it("객체가 아니면 기본값", () => {
     expect(parseAppState([], () => undefined)).toEqual(DEFAULT);
   });
@@ -80,7 +92,7 @@ describe("createAppStateStore", () => {
     expect(state.panels.personaWidth).toBe(400);
   });
 
-  it("쓰는 중 실패하면 원래 파일을 유지하고 임시 파일을 남기지 않는다", async () => {
+  it("쓰기가 실패하면 임시 파일을 남기지 않고 다음 update는 계속 동작한다", async () => {
     const store = open();
     await store.update((s) => ({ ...s, lastPersona: "원래" }));
     // 임시 파일 경로(<file>.tmp-*)를 디렉터리가 막게 해 쓰기를 실패시킨다: rename 대상이 비어 있지 않은 디렉터리

@@ -47,7 +47,7 @@ export function parseAppState(raw: unknown, warn: (message: string) => void): Ap
   if (typeof raw.lastPersona === "string") state.lastPersona = raw.lastPersona;
 
   if (isRecord(raw.panels)) {
-    if (isFiniteNumber(raw.panels.personaWidth)) state.panels.personaWidth = raw.panels.personaWidth;
+    if (isFiniteNumber(raw.panels.personaWidth) && raw.panels.personaWidth > 0) state.panels.personaWidth = raw.panels.personaWidth;
     if (typeof raw.panels.personaCollapsed === "boolean") state.panels.personaCollapsed = raw.panels.personaCollapsed;
   }
 
@@ -57,7 +57,9 @@ export function parseAppState(raw: unknown, warn: (message: string) => void): Ap
     isFiniteNumber(bounds.x) &&
     isFiniteNumber(bounds.y) &&
     isFiniteNumber(bounds.width) &&
-    isFiniteNumber(bounds.height)
+    bounds.width > 0 &&
+    isFiniteNumber(bounds.height) &&
+    bounds.height > 0
   ) {
     state.windowBounds = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
   }
