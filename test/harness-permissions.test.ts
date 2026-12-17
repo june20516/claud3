@@ -7,7 +7,7 @@ import {
   PLAN_MODE_DENIED_MESSAGE,
 } from "../src/harness/permissions.js";
 import { ruleDeniedMessage } from "../src/harness/permissionRules/decide.js";
-import { collectRules } from "../src/harness/permissionRules/match.js";
+import { collectRules, firstMatchingRule } from "../src/harness/permissionRules/match.js";
 import type { PermissionDecision, PermissionRequest } from "../src/harness/prompts.js";
 import type { ToolPermissionRequest } from "../src/harness/runner.js";
 
@@ -194,6 +194,20 @@ describe("권한 카드와 항상 허용", () => {
     const both = setup({ hookAsked: true, ask: ["Bash"] });
     await both.gate.decide(bash("ls"));
     expect(both.prompter.mock.calls[0][0].askReason).toBe("묻기 규칙 Bash 때문에 묻습니다");
+  });
+
+  it("복합 Bash 명령은 하위 명령에 맞는 Bash 규칙을 고르고, 앞에 다른 도구 규칙이 있어도 건너뛴다", () => {
+    const ctx = { projectRoot: "/p", homeDir: "/h", cwd: "/p" };
+    const call = { toolName: "Bash", input: { command: "git add . && git commit -m x" } };
+    const rules = collectRules([{ allow: ["Read", "Bash(git add:*)", "Bash(git commit:*)"], ask: [], deny: [] }]).allow;
+    // allow는 하위 명령마다 다른 규칙이 맞아야 하므로 단독으로 맞는 규칙이 없다
+    expect(firstMatchingRule(rules, call, "allow", ctx)?.text).toBe("Bash(git add:*)");
+  });
+
+  it("ask 규칙 목록 맨 앞에 다른 도구 규칙이 있어도 askReason은 맞은 Bash 규칙을 가리킨다", async () => {
+    const { gate, prompter } = setup({ ask: ["Read", "Bash(npm publish:*)"] });
+    await gate.decide(bash("ls && npm publish"));
+    expect(prompter.mock.calls[0][0].askReason).toBe("묻기 규칙 Bash(npm publish:*) 때문에 묻습니다");
   });
 
   it("규칙 없는 일반 카드는 묻는 이유 없이 입력만 담는다", async () => {

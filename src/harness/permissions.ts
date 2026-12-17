@@ -16,6 +16,7 @@ export const DENIED_MESSAGE = "사용자가 거부했습니다";
 export const HOOK_DENIED_MESSAGE = "권한 요청 훅이 거절했습니다";
 
 export const HOOK_ASK_REASON = "훅이 확인을 요청해 묻습니다";
+export const askRuleReason = (rule: string): string => `묻기 규칙 ${rule} 때문에 묻습니다`;
 
 const ALLOW: ToolPermissionDecision = { behavior: "allow" };
 
@@ -112,7 +113,7 @@ export function createPermissionGate(deps: PermissionGateDeps) {
       // allow 규칙을 저장해도 ask가 먼저라 다시 묻게 되므로 "항상 허용"은 보이지 않는다.
       const askRule = firstMatchingRule(rules.ask, call, "ask", ctx);
       if (askRule || deps.hookAsked(request.toolUseId)) {
-        return askCard(request, call, false, askRule ? `묻기 규칙 ${askRule.text} 때문에 묻습니다` : HOOK_ASK_REASON);
+        return askCard(request, call, false, askRule ? askRuleReason(askRule.text) : HOOK_ASK_REASON);
       }
 
       // 6단계: 권한 모드
