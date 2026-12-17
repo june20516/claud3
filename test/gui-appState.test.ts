@@ -1,0 +1,124 @@
+import { mkdtemp, readFile, readdir, rm, writeFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  RECENT_PROJECT_LIMIT,
+  createAppStateStore,
+  parseAppState,
+  touchRecentProject,
+  type AppState,
+} from "../src/gui/main/appState.js";
+
+const DEFAULT: AppState = { recentProjects: [], panels: { personaWidth: 280, personaCollapsed: false } };
+
+let dir: string;
+let file: string;
+let warnings: string[];
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "app-state-"));
+  file = join(dir, "gui", "state.json");
+  warnings = [];
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const open = () => createAppStateStore({ file, onWarning: (m) => warnings.push(m) });
+
+describe("parseAppState", () => {
+  it("recentProjects에 섞인 잘못된 항목만 버리고 모르는 최상위 키는 버린다", () => {
+    const warn: string[] = [];
+    const state = parseAppState(
+      {
+        recentProjects: ["문자열", { path: "/a", lastUsedAt: "2026-01-01T00:00:00.000Z", lastPersona: "유리" }, { path: 1 }],
+        lastPersona: "유리",
+        panels: { personaWidth: 300, personaCollapsed: true },
+        windowBounds: { x: 1, y: 2, width: 3, height: 4 },
+        unknownKey: 1,
+      },
+      (m) => warn.push(m),
+    );
+    expect(state.recentProjects).toEqual([{ path: "/a", lastUsedAt: "2026-01-01T00:00:00.000Z", lastPersona: "유리" }]);
+    expect(state.panels).toEqual({ personaWidth: 300, personaCollapsed: true });
+    expect(state.windowBounds).toEqual({ x: 1, y: 2, width: 3, height: 4 });
+    expect("unknownKey" in state).toBe(false);
+    expect(warn.length).toBeGreaterThan(0);
+  });
+
+  it("객체가 아니면 기본값", () => {
+    expect(parseAppState([], () => undefined)).toEqual(DEFAULT);
+  });
+});
+
+describe("createAppStateStore", () => {
+  it("파일이 없으면 기본값", async () => {
+    expect(await open().read()).toEqual(DEFAULT);
+    expect(warnings).toEqual([]);
+  });
+
+  it("깨진 JSON은 경고 한 번 뒤 기본값, 다음 update가 정상 파일로 덮는다", async () => {
+    await mkdir(join(dir, "gui"), { recursive: true });
+    await writeFile(file, "{깨짐", "utf8");
+    const store = open();
+    expect(await store.read()).toEqual(DEFAULT);
+    expect(await store.read()).toEqual(DEFAULT);
+    expect(warnings).toHaveLength(1);
+    await store.update((s) => ({ ...s, lastPersona: "유리" }));
+    expect(JSON.parse(await readFile(file, "utf8")).lastPersona).toBe("유리");
+  });
+
+  it("동시에 update 두 번 해도 두 변경이 모두 남는다", async () => {
+    const store = open();
+    await Promise.all([
+      store.update((s) => ({ ...s, lastPersona: "유리" })),
+      store.update((s) => ({ ...s, panels: { ...s.panels, personaWidth: 400 } })),
+    ]);
+    const state = await open().read();
+    expect(state.lastPersona).toBe("유리");
+    expect(state.panels.personaWidth).toBe(400);
+  });
+
+  it("쓰는 중 실패하면 원래 파일을 유지하고 임시 파일을 남기지 않는다", async () => {
+    const store = open();
+    await store.update((s) => ({ ...s, lastPersona: "원래" }));
+    // 임시 파일 경로(<file>.tmp-*)를 디렉터리가 막게 해 쓰기를 실패시킨다: rename 대상이 비어 있지 않은 디렉터리
+    await rm(file);
+    await mkdir(join(file, "막음"), { recursive: true });
+    await expect(store.update((s) => ({ ...s, lastPersona: "새것" }))).rejects.toThrow();
+    const names = await readdir(join(dir, "gui"));
+    expect(names.filter((n) => n.includes(".tmp-"))).toEqual([]);
+    // 실패한 update 뒤에도 다음 update는 계속 동작한다
+    await rm(file, { recursive: true });
+    await store.update((s) => ({ ...s, lastPersona: "복구" }));
+    expect((await open().read()).lastPersona).toBe("복구");
+  });
+});
+
+describe("touchRecentProject", () => {
+  const now = new Date("2026-12-17T01:02:03.000Z");
+
+  it("같은 경로를 맨 앞으로 옮기고 인격·시각과 앱 전체 lastPersona를 갱신한다", () => {
+    const base: AppState = {
+      ...DEFAULT,
+      recentProjects: [
+        { path: "/a", lastUsedAt: "2026-01-01T00:00:00.000Z" },
+        { path: "/b", lastUsedAt: "2026-01-02T00:00:00.000Z", lastPersona: "옛" },
+      ],
+    };
+    const next = touchRecentProject(base, "/b", "유리", now);
+    expect(next.recentProjects.map((p) => p.path)).toEqual(["/b", "/a"]);
+    expect(next.recentProjects[0]).toEqual({ path: "/b", lastUsedAt: now.toISOString(), lastPersona: "유리" });
+    expect(next.lastPersona).toBe("유리");
+    expect(base.recentProjects[0]?.path).toBe("/a");
+  });
+
+  it("21개째는 잘린다", () => {
+    let state = DEFAULT;
+    for (let i = 0; i <= RECENT_PROJECT_LIMIT; i += 1) state = touchRecentProject(state, `/p${i}`, "유리", now);
+    expect(state.recentProjects).toHaveLength(RECENT_PROJECT_LIMIT);
+    expect(state.recentProjects[0]?.path).toBe(`/p${RECENT_PROJECT_LIMIT}`);
+    expect(state.recentProjects.some((p) => p.path === "/p0")).toBe(false);
+  });
+});
