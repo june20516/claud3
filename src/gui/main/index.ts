@@ -1,11 +1,12 @@
 // Electron main: 앱 수명·창·메뉴·IPC를 조립한다. 대화 하나는 창마다 대화 호스트(conversationHost.ts)가 맡는다.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, type OpenDialogOptions, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell, type OpenDialogOptions, type WebContents } from "electron";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openConversation } from "../../app/conversation.js";
 import { createAppServices, waitForMigrationBeforeExit, type AppServices } from "../../app/services.js";
 import { readApiKey } from "../../auth.js";
+import { findProjectRoot } from "../../harness/config/rulebook.js";
 import { createHistorySaver, HISTORY_SIZE, loadHistory } from "../../inputHistory.js";
 import { personaColor, type PersonaDisplay } from "../../persona/display.js";
 import { faceFor } from "../../persona/face.js";
@@ -13,14 +14,14 @@ import { readMood } from "../../persona/mood.js";
 import { listPersonas, loadProfile } from "../../persona/store.js";
 import { CLAUDE_SDK_RUNNER_ID } from "../../runner/claudeSdk/runner.js";
 import { SESSION_LIST_LIMIT } from "../../sessionList.js";
-import { configDir } from "../../usageStore.js";
+import { onUsageCall } from "../../usageLog.js";
+import { configDir, resetStartingCredit } from "../../usageStore.js";
 import { readUserConfig, writeUserConfig, type GuiTheme } from "../../userConfig.js";
 import { readWorkspaceInfo } from "../../workspaceInfo.js";
 import {
   INVOKE_CHANNELS,
   invokeChannel,
   MAIN_CHANNEL,
-  type CostDetail,
   type MainToRenderer,
   type PersonaCard,
   type ScreenErrorKind,
@@ -30,6 +31,8 @@ import {
 import { productName } from "../shared/product.js";
 import { createAppStateStore, panelsStateMessage, touchRecentProject, type AppState } from "./appState.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";
+import { createCostReader, dayKey } from "./costSummary.js";
+import { createFileAccess, type FileAccess } from "./fileAccess.js";
 import { CONTENT_SECURITY_POLICY } from "./csp.js";
 import {
   parseAnswerPermissionArgs,
@@ -41,9 +44,11 @@ import {
   parseOpenProjectArgs,
   parseOpenSessionArgs,
   parsePanelsArgs,
+  parsePathArg,
   parsePathsArg,
   parseSendArgs,
   parseStringArg,
+  parseUsdArg,
 } from "./ipcArgs.js";
 import { buildMenuTemplate, menuActionToMessage, type UiMenuAction } from "./menu.js";
 import { createStartCommands, START_NOT_READY_MESSAGE, type StartCommands } from "./personaCreate.js";
@@ -85,6 +90,8 @@ interface ChatEntry extends EntryBase {
   kind: "chat";
   cwd: string;
   host: ConversationHost;
+  /** 창 cwd의 프로젝트 루트 안 파일 접근(보조 패널). 같은 창에서 인격을 바꿔도 cwd가 같아 그대로 쓴다 */
+  files: Promise<FileAccess>;
   /** 닫는 중(호스트 닫기를 기다림)이거나 닫음 */
   closing: boolean;
 }
@@ -124,6 +131,9 @@ let loadingServices: Promise<void> | undefined;
 let noticesSubscribed = false;
 /** 대화 호스트의 권한·질문 요청 id. 같은 창에서 호스트를 바꿔도 겹치지 않게 프로세스 단위로 센다 */
 let lastRequestId = 0;
+
+/** 비용 기록 읽기. 파일 캐시를 창끼리 나눠 쓰게 프로세스에 하나 */
+const costReader = createCostReader({ dir: configRoot, now: () => new Date(), onWarning: warn });
 
 const appStateStore = createAppStateStore({ file: join(configRoot, "gui", "state.json"), onWarning: warn });
 const saveHistory = createHistorySaver(historyFile, (error) => warn(`입력 기록을 저장하지 못했습니다: ${errorText(error)}`));
@@ -309,6 +319,7 @@ function makeHost(window: BrowserWindow, cwd: string, persona: string, appServic
     readWorkspace: () => readWorkspaceInfo({ cwd }),
     showThinking: () => showThinking,
     nextRequestId: () => ++lastRequestId,
+    cost: { brief: (sessionId) => costReader.brief(sessionId), subscribe: onUsageCall },
     actions: {
       newConversation: (name, inNewWindow) => newConversation(windowId, name, inNewWindow),
       openSession: (sessionId, inNewWindow) => openSession(windowId, sessionId, inNewWindow),
@@ -374,6 +385,7 @@ async function openChatWindow(params: { cwd: string; persona: string; resume?: s
     ...entryBase(window),
     cwd: params.cwd,
     host: makeHost(window, params.cwd, params.persona, appServices),
+    files: projectFiles(params.cwd),
     closing: false,
   };
   entries.set(id, entry);
@@ -382,6 +394,13 @@ async function openChatWindow(params: { cwd: string; persona: string; resume?: s
   await rememberProject(params.cwd, params.persona);
   closeStartWindows();
   startHost(entry, params.resume);
+}
+
+function projectFiles(cwd: string): Promise<FileAccess> {
+  // 루트를 찾지 못하면 cwd를 루트로 본다
+  return findProjectRoot(cwd)
+    .catch(() => cwd)
+    .then((root) => createFileAccess({ root, shell }));
 }
 
 /** 창 닫기: 호스트를 닫은 뒤 창을 없앤다. 남은 대화 창이 없으면 시작 창 */
@@ -587,6 +606,22 @@ function hostOf(entry: Entry): ConversationHost | undefined {
   return entry.kind === "chat" && !entry.closing ? entry.host : undefined;
 }
 
+/** 대화 창의 파일 접근. 시작 창은 프로젝트가 없어 모든 경로가 밖이다 */
+function filesOf(entry: Entry): Promise<FileAccess> | undefined {
+  return entry.kind === "chat" ? entry.files : undefined;
+}
+
+async function setStartingCredit(usd: number): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    await resetStartingCredit(usd, dayKey(new Date()), configRoot);
+  } catch (error) {
+    return { ok: false, message: `시작 잔액을 바꾸지 못했습니다: ${errorText(error)}` };
+  }
+  // 잔액은 모든 창의 상태 줄에 보인다
+  await Promise.all(chatEntries().flatMap((entry) => (entry.closing ? [] : [entry.host.postCostSummary()])));
+  return { ok: true };
+}
+
 /**
  * 채널마다 처리기. 빠진 채널이 있으면 컴파일 오류. 대화 호스트가 없는 창(시작 창)의 대화 호출은 무시하되,
  * 명령(/persona-create)과 그 질문 답은 시작 창 명령 처리로 보낸다
@@ -665,16 +700,30 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     entry.window.webContents.findInPage(text, { forward, findNext: entry.findText === text });
     entry.findText = text;
   },
-  // 임시 처리기: Task 8이 실제 구현으로 바꾼다
-  listDir: () => ({ error: "unreadable" }),
-  readFile: () => ({ kind: "error", reason: "unreadable" }),
-  openPath: () => false,
-  revealPath: () => false,
-  pathsExist: (_entry, args) => (parsePathsArg(args) ?? []).map(() => false),
-  costDetail: (): CostDetail => ({
-    sessionUsd: 0, todayUsd: 0, monthUsd: 0, startingCreditUsd: 0, remainingUsd: 0, rows: [], readFailed: true,
-  }),
-  setStartingCredit: () => ({ ok: false, message: "아직 지원하지 않습니다" }),
+  listDir: async (entry, args) => {
+    const path = required(parsePathArg(args), "listDir");
+    const files = await filesOf(entry);
+    return files === undefined ? { error: "outside" } : files.listDir(path);
+  },
+  readFile: async (entry, args) => {
+    const path = required(parsePathArg(args), "readFile");
+    const files = await filesOf(entry);
+    return files === undefined ? { kind: "error", reason: "outside" } : files.readFile(path);
+  },
+  openPath: async (entry, args) => {
+    const path = required(parsePathArg(args), "openPath");
+    return (await filesOf(entry))?.openPath(path) ?? false;
+  },
+  revealPath: async (entry, args) => {
+    const path = required(parsePathArg(args), "revealPath");
+    return (await filesOf(entry))?.revealPath(path) ?? false;
+  },
+  pathsExist: async (entry, args) => {
+    const paths = required(parsePathsArg(args), "pathsExist");
+    return (await filesOf(entry))?.pathsExist(paths) ?? paths.map(() => false);
+  },
+  costDetail: (entry) => costReader.detail(hostOf(entry)?.sessionId),
+  setStartingCredit: (_entry, args) => setStartingCredit(required(parseUsdArg(args), "setStartingCredit")),
   stopFindInPage: (entry) => {
     entry.window.webContents.stopFindInPage("clearSelection");
     delete entry.findText;

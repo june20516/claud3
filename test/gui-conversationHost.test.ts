@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,11 +9,12 @@ import type { PermissionDecision, UserQuestionAnswers } from "../src/harness/pro
 import type { Runner } from "../src/harness/runner.js";
 import type { HarnessSession } from "../src/harness/session.js";
 import { createConversationHost, type ConversationHostDeps } from "../src/gui/main/conversationHost.js";
-import { isMainToRenderer, type MainToRenderer, type ScreenPhase } from "../src/gui/shared/ipc.js";
+import { isMainToRenderer, type CostBrief, type MainToRenderer, type ScreenPhase } from "../src/gui/shared/ipc.js";
 import { initialMood, readMood } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import type { PersonaSnapshot } from "../src/persona/runtime.js";
 import type { StartupIo } from "../src/ui/runOptions.js";
+import type { UsageCall } from "../src/usageLog.js";
 import { addUsage, readUsage } from "../src/usageStore.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
@@ -159,6 +160,23 @@ async function setup(options: FakeOptions = {}) {
     openSession: vi.fn(async (_id: string, _inNewWindow: boolean) => undefined),
     openSessionSheet: vi.fn(),
   };
+  const usageListeners = new Set<(call: UsageCall) => void>();
+  const cost = {
+    brief: vi.fn(async (sessionId: string | undefined): Promise<CostBrief> => ({
+      sessionUsd: sessionId === undefined ? 0 : 0.42,
+      todayUsd: 3.1,
+      remainingUsd: 81.2,
+    })),
+    subscribe: (listener: (call: UsageCall) => void) => {
+      usageListeners.add(listener);
+      return () => {
+        usageListeners.delete(listener);
+      };
+    },
+  };
+  const recordUsage = (call: Partial<UsageCall> = {}): void => {
+    for (const listener of usageListeners) listener({ at: new Date().toISOString(), kind: "turn", models: {}, usd: 0.1, ...call });
+  };
   const deps: ConversationHostDeps = {
     windowId: 7,
     cwd: "/work/proj",
@@ -176,6 +194,7 @@ async function setup(options: FakeOptions = {}) {
     readWorkspace: async () => ({ directory: "~/proj", branch: "main" }),
     showThinking: () => true,
     actions,
+    cost,
     // main이 창마다 들고 새 호스트에 넘기는 요청 id 카운터
     nextRequestId: (() => {
       let seq = 0;
@@ -191,7 +210,7 @@ async function setup(options: FakeOptions = {}) {
     messages.flatMap((message) => (message.channel === "window:state" ? [message.state.phase] : []));
   const of = <C extends MainToRenderer["channel"]>(channel: C): Extract<MainToRenderer, { channel: C }>[] =>
     messages.filter((message): message is Extract<MainToRenderer, { channel: C }> => message.channel === channel);
-  return { host, fake, messages, params, phases, of, actions, deps };
+  return { host, fake, messages, params, phases, of, actions, deps, cost, recordUsage, usageListeners };
 }
 
 describe("createConversationHost", () => {
@@ -734,5 +753,116 @@ describe("createConversationHost", () => {
     expect(ctx.host.hasRecord).toBe(false);
     await ctx.host.start();
     expect(ctx.host.hasRecord).toBe(true);
+  });
+});
+
+describe("생성물 판정", () => {
+  function writeEvent(toolUseId: string, filePath: string): HarnessEvent {
+    return { type: "tool_start", toolUseId, name: "Write", summary: filePath, input: { file_path: filePath, content: "x" } };
+  }
+
+  it("새 파일 Write면 tool:created가 session:event보다 먼저", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const dir = tempDir("host-created-");
+    ctx.fake.emit(writeEvent("t1", join(dir, "new.ts")));
+    // 상대 경로는 cwd(/work/proj) 기준이라 없는 파일이다
+    ctx.fake.emit(writeEvent("t2", "src/new.ts"));
+    const channels = ctx.messages
+      .filter((message) => message.channel === "tool:created" || message.channel === "session:event")
+      .map((message) => (message.channel === "tool:created" ? `created:${message.toolUseId}` : `event:${message.channel === "session:event" && message.event.type === "tool_start" ? message.event.toolUseId : "-"}`));
+    expect(channels.filter((name) => name !== "event:-")).toEqual(["created:t1", "event:t1", "created:t2", "event:t2"]);
+  });
+
+  it("있는 파일 Write면 tool:created 없음", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const dir = tempDir("host-created-");
+    const existing = join(dir, "old.ts");
+    writeFileSync(existing, "old");
+    ctx.fake.emit(writeEvent("t1", existing));
+    // Write가 아니거나 경로가 없으면 판정하지 않는다
+    ctx.fake.emit({ type: "tool_start", toolUseId: "t2", name: "Edit", summary: "", input: { file_path: join(dir, "x.ts") } });
+    ctx.fake.emit({ type: "tool_start", toolUseId: "t3", name: "Write", summary: "", input: {} });
+    expect(ctx.of("tool:created")).toEqual([]);
+    expect(ctx.of("session:event").filter((message) => message.event.type === "tool_start")).toHaveLength(3);
+  });
+});
+
+describe("비용 요약 알림", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    vi.useFakeTimers();
+    const before = ctx.of("cost:summary").length;
+    ctx.recordUsage({ sessionId: "s1" });
+    await vi.advanceTimersByTimeAsync(500);
+    ctx.recordUsage({ sessionId: "s1", kind: "persona" });
+    // 세션 밖 줄도 오늘·잔액이 바뀌므로 모은다
+    ctx.recordUsage({});
+    // 다른 창의 세션 줄은 무시한다
+    ctx.recordUsage({ sessionId: "other" });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(ctx.of("cost:summary")).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ctx.of("cost:summary")).toHaveLength(before + 1);
+    expect(ctx.of("cost:summary").at(-1)?.cost).toEqual({ sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 });
+    expect(ctx.cost.brief).toHaveBeenLastCalledWith("s1");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(ctx.of("cost:summary")).toHaveLength(before + 1);
+
+    ctx.recordUsage({ sessionId: "other" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(ctx.of("cost:summary")).toHaveLength(before + 1);
+  });
+
+  it("턴이 끝나면 턴 기록을 기다린 뒤 cost:summary를 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    let finishRecord = (): void => undefined;
+    const recorded = new Promise<void>((resolve) => (finishRecord = resolve));
+    ctx.fake.conversation.usageAfterTurn = async () => {
+      await recorded;
+      return readUsage(ctx.deps.services.configDir);
+    };
+    const before = ctx.of("cost:summary").length;
+    ctx.fake.emit({ type: "turn_result", costUsd: 0.1, totalCostUsd: 0.1, model: "claude-test", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, isError: false });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(ctx.of("cost:summary")).toHaveLength(before);
+    finishRecord();
+    await vi.waitFor(() => expect(ctx.of("cost:summary")).toHaveLength(before + 1));
+  });
+
+  it("닫으면 타이머와 구독을 정리한다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    vi.useFakeTimers();
+    const before = ctx.of("cost:summary").length;
+    ctx.recordUsage({ sessionId: "s1" });
+    await ctx.host.close();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(ctx.of("cost:summary")).toHaveLength(before);
+    expect(ctx.usageListeners.size).toBe(0);
+  });
+
+  it("화면이 다시 구독하거나 세션을 바꾸면 cost:summary를 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const before = ctx.of("cost:summary").length;
+    ctx.host.ready();
+    await vi.waitFor(() => expect(ctx.of("cost:summary")).toHaveLength(before + 1));
+    await ctx.host.replaceSession();
+    await vi.waitFor(() => expect(ctx.of("cost:summary")).toHaveLength(before + 2));
+  });
+
+  it("postCostSummary는 지금 세션의 요약을 바로 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    await ctx.host.postCostSummary();
+    expect(ctx.of("cost:summary").at(-1)?.cost.sessionUsd).toBe(0.42);
   });
 });
