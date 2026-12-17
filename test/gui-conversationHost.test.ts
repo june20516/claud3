@@ -441,4 +441,11 @@ describe("createConversationHost", () => {
     ctx.fake.emit({ type: "text_delta", text: "한다)\n" });
     expect(ctx.of("persona:display").at(-1)?.display).not.toHaveProperty("latestAction");
   });
+  it("start(resume)의 미리 연결이 실패하면 첫 send의 재연결도 같은 resume으로 연다", async () => {
+    const ctx = await setup({ startFailures: 1 });
+    await ctx.host.start("abc");
+    ctx.host.send("안녕", []);
+    await vi.waitFor(() => expect(ctx.fake.session.send).toHaveBeenCalledWith("안녕"));
+    expect(ctx.fake.session.start.mock.calls).toEqual([["abc"], ["abc"]]);
+  });
 });

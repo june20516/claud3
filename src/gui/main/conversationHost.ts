@@ -99,6 +99,8 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let connectFailed = false;
   /** 입력을 보낸 적이 있는지. 미리 연결 중 보낸 입력이 있으면 시작 뒤 phase를 chat으로 둔다 */
   let sentInput = false;
+  /** 지금 세션을 연 resume id. 미리 연결이 실패한 뒤 다시 연결할 때도 같은 세션으로 연다 */
+  let resumeTarget: string | undefined;
   let reconnecting: Promise<void> | undefined;
   let unsubscribePersona: (() => void) | undefined;
   let closed = false;
@@ -271,7 +273,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   async function reconnectThenDeliver(message: string): Promise<void> {
     const session = conversation?.session;
     if (session === undefined) return;
-    reconnecting ??= session.start().then(
+    reconnecting ??= session.start(resumeTarget).then(
       () => {
         connectFailed = false;
       },
@@ -316,6 +318,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     },
 
     async start(resume) {
+      resumeTarget = resume;
       postState();
       const result = await deps.open(services, {
         cwd,
@@ -430,6 +433,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         return false;
       }
       if (replaced) {
+        resumeTarget = resume;
         connectFailed = false;
         sentInput = false;
         // 새 대화의 행동 줄은 처음부터 읽는다.
