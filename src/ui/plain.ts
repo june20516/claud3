@@ -532,7 +532,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
 
   const run = (
     session: HarnessSession,
-    { commandContext, recordUsage, startupCommand, readWorkspace, resume, notices, beforeStart }: UiRunOptions,
+    { commandContext, usageAfterTurn, startupCommand, readWorkspace, resume, notices, beforeStart }: UiRunOptions,
   ): Promise<void> =>
     new Promise((resolve) => {
       activeSession = session;
@@ -554,9 +554,9 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         }
       };
 
-      const printStatusLine = async (costUsd: number): Promise<void> => {
+      const printStatusLine = async (): Promise<void> => {
         try {
-          const snapshot = await recordUsage(costUsd);
+          const snapshot = await usageAfterTurn();
           const statusLine = formatStatusLine({
             model: session.currentModel,
             permissionMode: session.currentPermissionMode,
@@ -591,7 +591,7 @@ export function createPlainUi({ input, output, terminal = isTty(input), historyF
         write(markdown.flush());
         write(formatEvent(event, { width: columnsOf(output), ...placeOf(event) }));
         if (event.type === "turn_result") {
-          await printStatusLine(event.costUsd);
+          await printStatusLine();
         }
         if (event.type === "turn_result" || event.type === "error") {
           promptIfIdle();

@@ -14,7 +14,6 @@ import type { SelectablePermissionMode } from "./permissionModes.js";
 import { createInkUi } from "./ui/ink/index.js";
 import { createPlainUi } from "./ui/plain.js";
 import type { ChatUi } from "./ui/runOptions.js";
-import { addUsage } from "./usageStore.js";
 import { readUserConfig, resolvePermissionMode } from "./userConfig.js";
 import { readWorkspaceInfo } from "./workspaceInfo.js";
 
@@ -264,8 +263,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     ...(startupCommand === undefined ? {} : { startupCommand }),
     ...(args.resume === undefined ? {} : { resume: args.resume }),
     readWorkspace: () => readWorkspaceInfo({ cwd }),
-    // 턴 비용은 하네스가 토큰×가격표로 추정한 값이다.
-    recordUsage: (costUsd) => addUsage(costUsd, services.configDir),
+    usageAfterTurn: conversation.usageAfterTurn,
     ...(conversation.persona === undefined ? {} : { persona: conversation.persona }),
     notices: services.notices,
     beforeStart: conversation.beforeStart,

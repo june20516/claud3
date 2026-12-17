@@ -120,7 +120,7 @@ const ZERO_USAGE = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 
 function renderApp(
   overrides: {
-    recordUsage?: UiRunOptions["recordUsage"];
+    usageAfterTurn?: UiRunOptions["usageAfterTurn"];
     readUsage?: UiRunOptions["commandContext"]["readUsage"];
     listSessions?: UiRunOptions["commandContext"]["listSessions"];
     startupCommand?: string;
@@ -132,7 +132,7 @@ function renderApp(
   const session = new FakeSession();
   const store = new InkUiStore();
   if (overrides.starting === true) store.setStarting(true);
-  const recordUsage = overrides.recordUsage ?? vi.fn(async (_costUsd: number) => SNAPSHOT);
+  const usageAfterTurn = overrides.usageAfterTurn ?? vi.fn(async () => SNAPSHOT);
   const options: UiRunOptions = {
     commandContext: {
       session: session.asSession(),
@@ -140,7 +140,7 @@ function renderApp(
       ...(overrides.listSessions === undefined ? {} : { listSessions: overrides.listSessions }),
       ...(overrides.createPersona === undefined ? {} : { createPersona: overrides.createPersona }),
     },
-    recordUsage,
+    usageAfterTurn,
     ...(overrides.readWorkspace === undefined ? {} : { readWorkspace: overrides.readWorkspace }),
   };
   const onClosed = vi.fn();
@@ -155,7 +155,7 @@ function renderApp(
     />,
   );
   const frame = (): string => plainFrame(view.lastFrame);
-  return { ...view, session, store, recordUsage, onClosed, frame };
+  return { ...view, session, store, usageAfterTurn, onClosed, frame };
 }
 
 afterEach(() => {
@@ -942,22 +942,22 @@ describe("App", () => {
     expect(frame()).not.toContain("크레딧 잔여 추정");
   });
 
-  it("turn_result마다 recordUsage 결과로 잔액을 갱신한다", async () => {
-    const recordUsage = vi.fn(async (_costUsd: number) => ({ startingCreditUsd: 100, spentUsd: 10 }));
-    const { session, frame } = renderApp({ recordUsage });
+  it("turn_result마다 usageAfterTurn 결과로 잔액을 갱신한다", async () => {
+    const usageAfterTurn = vi.fn(async () => ({ startingCreditUsd: 100, spentUsd: 10 }));
+    const { session, frame } = renderApp({ usageAfterTurn });
 
     session.totalCostUsd = 0.25;
     session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.25, totalCostUsd: 0.25, isError: false });
 
     await vi.waitFor(() => expect(frame()).toContain("세션 $0.2500 · 크레딧 잔여 추정 $90.00"));
-    expect(recordUsage).toHaveBeenCalledWith(0.25);
+    expect(usageAfterTurn).toHaveBeenCalledTimes(1);
   });
 
-  it("recordUsage가 실패하면 오류 notice를 보인다", async () => {
-    const recordUsage = vi.fn(async (): Promise<UsageSnapshot> => {
+  it("usageAfterTurn가 실패하면 오류 notice를 보인다", async () => {
+    const usageAfterTurn = vi.fn(async (): Promise<UsageSnapshot> => {
       throw new Error("디스크 가득");
     });
-    const { session, frame } = renderApp({ recordUsage });
+    const { session, frame } = renderApp({ usageAfterTurn });
 
     session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
 
@@ -1361,17 +1361,17 @@ describe("App", () => {
 
   it("turn_result 뒤의 이벤트는 사용량 기록이 끝난 뒤에 처리한다", async () => {
     let finishRecord: (snapshot: UsageSnapshot) => void = () => undefined;
-    const recordUsage = vi.fn(
+    const usageAfterTurn = vi.fn(
       () =>
         new Promise<UsageSnapshot>((resolve) => {
           finishRecord = resolve;
         }),
     );
-    const { session, frame } = renderApp({ recordUsage });
+    const { session, frame } = renderApp({ usageAfterTurn });
 
     session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
     session.emit({ type: "error", message: "다음 오류" });
-    await vi.waitFor(() => expect(recordUsage).toHaveBeenCalled());
+    await vi.waitFor(() => expect(usageAfterTurn).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(frame()).not.toContain("다음 오류");
     finishRecord(SNAPSHOT);
@@ -1416,7 +1416,7 @@ describe("createInkUi", () => {
 
     const running = ui.run(session.asSession(), {
       commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT },
-      recordUsage: async () => SNAPSHOT,
+      usageAfterTurn: async () => SNAPSHOT,
     });
     await vi.waitFor(() => expect(written).toContain("\u001b[?u"));
     await session.close();
@@ -1430,7 +1430,7 @@ describe("createInkUi", () => {
 
     const running = ui.run(session.asSession(), {
       commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT },
-      recordUsage: async () => SNAPSHOT,
+      usageAfterTurn: async () => SNAPSHOT,
     });
     expect(session.start).toHaveBeenCalledTimes(1);
     expect(session.start).toHaveBeenCalledWith(undefined);
@@ -1447,7 +1447,7 @@ describe("createInkUi", () => {
 
     const running = ui.run(session.asSession(), {
       commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT },
-      recordUsage: async () => SNAPSHOT,
+      usageAfterTurn: async () => SNAPSHOT,
       resume: "abc",
     });
     expect(session.start).toHaveBeenCalledWith("abc");
@@ -1470,7 +1470,7 @@ describe("createInkUi", () => {
         readUsage: async () => SNAPSHOT,
         migration: { inProgress: () => true, done },
       },
-      recordUsage: async () => SNAPSHOT,
+      usageAfterTurn: async () => SNAPSHOT,
       resume: "abc",
     });
     await vi.waitFor(() => expect(output()).toContain("이전 대화를 옮기는 중이에요"));
@@ -1488,7 +1488,7 @@ describe("createInkUi", () => {
     connectSession(
       store,
       session.asSession(),
-      { commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT }, recordUsage: async () => SNAPSHOT, notices },
+      { commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT }, usageAfterTurn: async () => SNAPSHOT, notices },
       () => undefined,
     );
     notices.publish("경고 줄");
@@ -1510,7 +1510,7 @@ describe("createInkUi", () => {
 
     const running = ui.run(session.asSession(), {
       commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT },
-      recordUsage: async () => SNAPSHOT,
+      usageAfterTurn: async () => SNAPSHOT,
       notices,
     });
     notices.publish("이전 대화 2개를 옮기지 못했어요");
@@ -1536,7 +1536,7 @@ describe("createInkUi", () => {
 
     const running = ui.run(session.asSession(), {
       commandContext: { session: session.asSession(), readUsage: async () => SNAPSHOT },
-      recordUsage: async () => SNAPSHOT,
+      usageAfterTurn: async () => SNAPSHOT,
     });
     stdin.write("안녕");
 

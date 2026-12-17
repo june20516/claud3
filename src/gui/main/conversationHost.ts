@@ -10,7 +10,6 @@ import { createActionLineTracker } from "../../persona/actions.js";
 import { personaColor, personaDisplay, type PersonaDisplay } from "../../persona/display.js";
 import { faceFor } from "../../persona/face.js";
 import { readMood } from "../../persona/mood.js";
-import { addUsage } from "../../usageStore.js";
 import { resolvePermissionMode } from "../../userConfig.js";
 import type { WorkspaceInfo } from "../../workspaceInfo.js";
 import type { MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
@@ -182,11 +181,14 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     postPersona();
   }
 
-  /** 턴 비용을 누적 사용량에 더하고 브랜치를 다시 읽은 뒤 상태를 보낸다 */
-  async function afterTurn(costUsd: number): Promise<void> {
+  /** 앱 코어의 턴 기록이 끝난 뒤 누적 사용량을 읽고, 브랜치를 다시 읽어 상태를 보낸다 */
+  async function afterTurn(): Promise<void> {
     try {
-      // 기록 응답 순서가 바뀌어도 누적 비용이 옛 값으로 되돌아가지 않게 더 클 때만 바꾼다.
-      totalCostUsd = Math.max(totalCostUsd, (await addUsage(costUsd, services.configDir)).spentUsd);
+      // 읽는 순서가 바뀌어도 누적 비용이 옛 값으로 되돌아가지 않게 더 클 때만 바꾼다.
+      const current = conversation;
+      if (current !== undefined) {
+        totalCostUsd = Math.max(totalCostUsd, (await current.usageAfterTurn()).spentUsd);
+      }
     } catch (error) {
       warn(`${USAGE_RECORD_FAILED_MESSAGE}: ${errorText(error)}`);
     }
@@ -205,7 +207,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       case "turn_result":
         noteAction(tracker.end());
         postState();
-        void afterTurn(event.costUsd);
+        void afterTurn();
         return;
       case "permission_mode":
         postState();

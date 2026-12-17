@@ -9,6 +9,7 @@ import type { Runner, RunnerOpenParams } from "../src/harness/runner.js";
 import type { RunnerEvent } from "../src/harness/events.js";
 import { openPersona } from "../src/persona/bootstrap.js";
 import { onUsageCall, type UsageCall } from "../src/usageLog.js";
+import { addUsage, readUsage } from "../src/usageStore.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
 /** openConversation은 세션을 시작하지 않으므로 실행기를 열지 않는다. 열면 시험이 실패한다. */
@@ -200,6 +201,110 @@ describe("openConversation", () => {
     expect(first.conversation.session).not.toBe(second.conversation.session);
     await first.conversation.close();
     await second.conversation.close();
+  });
+});
+
+/** 입력을 받은 만큼 시험이 직접 이벤트를 내는 실행기 */
+function drivenRunner(): { runner: Runner; emit: (event: RunnerEvent) => void } {
+  const queue: RunnerEvent[] = [];
+  let wake: (() => void) | undefined;
+  const emit = (event: RunnerEvent): void => {
+    queue.push(event);
+    wake?.();
+  };
+  const runner: Runner = {
+    id: "fake",
+    limits: [],
+    open: () => ({
+      events: (async function* (): AsyncGenerator<RunnerEvent> {
+        for (;;) {
+          const next = queue.shift();
+          if (next !== undefined) {
+            yield next;
+          } else {
+            await new Promise<void>((resolve) => (wake = resolve));
+          }
+        }
+      })(),
+      send: () => undefined,
+      interrupt: async () => undefined,
+      permissionModeChanged: () => undefined,
+      compact: async () => undefined,
+      setModel: async () => undefined,
+      listModels: async () => [],
+      state: () => undefined,
+      transcriptPath: () => undefined,
+      close: async () => undefined,
+    }),
+  };
+  return { runner, emit };
+}
+
+describe("턴 사용량 기록", () => {
+  const usage = { input: 1000, cacheRead: 0, cacheWrite: 0, output: 2000 };
+
+  it("턴마다 kind turn 한 줄을 남기고, 오류 턴도 남기며, usage.json은 금액만큼만 는다", async () => {
+    const driven = drivenRunner();
+    const { services, configDir } = makeServices({ chatRunner: () => driven.runner });
+    const calls: UsageCall[] = [];
+    const off = onUsageCall((call) => calls.push(call));
+    try {
+      const result = await openConversation(services, {
+        cwd: tempDir("app-cwd-"),
+        prompter,
+        asker,
+        initialMode: "default",
+        interactive: false,
+      });
+      if (!result.ok) throw new Error(result.message);
+      const { conversation } = result;
+      await conversation.session.start();
+      const usageByModel = {
+        "claude-opus-5-5": { ...usage, webSearchRequests: 1 },
+        "claude-haiku-5-5": { ...usage, webSearchRequests: 0 },
+      };
+      const turnResults = (): number => results;
+      let results = 0;
+      conversation.session.onEvent((event) => {
+        if (event.type === "turn_result") results++;
+      });
+      driven.emit({ type: "turn_end", usage, model: "claude-opus-5-5", isError: false, usageByModel });
+      await vi.waitFor(() => expect(turnResults()).toBe(1));
+      const first = await conversation.usageAfterTurn();
+      const turns = calls.filter((call) => call.kind === "turn");
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ sessionId: conversation.session.sessionId, models: usageByModel });
+      expect(turns[0]?.usd).toBeGreaterThan(0);
+      expect(first.spentUsd).toBeCloseTo(turns[0]?.usd ?? NaN);
+
+      // usageByModel이 없고 오류로 끝난 턴도 한 줄이 된다
+      driven.emit({ type: "turn_end", usage: { ...usage, output: 0 }, model: "claude-opus-5-5", isError: true });
+      await vi.waitFor(() => expect(turnResults()).toBe(2));
+      const second = await conversation.usageAfterTurn();
+      const all = calls.filter((call) => call.kind === "turn");
+      expect(all).toHaveLength(2);
+      expect(all[1]?.models).toEqual({ "claude-opus-5-5": { ...usage, output: 0, webSearchRequests: 0 } });
+      expect(second.spentUsd).toBeCloseTo((all[0]?.usd ?? 0) + (all[1]?.usd ?? 0));
+      expect((await readUsage(configDir)).spentUsd).toBeCloseTo(second.spentUsd);
+      await conversation.close();
+    } finally {
+      off();
+    }
+  });
+
+  it("턴 기록이 없으면 usageAfterTurn은 바로 사용량 파일을 읽는다", async () => {
+    const { services, configDir } = makeServices();
+    await addUsage(2, configDir);
+    const result = await openConversation(services, {
+      cwd: tempDir("app-cwd-"),
+      prompter,
+      asker,
+      initialMode: "default",
+      interactive: false,
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect((await result.conversation.usageAfterTurn()).spentUsd).toBe(2);
+    await result.conversation.close();
   });
 });
 

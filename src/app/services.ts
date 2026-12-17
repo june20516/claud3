@@ -83,8 +83,8 @@ export interface AppServices {
   records: RecordStore;
   /** 호출마다 사용량을 기록하는 모델 클라이언트. 세션 id는 늦게 읽는다(인격이 세션보다 먼저 열린다) */
   modelClientFor(sessionId: () => string | undefined): ModelClient;
-  /** 사용량 한 줄을 기록한다(기다리지 않음) */
-  recordCall(call: UsageCall): void;
+  /** 사용량 한 줄을 기록한다. 실패는 경고하고 던지지 않으며, 기다리지 않아도 된다 */
+  recordCall(call: UsageCall): Promise<void>;
   notices: NoticeChannel;
   migration: MigrationStatus;
   /** 구성 경고 거르기. 세션 연결과 /permissions가 같은 거르기를 써서 같은 문구를 한 번만 낸다 */
@@ -110,7 +110,7 @@ export function createAppServices(options: AppServicesOptions): AppServices {
   const harnessStore = createHarnessStore({ configDir, onWarning });
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
   const innerModelClient = options.modelClient ?? createAnthropicModelClient({ apiKey });
-  const recordUsage = (call: UsageCall): void => void recordCall(call, configDir, onWarning);
+  const recordUsage = (call: UsageCall): Promise<void> => recordCall(call, configDir, onWarning);
   const modelClientFor = (sessionId: () => string | undefined): ModelClient =>
     createRecordingModelClient(innerModelClient, { sessionId, record: recordUsage });
   const records = createRecordStore({ configDir, onWarning });

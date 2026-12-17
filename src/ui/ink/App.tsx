@@ -272,12 +272,12 @@ export class InkUiStore {
 
 /**
  * 하네스 세션 이벤트를 store에 반영하고 시작 잔액을 읽는다.
- * turn_result는 사용량 기록이 끝난 뒤 다음 이벤트를 처리하고, session_closed 뒤에는 onClosed를 부른다.
+ * turn_result는 턴 기록이 끝난 뒤 다음 이벤트를 처리하고, session_closed 뒤에는 onClosed를 부른다.
  */
 export function connectSession(
   store: InkUiStore,
   session: HarnessSession,
-  { commandContext, recordUsage, readWorkspace, notices }: UiRunOptions,
+  { commandContext, usageAfterTurn, readWorkspace, notices }: UiRunOptions,
   onClosed: () => void,
 ): void {
   // 경고는 오류 줄, 일반 안내(예: 가져올 설정이 바뀜)는 일반 줄로 보인다.
@@ -297,7 +297,7 @@ export function connectSession(
       // Claude가 턴 중에 브랜치를 바꿨을 수 있다.
       refreshWorkspace();
       try {
-        store.setRemainingCredit(remainingCreditUsd(await recordUsage(event.costUsd)));
+        store.setRemainingCredit(remainingCreditUsd(await usageAfterTurn()));
       } catch (error) {
         store.addNotice("error", `오류: 사용량을 기록하지 못했습니다: ${errorText(error)}`);
       }

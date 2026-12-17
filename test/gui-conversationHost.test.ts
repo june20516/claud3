@@ -136,6 +136,8 @@ function fakeConversation(configDir: string, options: FakeOptions = {}) {
       calls.push("beforeStart");
       await options.beforeStart?.(io);
     },
+    // 앱 코어는 턴 기록 뒤의 사용량을 돌려준다. 시험은 같은 앱 설정 폴더를 그대로 읽는다.
+    usageAfterTurn: () => readUsage(configDir),
     pendingProposal: options.pendingProposal ?? false,
     bindGrowthAsker,
     close,
@@ -536,13 +538,15 @@ describe("createConversationHost", () => {
     expect(ctx.of("session:event").map((message) => message.event.type)).toEqual(["text_delta", "text_delta"]);
   });
 
-  it("permission_mode·turn_result 때 window:state를 보낸다", async () => {
+  it("permission_mode·turn_result 때 window:state를 보낸다. 사용량은 호스트가 더하지 않는다", async () => {
     const ctx = await setup();
     await ctx.host.start();
     const before = ctx.of("window:state").length;
     ctx.fake.state.mode = "plan";
     ctx.fake.emit({ type: "permission_mode", mode: "plan" });
     expect(ctx.of("window:state").at(-1)?.state.mode).toBe("plan");
+    // 턴 금액은 앱 코어가 기록한다(여기서는 같은 사용량 파일에 한 번 더한 것으로 흉내 낸다)
+    await addUsage(0.25, ctx.deps.services.configDir);
     ctx.fake.emit({
       type: "turn_result",
       usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
@@ -554,6 +558,8 @@ describe("createConversationHost", () => {
     await vi.waitFor(() => expect(ctx.of("window:state").length).toBeGreaterThan(before + 1));
     // 시작 때 읽은 1.5에 이번 턴 0.25가 같은 사용량 파일에 더해진다
     await vi.waitFor(() => expect(ctx.of("window:state").at(-1)?.state.totalCostUsd).toBeCloseTo(1.75));
+    // 호스트가 다시 더했다면 2.0이 된다
+    expect((await readUsage(ctx.deps.services.configDir)).spentUsd).toBeCloseTo(1.75);
   });
 
   it("대화를 열지 못하면 phase error와 이유를 보낸다", async () => {

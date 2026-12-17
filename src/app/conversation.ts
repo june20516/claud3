@@ -3,6 +3,7 @@ import type { CommandContext } from "../commands.js";
 import { projectSettingFiles, type ResolvedHarnessConfig } from "../harness/config/resolve.js";
 import { findProjectRoot } from "../harness/config/rulebook.js";
 import type { PermissionMode } from "../harness/events.js";
+import { estimateModelUsageCost } from "../harness/pricing.js";
 import type { AllowScope } from "../harness/permissionRules/alwaysAllow.js";
 import { saveAllowRules } from "../harness/permissionRules/save.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "../harness/prompts.js";
@@ -18,7 +19,7 @@ import type { PersonaRuntime } from "../persona/runtime.js";
 import { loadSessionList } from "../sessionList.js";
 import { countGlobalRules, runStartupFlow } from "../startupFlow.js";
 import type { StartupIo } from "../ui/runOptions.js";
-import { readUsage } from "../usageStore.js";
+import { readUsage, type UsageSnapshot } from "../usageStore.js";
 import { personaCreator } from "./personaCreator.js";
 import type { AppServices } from "./services.js";
 
@@ -93,6 +94,8 @@ export interface Conversation {
   commandContext: Omit<CommandContext, "print" | "pickSession" | "askQuestions" | "commandSignal">;
   /** 연결 전에 묻는 시작 질문(첫 실행 가져오기·처음 여는 프로젝트) */
   beforeStart: (io: StartupIo) => Promise<void>;
+  /** 마지막으로 시작된 턴 기록(`usage.json` 더하기 포함)이 끝난 뒤의 사용량. 기록 실패는 던지지 않고 읽은 값을 돌려준다 */
+  usageAfterTurn(): Promise<UsageSnapshot>;
   /** 대기 중인 관계 단계 제안이 있는지(열 때 한 번 읽음) */
   pendingProposal: boolean;
   /** 성장 도구의 승인 질문 창을 묶는다. undefined면 승인을 받을 수 없다고 답한다. 성장이 꺼졌으면 아무것도 하지 않는다 */
@@ -164,6 +167,26 @@ export async function openConversation(
   const importDeps = services.importDeps(cwd);
   const researchRunner = services.researchRunner();
 
+  // 턴마다 호출 기록 한 줄을 남긴다. 화면이 session을 구독하기 전에 구독해 usageAfterTurn이 항상 이 기록을 기다린다.
+  let lastTurnRecord: Promise<void> = Promise.resolve();
+  session.onEvent((event) => {
+    if (event.type !== "turn_result") return;
+    const models = event.usageByModel ?? { [event.model]: { ...event.usage, webSearchRequests: 0 } };
+    const { usd, approx } = estimateModelUsageCost(models);
+    lastTurnRecord = services.recordCall({
+      at: new Date().toISOString(),
+      sessionId: session.sessionId,
+      kind: "turn",
+      models,
+      usd,
+      ...(approx === undefined ? {} : { approx }),
+    });
+  });
+  const usageAfterTurn = async (): Promise<UsageSnapshot> => {
+    await lastTurnRecord.catch(() => undefined);
+    return readUsage(configDir);
+  };
+
   const commandContext: Conversation["commandContext"] = {
     session,
     readUsage: () => readUsage(configDir),
@@ -220,6 +243,7 @@ export async function openConversation(
           // 바뀐 설정 안내는 경고가 아니라 일반 안내다
           notify: (line) => notices.publish(line, "info"),
         }),
+      usageAfterTurn,
       pendingProposal: relationship?.hasPendingProposal() ?? false,
       bindGrowthAsker: (asker) => growthTools?.bindAsker(asker),
       // 인격 런타임은 따로 닫을 자원이 없다. 기억 기록(SessionEnd)은 세션을 닫을 때 훅으로 처리된다.
