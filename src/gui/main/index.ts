@@ -1,7 +1,7 @@
 import { app, BrowserWindow, session, shell } from "electron";
 import { join } from "node:path";
+import { CONTENT_SECURITY_POLICY } from "./csp.js";
 
-const CONTENT_SECURITY_POLICY = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'";
 
 /** 개발 서버 주소(electron-vite dev가 localhost로 넘겨 줌) */
 const devServerUrl = process.env["ELECTRON_RENDERER_URL"];

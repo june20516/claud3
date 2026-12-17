@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { CONTENT_SECURITY_POLICY } from "../src/gui/main/csp.js";
 
 const SRC_DIR = resolve(import.meta.dirname, "..", "src");
 const RENDERER_DIR = join(SRC_DIR, "gui", "renderer");
@@ -54,8 +56,8 @@ function isInside(path: string, dir: string): boolean {
   return path === dir || path.startsWith(`${dir}/`);
 }
 
-function isAllowed(path: string): boolean {
-  return isInside(path, RENDERER_DIR) || isInside(path, SHARED_DIR) || ALLOWED_FILES.includes(path);
+function isAllowed(path: string, rendererDir: string): boolean {
+  return isInside(path, rendererDir) || isInside(path, SHARED_DIR) || ALLOWED_FILES.includes(path);
 }
 
 function isForbiddenPackage(spec: string): boolean {
@@ -63,23 +65,26 @@ function isForbiddenPackage(spec: string): boolean {
 }
 
 /** src/gui/renderer/**에서 값 import로 닿는 모든 모듈을 훑어 금지된 의존을 모은다 */
-async function rendererViolations(roots: string[]): Promise<string[]> {
+async function rendererViolations(rendererDir: string): Promise<string[]> {
   const violations: string[] = [];
   const seen = new Set<string>();
-  const queue = [...roots];
+  const queue = await sourceFiles(rendererDir);
   while (queue.length > 0) {
     const file = queue.pop();
     if (file === undefined || seen.has(file)) continue;
     seen.add(file);
-    const where = relative(SRC_DIR, file);
+    const where = relative(dirname(rendererDir), file);
     for (const spec of valueImportSpecifiers(await readFile(file, "utf8"))) {
       if (!spec.startsWith(".")) {
         if (isForbiddenPackage(spec)) violations.push(`${where}: ${spec}`);
         continue;
       }
       const target = resolveRelative(file, spec);
-      if (target === undefined) continue;
-      if (!isAllowed(target)) {
+      if (target === undefined) {
+        violations.push(`${where}: 풀지 못한 import ${spec}`);
+        continue;
+      }
+      if (!isAllowed(target, rendererDir)) {
         violations.push(`${where}: ${spec}`);
         continue;
       }
@@ -112,7 +117,33 @@ describe("화면 import 경계", () => {
   });
 
   it("src/gui/renderer/**와 거기서 닿는 모듈은 node·electron·SDK와 허용 목록 밖의 src 모듈을 import하지 않는다", async () => {
-    expect(await rendererViolations(await sourceFiles(RENDERER_DIR))).toEqual([]);
+    expect(await rendererViolations(RENDERER_DIR)).toEqual([]);
+  });
+
+  it("임시 폴더의 직접·간접 금지 import와 풀지 못한 import를 잡는다", async () => {
+    const root = await mkdtemp(join(tmpdir(), "gui-boundary-"));
+    try {
+      const rendererDir = join(root, "renderer");
+      await mkdir(rendererDir);
+      await writeFile(
+        join(rendererDir, "a.ts"),
+        'import "node:fs";\nimport "./b.js";\nimport "./missing.js";\nimport type { T } from "electron";\n',
+      );
+      await writeFile(join(rendererDir, "b.ts"), 'import "@anthropic-ai/sdk";\n');
+      expect((await rendererViolations(rendererDir)).sort()).toEqual([
+        "renderer/a.ts: node:fs",
+        "renderer/a.ts: 풀지 못한 import ./missing.js",
+        "renderer/b.ts: @anthropic-ai/sdk",
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("CSP는 main과 html meta에서 같은 값이다", async () => {
+    const html = await readFile(join(RENDERER_DIR, "index.html"), "utf8");
+    const match = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(html);
+    expect(match?.[1]).toBe(CONTENT_SECURITY_POLICY);
   });
 
   it("main 창은 보안 옵션을 켠다", async () => {
