@@ -360,7 +360,7 @@ export async function researchPersona(
   /** 진행 중인 턴의 마지막 토큰 사용량 */
   let liveUsage: TokenUsage | undefined;
   const estimatedUsd = (): number =>
-    settledUsd + (liveUsage === undefined ? 0 : estimateCostUsd("", liveUsage)) + searches * WEB_SEARCH_USD_PER_REQUEST;
+    settledUsd + (liveUsage === undefined ? 0 : estimateCostUsd("claude-opus-5-5", liveUsage)) + searches * WEB_SEARCH_USD_PER_REQUEST;
   const checkBudget = (): void => {
     if (estimatedUsd() > RESEARCH_MAX_COST_USD) {
       stop(RESEARCH_REASONS.budget);
