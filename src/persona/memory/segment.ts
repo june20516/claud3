@@ -1,5 +1,5 @@
 import type { RecordEntry } from "../../harness/record/types.js";
-import { isVisibleEntry, userText } from "../../sessionHistory.js";
+import { isVisibleEntry, userText } from "../../historyFilter.js";
 import { charCount, sliceChars } from "../text.js";
 import { SEGMENT_LIMITS } from "../tuning.js";
 
