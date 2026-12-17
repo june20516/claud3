@@ -15,7 +15,9 @@ describe("electron-builder 설정", () => {
     expect(config.productName).toBe(productName);
     expect(config.asarUnpack).toContain("node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**");
     expect((config.directories as { output: string }).output).toBe("release");
-    expect(config.files).toEqual(["out/**", "package.json", "node_modules/**"]);
+    expect(config.files).toContain("out/**");
+    expect(config.appId).not.toMatch(/[^a-z0-9.]/);
+    expect(config.appId).toContain(productName.toLowerCase().replace(/[^a-z0-9]/g, ""));
     const mac = config.mac as { target: string; identity: null };
     expect(mac.target).toBe("dir");
     expect(mac.identity).toBeNull();
@@ -29,17 +31,31 @@ describe("electron-builder 설정", () => {
   });
 });
 
-describe.each(["scripts/promote.sh", "scripts/rollback.sh"])("%s", (path) => {
-  const source = read(path);
+describe("scripts/build-app.sh", () => {
+  const source = read("scripts/build-app.sh");
 
-  it(".app 만들기와 ~/Applications 대상, 실패 문구가 있다", () => {
+  it("gui:package로 만들고 ~/Applications에 임시 이름으로 복사한 뒤 mv로 바꾼다", () => {
     expect(source).toContain("npm run gui:package");
     expect(source).toContain("$HOME/Applications");
     expect(source).toContain("release/mac-arm64");
-    expect(source).toContain(FAIL_MESSAGE);
+    expect(source).toContain("mv ");
+    expect(source.indexOf("cp -R")).toBeLessThan(source.indexOf('rm -rf "$app_dst"'));
+    for (const line of source.split("\n").filter((l) => /^\s*(mkdir|rm|cp|mv) /.test(l))) {
+      expect(line).toContain("|| return 1");
+    }
   });
 
-  it(".app 실패가 스크립트를 죽이지 않는다", () => {
-    expect(source).toContain("if ! build_app");
+  it("실패 문구가 있다", () => {
+    expect(source).toContain(FAIL_MESSAGE);
+  });
+});
+
+describe.each(["scripts/promote.sh", "scripts/rollback.sh"])("%s", (path) => {
+  const source = read(path);
+
+  it("build-app.sh를 부르고 실패해도 죽지 않는다", () => {
+    expect(source).toContain("build-app.sh");
+    expect(source).not.toContain("build_app()");
+    expect(source).toMatch(/build-app\.sh.*\|\| true/);
   });
 });

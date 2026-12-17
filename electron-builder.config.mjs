@@ -5,7 +5,7 @@ const { productName } = JSON.parse(readFileSync(new URL("./package.json", import
 
 export default {
   productName,
-  appId: "kr.personal.claud3",
+  appId: `kr.personal.${productName.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
   directories: { output: "release" },
   files: ["out/**", "package.json", "node_modules/**"],
   // SDK 실행 파일은 asar 안에서 실행할 수 없으므로 밖에 둔다.
