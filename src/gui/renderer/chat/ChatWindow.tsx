@@ -513,7 +513,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
     <>
       {persona !== undefined && panels.personaCollapsed && (
         <PersonaPanel display={persona} showThinking={showThinking} collapsed width={panels.personaWidth}
-          onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
+          onResize={resizePanel} onToggle={togglePanel} agents={side.agents} onOpenSide={openSide} {...(line === undefined ? {} : { monologueLine: line })} />
       )}
       {phase === "loading" && <p className="chat-loading">{t("opening")}</p>}
       {phase === "error" && (
@@ -566,7 +566,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
         <div className="chat-body">
           {persona !== undefined && !panels.personaCollapsed && (
             <PersonaPanel display={persona} showThinking={showThinking} collapsed={false} width={panels.personaWidth}
-              onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
+              onResize={resizePanel} onToggle={togglePanel} agents={side.agents} onOpenSide={openSide} {...(line === undefined ? {} : { monologueLine: line })} />
           )}
           <div className="chat-main">
             <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
