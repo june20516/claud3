@@ -21,7 +21,9 @@ export interface FileViewerProps {
 function asCodeBlock(text: string, language: string | undefined): string {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
   const fence = "`".repeat(Math.max(3, longest + 1));
-  return `${fence}${language ?? ""}\n${text}\n${fence}`;
+  // 펜스 info 줄을 깨뜨리지 않는 언어 이름만 넣는다
+  const info = language !== undefined && /^[\w+-]+$/.test(language) ? language : "";
+  return `${fence}${info}\n${text}\n${fence}`;
 }
 
 /** 파일 하나를 읽기 전용으로 본다. 텍스트는 하이라이트, 이미지는 미리보기, 그 밖은 기본 앱으로 열기 */

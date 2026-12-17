@@ -72,6 +72,7 @@ describe("sidePanelState", () => {
     ]);
     expect(editedFiles(s)).toEqual([{ path: "/p/x.ts", count: 1, added: 3, removed: 2, lastAt: 10 }]);
     expect(editsOf(s, "/p/x.ts").map((e) => e.at)).toEqual([10, 20]);
+    expect(editedFiles(s, { includeRunning: true })).toEqual([{ path: "/p/x.ts", count: 2, added: 4, removed: 3, lastAt: 20 }]);
   });
 
   it("created가 tool_start보다 먼저 와도 뒤에 와도 생성물이 된다", () => {

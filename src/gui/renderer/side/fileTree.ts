@@ -46,12 +46,33 @@ export function buildTouchedTree(root: string, paths: Iterable<string>): Touched
   return sortNodes(top);
 }
 
-/** 파일은 고침이 읽음보다 앞. 폴더는 그 아래에 고친 파일이 있으면 edited, 읽은 파일만 있으면 read */
-export function dotOf(path: string, isDir: boolean, touched: { read: Set<string>; edited: Set<string> }): Dot | undefined {
-  if (!isDir) {
-    return touched.edited.has(path) ? "edited" : touched.read.has(path) ? "read" : undefined;
+/** 점 판정에 쓰는 모음: 읽은·고친 파일과 그 모든 상위 폴더 */
+export interface TouchedMarks {
+  read: Set<string>;
+  edited: Set<string>;
+  readDirs: Set<string>;
+  editedDirs: Set<string>;
+}
+
+/** 경로들의 모든 상위 폴더(루트 "/"는 뺀다) */
+export function touchedDirs(paths: Iterable<string>): Set<string> {
+  const dirs = new Set<string>();
+  for (const path of paths) {
+    let cut = path.lastIndexOf("/");
+    while (cut > 0) {
+      const dir = path.slice(0, cut);
+      if (dirs.has(dir)) break;
+      dirs.add(dir);
+      cut = dir.lastIndexOf("/");
+    }
   }
-  const prefix = `${path}/`;
-  const inside = (set: Set<string>): boolean => [...set].some((p) => p.startsWith(prefix));
-  return inside(touched.edited) ? "edited" : inside(touched.read) ? "read" : undefined;
+  return dirs;
+}
+
+/** 파일은 고침이 읽음보다 앞. 폴더는 그 아래에 고친 파일이 있으면 edited, 읽은 파일만 있으면 read */
+export function dotOf(path: string, isDir: boolean, marks: TouchedMarks): Dot | undefined {
+  if (isDir) {
+    return marks.editedDirs.has(path) ? "edited" : marks.readDirs.has(path) ? "read" : undefined;
+  }
+  return marks.edited.has(path) ? "edited" : marks.read.has(path) ? "read" : undefined;
 }

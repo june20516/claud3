@@ -281,11 +281,17 @@ export function reduceSide(state: SidePanelState, action: SideAction): SidePanel
   }
 }
 
-/** 파일별 수정 요약(최근순). running은 세지 않는다. */
-export function editedFiles(state: SidePanelState): { path: string; count: number; added: number; removed: number; lastAt: number }[] {
+/**
+ * 파일별 수정 요약(최근순). 기본은 running을 세지 않는다.
+ * diff 탭은 결과를 모르는 수정도 보이므로(spec 4.3) includeRunning을 켠다.
+ */
+export function editedFiles(
+  state: SidePanelState,
+  options: { includeRunning?: boolean } = {},
+): { path: string; count: number; added: number; removed: number; lastAt: number }[] {
   const byPath = new Map<string, { path: string; count: number; added: number; removed: number; lastAt: number }>();
   for (const edit of state.edits) {
-    if (edit.status !== "ok") {
+    if (edit.status !== "ok" && options.includeRunning !== true) {
       continue;
     }
     const diff = editDiff(edit.tool, edit.input);

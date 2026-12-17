@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { DirListing } from "../../shared/ipc.js";
 import { t } from "../messages.js";
 import type { SideFileApi } from "./fileApi.js";
 import { FileViewer } from "./FileViewer.js";
-import { buildTouchedTree, dotOf, type Dot, type TouchedNode } from "./fileTree.js";
+import { buildTouchedTree, dotOf, touchedDirs, type Dot, type TouchedMarks, type TouchedNode } from "./fileTree.js";
 import type { SideOpenRequest } from "./layout.js";
 import { touched, type SidePanelState } from "./state.js";
 
@@ -27,22 +27,31 @@ export function FilesTab({ state, api, request }: FilesTabProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [touchedOnly, setTouchedOnly] = useState(false);
   const [viewing, setViewing] = useState<string | undefined>(request?.path);
-  const marks = touched(state);
+  // 폴더 점 판정이 경로마다 모든 표시를 훑지 않게 상위 폴더 집합을 한 번 만든다
+  const marks = useMemo<TouchedMarks>(() => {
+    const { read, edited } = touched(state);
+    return { read, edited, readDirs: touchedDirs(read), editedDirs: touchedDirs(edited) };
+  }, [state.read, state.edits]); // touched는 이 둘만 읽는다
+  /** 루트가 바뀔 때마다 늘린다. 옛 루트에서 늦게 온 목록은 버린다 */
+  const generation = useRef(0);
 
   useEffect(() => {
     if (request?.path !== undefined) setViewing(request.path);
   }, [request]);
 
+  /** 폴더 목록을 읽는다. 다시 읽는 동안은 앞 목록을 그대로 보인다 */
   const load = (dir: string): void => {
-    setListings((prev) => ({ ...prev, [dir]: "loading" }));
-    api.listDir(dir).then(
-      (result) => setListings((prev) => ({ ...prev, [dir]: result })),
-      () => setListings((prev) => ({ ...prev, [dir]: { error: "unreadable" } })),
-    );
+    const mine = generation.current;
+    const put = (listing: Listing): void => {
+      if (mine === generation.current) setListings((prev) => ({ ...prev, [dir]: listing }));
+    };
+    setListings((prev) => (prev[dir] === undefined ? { ...prev, [dir]: "loading" } : prev));
+    api.listDir(dir).then(put, () => put({ error: "unreadable" }));
   };
 
   // 루트는 탭을 열 때(또는 cwd가 바뀌면) 한 번 읽는다
   useEffect(() => {
+    generation.current += 1;
     setListings({});
     setExpanded(new Set());
     load(root);
@@ -57,8 +66,9 @@ export function FilesTab({ state, api, request }: FilesTabProps) {
     if (next.has(dir)) {
       next.delete(dir);
     } else {
+      // 펼칠 때마다 다시 읽어 세션 중 생긴 파일도 보인다
       next.add(dir);
-      if (listings[dir] === undefined) load(dir);
+      load(dir);
     }
     setExpanded(next);
   };

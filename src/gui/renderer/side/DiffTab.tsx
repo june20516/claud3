@@ -5,33 +5,7 @@ import { DiffView } from "../chat/DiffView.js";
 import { t } from "../messages.js";
 import { relativePath } from "./fileTree.js";
 import type { SideOpenRequest } from "./layout.js";
-import { editsOf, type SidePanelState } from "./state.js";
-
-interface DiffFile {
-  path: string;
-  count: number;
-  added: number;
-  removed: number;
-  lastAt: number;
-}
-
-/**
- * 고친 파일 목록(최근순). 결과를 모르는 수정(running)도 넣는다(spec 4.3).
- * 그래서 running을 세지 않는 editedFiles 대신 여기서 센다.
- */
-function diffFiles(state: SidePanelState): DiffFile[] {
-  const byPath = new Map<string, DiffFile>();
-  for (const edit of state.edits) {
-    const diff = editDiff(edit.tool, edit.input);
-    const row = byPath.get(edit.path) ?? { path: edit.path, count: 0, added: 0, removed: 0, lastAt: 0 };
-    row.count += 1;
-    row.added += diff?.added ?? 0;
-    row.removed += diff?.removed ?? 0;
-    row.lastAt = Math.max(row.lastAt, edit.at);
-    byPath.set(edit.path, row);
-  }
-  return [...byPath.values()].sort((a, b) => b.lastAt - a.lastAt);
-}
+import { editedFiles, editsOf, type SidePanelState } from "./state.js";
 
 function timeLabel(at: number): string {
   return new Date(at).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
@@ -52,7 +26,7 @@ export function DiffTab({ state, request }: { state: SidePanelState; request?: S
     if (request !== undefined) setSelection(fromRequest(request));
   }, [request]);
 
-  const files = diffFiles(state);
+  const files = editedFiles(state, { includeRunning: true });
   if (files.length === 0) return <p className="side-empty">{t("sideEmpty")}</p>;
 
   const wanted = selection.path ?? state.edits.find((e) => e.toolUseId === selection.toolUseId)?.path;

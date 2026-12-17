@@ -6,7 +6,7 @@ import { t } from "../src/gui/renderer/messages.js";
 import { DiffTab } from "../src/gui/renderer/side/DiffTab.js";
 import { FilesTab } from "../src/gui/renderer/side/FilesTab.js";
 import { FileViewer } from "../src/gui/renderer/side/FileViewer.js";
-import { buildTouchedTree, dotOf, relativePath } from "../src/gui/renderer/side/fileTree.js";
+import { buildTouchedTree, dotOf, relativePath, touchedDirs } from "../src/gui/renderer/side/fileTree.js";
 import type { SideFileApi } from "../src/gui/renderer/side/fileApi.js";
 import { GeneratedTab } from "../src/gui/renderer/side/GeneratedTab.js";
 import { PlanTab } from "../src/gui/renderer/side/PlanTab.js";
@@ -59,8 +59,14 @@ describe("fileTree 순수 함수", () => {
     expect(src?.children[0]?.children.map((n) => n.path)).toEqual(["/p/src/lib/c.ts"]);
   });
 
+  it("touchedDirs는 경로들의 모든 상위 폴더", () => {
+    expect([...touchedDirs(["/p/src/lib/a.ts", "/p/b.ts"])].sort()).toEqual(["/p", "/p/src", "/p/src/lib"]);
+  });
+
   it("dotOf: 고친 파일은 edited, 읽은 파일은 read, 폴더는 그 아래 점이 있으면", () => {
-    const touched = { read: new Set(["/p/src/a.ts", "/p/docs/x.md"]), edited: new Set(["/p/src/b.ts"]) };
+    const read = new Set(["/p/src/a.ts", "/p/docs/x.md"]);
+    const edited = new Set(["/p/src/b.ts"]);
+    const touched = { read, edited, readDirs: touchedDirs(read), editedDirs: touchedDirs(edited) };
     expect(dotOf("/p/src/b.ts", false, touched)).toBe("edited");
     expect(dotOf("/p/src/a.ts", false, touched)).toBe("read");
     expect(dotOf("/p/src/c.ts", false, touched)).toBeUndefined();
@@ -149,6 +155,40 @@ describe("FilesTab", () => {
     expect(screen.getByText(t("filesMore", { count: 3 }))).toBeTruthy();
   });
 
+  it("접었다 다시 펼치면 그 폴더를 다시 읽는다", async () => {
+    const listDir = vi.fn(async (path: string): Promise<DirListing> =>
+      path === "/p" ? listing([{ name: "src", isDir: true }], "/p") : listing([{ name: `f${listDir.mock.calls.length}.ts`, isDir: false }], "/p/src"),
+    );
+    render(<FilesTab state={stateWith({})} api={fakeApi({ listDir })} />);
+    fireEvent.click(await screen.findByText("src"));
+    await screen.findByText("f2.ts");
+    fireEvent.click(screen.getByText("src"));
+    expect(screen.queryByText("f2.ts")).toBeNull();
+    fireEvent.click(screen.getByText("src"));
+    expect(await screen.findByText("f3.ts")).toBeTruthy();
+    expect(listDir).toHaveBeenCalledTimes(3);
+  });
+
+  it("cwd가 바뀐 뒤 늦게 온 옛 목록은 버린다", async () => {
+    let resolveOld: (value: DirListing) => void = () => undefined;
+    let first = true;
+    const listDir = vi.fn((path: string): Promise<DirListing> => {
+      if (first) {
+        first = false;
+        return new Promise((resolve) => { resolveOld = resolve; });
+      }
+      return Promise.resolve(listing([{ name: "new.ts", isDir: false }], path));
+    });
+    const api = fakeApi({ listDir });
+    const { rerender } = render(<FilesTab state={stateWith({})} api={api} />);
+    rerender(<FilesTab state={{ ...stateWith({}), cwd: "/q" }} api={api} />);
+    rerender(<FilesTab state={stateWith({})} api={api} />);
+    await screen.findByText("new.ts");
+    await act(async () => { resolveOld(listing([{ name: "old.ts", isDir: false }], "/p")); });
+    expect(screen.queryByText("old.ts")).toBeNull();
+    expect(screen.getByText("new.ts")).toBeTruthy();
+  });
+
   it("폴더를 읽지 못하면 그 자리에만 읽지 못했어요", async () => {
     const api = fakeApi({ listDir: vi.fn(async () => ({ error: "unreadable" as const })) });
     render(<FilesTab state={stateWith({})} api={api} />);
@@ -187,6 +227,13 @@ describe("FileViewer", () => {
     const { container } = render(<FileViewer api={api} root={ROOT} path="/p/a.ts" />);
     await waitFor(() => expect(container.querySelector("code.language-ts")).not.toBeNull());
     expect(container.querySelector("code")?.textContent).toContain("```inner```");
+  });
+
+  it("파일 이름 언어가 펜스 info에 맞지 않으면 언어를 빼고 그린다", async () => {
+    const api = fakeApi({ readFile: vi.fn(async () => ({ kind: "text" as const, text: "본문", language: "x y{" })) });
+    const { container } = render(<FileViewer api={api} root={ROOT} path="/p/a" />);
+    await waitFor(() => expect(container.querySelector("code")?.textContent).toContain("본문"));
+    expect(container.querySelector("code")?.className ?? "").not.toContain("language-");
   });
 
   it("이미지는 미리보기", async () => {
