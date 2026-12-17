@@ -248,6 +248,8 @@ function reduceEvent(state: SidePanelState, event: HarnessEvent, at: number): Si
       return {
         ...state,
         turnOpen: false,
+        // main은 created를 tool_start보다 먼저 보내므로, 턴이 끝날 때 남은 id는 짝이 없는 것이다
+        createdIds: [],
         agents: state.agents.map((a) => (a.status === "running" ? { ...a, status: "done", endedAt: at } : a)),
       };
     case "history":

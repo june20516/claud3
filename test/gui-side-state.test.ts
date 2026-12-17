@@ -264,4 +264,25 @@ describe("sidePanelState", () => {
   it("path 없는 Grep은 read에 넣지 않는다", () => {
     expect(run([ev(toolStart("g", "Grep", { pattern: "x" }))]).read).toEqual([]);
   });
+
+  it("실패한 Write 뒤의 created는 생성물이 아니고 턴이 끝나면 id를 비운다", () => {
+    const s = run([
+      ev(toolStart("w", "Write", { file_path: "/p/n.ts", content: "x" })),
+      ev(toolEnd("w", true)),
+      { type: "created", toolUseId: "w" },
+    ]);
+    expect(s.generated).toEqual([]);
+    const done = reduceSide(
+      s,
+      ev({
+        type: "turn_result",
+        usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+        model: "m",
+        costUsd: 0,
+        totalCostUsd: 0,
+        isError: false,
+      }),
+    );
+    expect(done.createdIds).toEqual([]);
+  });
 });
