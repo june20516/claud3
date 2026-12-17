@@ -1,6 +1,7 @@
 // 보조 패널의 프로젝트 파일 접근. 화면이 넘긴 경로는 모두 프로젝트 루트 안인지 확인한 뒤에만 읽고 연다.
 // Electron을 모른다: shell은 주입받는다.
 import { execFile } from "node:child_process";
+import { constants } from "node:fs";
 import { lstat, open, readdir, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DirEntry, DirListing, FileView } from "../shared/ipc.js";
@@ -101,9 +102,13 @@ function extensionOf(path: string): string | undefined {
   return ext === "" ? undefined : ext;
 }
 
-/** 보통 파일이면 앞 `limit`바이트까지 읽는다(핸들 하나로 판정과 읽기를 함께). 파일이 아니면 undefined */
+/**
+ * 보통 파일이면 앞 `limit`바이트까지 읽는다. 파일이 아니면 undefined.
+ * FIFO 등은 열면 쓰는 쪽을 기다리며 멈추므로 열기 전에 거르고, 그 사이 바뀌어도 멈추지 않게 O_NONBLOCK으로 연다
+ */
 async function readHead(path: string, limit: number): Promise<Buffer | undefined> {
-  const handle = await open(path, "r");
+  if (!(await stat(path)).isFile()) return undefined;
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     if (!(await handle.stat()).isFile()) return undefined;
     const buffer = Buffer.alloc(limit);

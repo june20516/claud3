@@ -108,6 +108,13 @@ describe("createFileAccess", () => {
     expect(shell.openPath).toHaveBeenCalledWith(join(realRoot, "plain"));
   });
 
+  it("FIFO는 열기 전에 걸러 멈추지 않는다", async () => {
+    const fifo = join(root, "pipe");
+    execFileSync("mkfifo", [fifo]);
+    const files = createFileAccess({ root, checkIgnored: noIgnore, shell: fakeShell() });
+    expect(await files.readFile(fifo)).toEqual({ kind: "error", reason: "unreadable" });
+  }, 2000);
+
   it("..로 시작하는 이름도 안쪽이다", async () => {
     writeFileSync(join(root, "..foo"), "안쪽");
     const files = createFileAccess({ root, checkIgnored: noIgnore, shell: fakeShell() });
