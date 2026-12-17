@@ -248,7 +248,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 
 - 질문 카드와 같은 자리. 도구 이름과 한 줄 요약. "자세히": Bash는 명령 전문, Edit·Write는 diff, 그 밖은 입력 JSON.
 - 버튼: 허용 / 항상 허용 / 거절, 숫자 키 1·2·3. "항상 허용" 옆에 하네스가 보낸 문구(`alwaysAllow.label`, 저장 범위 "모든 프로젝트에서 "·"이 프로젝트에서 " 포함)를 작게. `alwaysAllow`가 없으면 "항상 허용"을 숨긴다.
-- "묻기" 규칙 때문에 뜬 카드면 "묻기 규칙 `<규칙>` 때문에 묻습니다"를 작게(10절 코어 변경).
+- "묻기" 규칙이나 훅 때문에 뜬 카드면 하네스가 보낸 `askReason`을 작게(10절 코어 변경).
 - 입력창에 쓰고 보내면 거절하고 쓴 말을 지시로 다음 입력에 보낸다.
 - 요청이 여러 개면 "1/3"으로 하나씩. 취소되면 카드가 사라진다.
 
@@ -273,7 +273,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 | 앱 코어 분리 | `src/app/`, `src/main.ts` | 4절 |
 | `showThinking` | `src/userConfig.ts` | `UserConfig.showThinking?: boolean`(없으면 켜짐). 불리언이 아니면 그 값만 경고하고 버린다. GUI가 메뉴에서 바꾸면 `config.json`에 쓴다(쓰기 함수 추가, 다른 키 보존) |
 | 생각 요약 받기 | `src/runner/claudeSdk/` | SDK 실행기가 늘 생각 요약을 받도록 옵션을 넘긴다(옵션 이름과 동작은 probe 1). 터미널 화면은 지금처럼 그리지 않는다 |
-| 묻기 규칙 표시 | `src/harness/prompts.ts`, `src/harness/permissions.ts` | `PermissionRequest.askRule?: string`: "묻기" 규칙 때문에 카드가 뜬 경우 그 규칙 글. 터미널 화면도 카드에 한 줄로 보인다 |
+| 권한 요청에 입력과 묻는 이유 | `src/harness/prompts.ts`, `src/harness/permissions.ts` | `PermissionRequest.input?: Record<string, unknown>`("자세히"의 Bash 명령 전문·Edit·Write diff용 도구 입력)과 `askReason?: string`("묻기" 규칙이나 `PreToolUse` 훅의 ask 때문에 카드가 뜬 경우 하네스가 만든 한 줄: `묻기 규칙 <규칙> 때문에 묻습니다`, `훅이 확인을 요청해 묻습니다`). 터미널 화면도 카드에 그 줄을 보인다 |
 | 인격 표시 스냅숏 | `src/persona/` | 화면용 표시(이름, 색, 기분 방향 키, 최근 행동 줄)를 만드는 순수 함수. 수치를 넣지 않는다 |
 | 로그인 셸 환경 | `src/gui/main/` | `$SHELL -ilc env`(시간 제한 5초)를 읽어 `process.env`에 덮는다. API 키 같은 값은 건드리지 않는다(키는 키체인에서 읽음). 실패하면 경고 알림 |
 
@@ -283,7 +283,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 
 - 빌드는 main·preload·renderer를 따로 빌드하는 Vite 기반 도구(electron-vite 등, plan에서 문서 확인 후 확정). main은 ESM, sandbox preload는 필요하면 CommonJS로 낸다.
 - 스크립트: `gui:dev`(개발 실행), `gui:build`, `gui:package`(서명 없는 `.app`, 디렉터리 산출물). 패키징 도구는 plan에서 확정.
-- SDK 하위 프로세스: CLI 스크립트를 asar 밖으로 풀고, node 실행 파일은 Electron 자체(`ELECTRON_RUN_AS_NODE`)를 쓴다(probe 2).
+- SDK 하위 프로세스: SDK는 플랫폼별 실행 파일 패키지(`@anthropic-ai/claude-agent-sdk-darwin-arm64`의 `claude`)를 띄운다. 패키징할 때 이 패키지를 asar 밖으로 풀고, 패키징한 앱에서는 그 경로를 SDK 옵션 `pathToClaudeCodeExecutable`로 넘긴다(probe 2).
 - `typecheck`가 GUI 코드(main·preload·renderer)까지 본다.
 - 승격 `scripts/promote.sh`: 지금 동작 뒤에 안정판 worktree에서 `gui:package`를 돌리고 `.app`을 `~/Applications/<제품 이름>.app`으로 바꿔 둔다. `scripts/rollback.sh`도 되돌린 태그로 다시 만든다. `.app` 만들기가 실패하면 터미널 승격은 그대로 두고 실패를 알린다.
 
@@ -304,7 +304,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
   - 도구 줄 묶기·펼치기·결과 4,000자·Edit diff
   - 입력창: 한글 조합 중 Enter, ↑↓ 기록, 대기 메시지(하나, 고치기·취소, `turn_result` 뒤 보냄), 첨부 칩·이미지 거절
   - 질문 카드: 숫자 키, 여러 개 고르기, 진행 "1/3"·뒤로, Esc 건너뛰기, 입력창 답, 취소 문구
-  - 권한 카드: 1·2·3, "항상 허용" 숨김, `askRule` 표시, 입력창 보내기 = 거절 + 지시
+  - 권한 카드: 1·2·3, "항상 허용" 숨김, `askReason` 표시, 입력창 보내기 = 거절 + 지시
   - 계획 카드: 세 결정, 입력창 보내기 = 거절 + 수정 요청
   - 상태 줄: `bypass` 경고색, 모드 목록에 `bypass` 없음, ⇧Tab 순환
   - 스크롤 따라가기와 "새 응답 ↓"
@@ -315,7 +315,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
   - 명령 라우팅(`/clear`, `/resume`, `/resume <id>`)
   - 앱 상태 파일(깨진 파일, 원자적 쓰기, 최근 20개)
   - 로그인 셸 환경 읽기(실패·시간 초과)
-- 코어: `showThinking` 읽기·쓰기, `askRule`, 인격 표시 스냅숏(수치 없음), 앱 코어 분리 뒤 기존 테스트 전부 통과.
+- 코어: `showThinking` 읽기·쓰기, 권한 요청 `input`·`askReason`, 인격 표시 스냅숏(수치 없음), 앱 코어 분리 뒤 기존 테스트 전부 통과.
 - 실제 Electron 실행 시험과 실제 API 호출은 두지 않는다.
 
 ## 14. probe
@@ -323,7 +323,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 버릴 스크립트로 확인하고 `docs/suberpowers/notes/probe-results.md`에 적는다.
 
 1. Agent SDK에서 생각 요약을 켜는 옵션과 `thinking_delta`에 글이 실제로 오는지, 한국어 대화에서 요약 언어(`claude-haiku-5-5`, 짧게). 영어로 오면 그대로 보이고, 인격 말투 한국어 혼잣말로 다시 쓰기(Haiku)는 나중 선택지로 남긴다.
-2. 패키징한 `.app` 안에서 SDK 하위 프로세스가 뜨는지(실행 파일 경로, asar 밖 풀기).
+2. 패키징한 `.app` 안에서 SDK 하위 프로세스가 뜨는지(asar 밖에 푼 실행 파일 경로를 넘겼을 때).
 3. Dock에서 켰을 때 로그인 셸 환경 반영(사용자 확인 체크리스트).
 
 ## 15. spec 2 11절 항목의 처리
