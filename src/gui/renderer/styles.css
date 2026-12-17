@@ -46,3 +46,23 @@ button.monologue { cursor: pointer; }
 .card-key { font-weight: 600; opacity: 0.7; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .card pre { margin: 0; padding: 6px; overflow: auto; max-height: 40vh; background: rgba(127, 127, 127, 0.1); font-size: 0.85em; white-space: pre-wrap; }
+/* 인격 패널 */
+.persona-panel { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 8px; box-sizing: border-box; flex: none; }
+.persona-volume { position: absolute; top: 6px; right: 8px; opacity: 0.4; cursor: not-allowed; }
+.persona-face-big { font-size: 2.2em; white-space: pre; }
+.persona-name { font-weight: 600; }
+.persona-action { font-size: 0.85em; opacity: 0.75; text-align: center; }
+.persona-bubble { padding: 6px 10px; border-radius: 10px; background: rgba(127, 127, 127, 0.18); font-size: 0.85em; font-style: italic; }
+.persona-resize { position: absolute; top: 0; right: 0; bottom: 0; width: 5px; cursor: col-resize; }
+.persona-portrait { position: sticky; top: 6px; left: 6px; z-index: 1; display: inline-flex; gap: 4px; align-items: center; padding: 2px 8px; border: 1px solid; border-radius: 12px; background: Canvas; font-size: 0.85em; }
+/* 상태 줄 */
+.status-bar { display: flex; gap: 12px; align-items: center; min-width: 0; padding: 3px 10px; font-size: 0.85em; background: rgba(127, 127, 127, 0.12); }
+.status-bar.warning { background: rgba(248, 81, 73, 0.25); }
+.status-cwd { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-branch, .status-cost, .status-menu { flex: none; white-space: nowrap; }
+.status-spacer { flex: 1; }
+.status-menu { position: relative; }
+.status-menu > button { border: 0; background: none; font: inherit; cursor: pointer; }
+.status-list { position: absolute; bottom: 100%; right: 0; z-index: 2; margin: 0; padding: 4px; list-style: none; background: Canvas; border: 1px solid rgba(127, 127, 127, 0.4); border-radius: 6px; min-width: 220px; }
+.status-list button { display: flex; flex-direction: column; align-items: flex-start; width: 100%; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; padding: 3px 8px; }
+.status-item-desc { font-size: 0.85em; opacity: 0.65; }

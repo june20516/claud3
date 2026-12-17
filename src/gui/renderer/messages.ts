@@ -39,6 +39,12 @@ export const M = {
   planKeep: "계속 계획",
   planExpand: "펼치기",
   planCollapse: "접기",
+  voiceNotReady: "음성은 준비 중이에요",
+  panelResize: "패널 폭 조절",
+  costTitle: "이 대화 {session} · 누적 {total}",
+  modelNone: "모델 선택",
+  modelLoading: "불러오는 중",
+  modeLabel: "권한 모드",
   answerToPlan: "거절하고 계획 수정 요청으로 보내집니다",
 } as const;
 
