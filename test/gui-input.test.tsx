@@ -67,7 +67,7 @@ describe("InputBox", () => {
   });
   it("↑↓는 첫 줄·마지막 줄에서만 기록을 넘긴다", async () => {
     const { box } = setup({ history: ["old", "new"] });
-        box.setSelectionRange(0, 0);
+        await userEvent.click(box);
     await userEvent.keyboard("{ArrowUp}");
     expect(box.value).toBe("new");
     await userEvent.keyboard("{ArrowUp}");
