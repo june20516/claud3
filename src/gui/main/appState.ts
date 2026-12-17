@@ -1,6 +1,6 @@
 import { isRecord } from "../../harness/guards.js";
 import { readJsonFile, writeFileAtomic } from "../../harness/store/jsonFile.js";
-import { SIDE_TABS, defaultPanels, mergeSummaryBlocks, type MainToRenderer, type PanelsState } from "../shared/ipc.js";
+import { SIDE_TABS, defaultPanels, isFiniteNumber, isRatio, mergeSummaryBlocks, type MainToRenderer, type PanelsState } from "../shared/ipc.js";
 
 /** GUI만 쓰는 상태. 앱 설정 폴더의 `gui/state.json`에 저장한다(Electron을 모른다). */
 export interface AppState {
@@ -14,14 +14,6 @@ export const RECENT_PROJECT_LIMIT = 20;
 
 function defaultState(): AppState {
   return { recentProjects: [], panels: defaultPanels() };
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function isRatio(value: unknown): value is number {
-  return isFiniteNumber(value) && value >= 0 && value <= 1;
 }
 
 /** `unknown`을 AppState로 좁힌다. 항목 단위로 버리고 경고하며, 모르는 최상위 키는 버린다. */
@@ -59,6 +51,7 @@ export function parseAppState(raw: unknown, warn: (message: string) => void): Ap
     const tab = SIDE_TABS.find((known) => known === sideTab);
     if (tab !== undefined) state.panels.sideTab = tab;
     else if (sideTab !== undefined) warn("보조 패널 탭이 맞지 않아 기본값을 씁니다");
+    if (summaryBlocks !== undefined && !Array.isArray(summaryBlocks)) warn("요약 블록 목록이 맞지 않아 기본값을 씁니다");
     state.panels.summaryBlocks = mergeSummaryBlocks(summaryBlocks);
     if (isRecord(portrait) && isRatio(portrait.x) && isRatio(portrait.y)) state.panels.portrait = { x: portrait.x, y: portrait.y };
     else if (portrait !== undefined) warn("초상화 위치가 맞지 않아 기본값을 씁니다");

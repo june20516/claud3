@@ -20,13 +20,13 @@ import {
   INVOKE_CHANNELS,
   invokeChannel,
   MAIN_CHANNEL,
+  type CostDetail,
   type MainToRenderer,
   type PersonaCard,
   type ScreenErrorKind,
   type ScreenPhase,
   type WindowState,
 } from "../shared/ipc.js";
-import type { CostDetail } from "../shared/ipc.js";
 import { productName } from "../shared/product.js";
 import { createAppStateStore, panelsStateMessage, touchRecentProject, type AppState } from "./appState.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";

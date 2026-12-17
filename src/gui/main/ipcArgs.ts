@@ -4,7 +4,7 @@ import { isRecord } from "../../harness/guards.js";
 import type { PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
 import { parsePermissionMode } from "../../permissionModes.js";
-import { SIDE_TABS, mergeSummaryBlocks, type PanelsState } from "../shared/ipc.js";
+import { SIDE_TABS, isPositiveNumber, isRatio, mergeSummaryBlocks, type PanelsState } from "../shared/ipc.js";
 
 const DECISIONS: readonly PermissionDecision[] = ["allow", "deny", "always", "allowAcceptEdits"];
 
@@ -82,14 +82,6 @@ export function parseOpenProjectArgs(args: unknown[]): { path: string | undefine
   const [path] = args;
   if (path === undefined) return { path: undefined };
   return typeof path === "string" && isAbsolute(path) ? { path } : undefined;
-}
-
-function isPositiveNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
-}
-
-function isRatio(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
 export function parsePanelsArgs(args: unknown[]): PanelsState | undefined {

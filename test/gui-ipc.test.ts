@@ -68,6 +68,7 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "ui:open", target: "nowhere" })).toBe(false);
     expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: "280", personaCollapsed: false } })).toBe(false);
     expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: 280 } })).toBe(false);
+    expect(isMainToRenderer({ channel: "panels:state", panels: { ...defaultPanels(), sideTab: "nope" } })).toBe(false);
     expect(isMainToRenderer({ channel: "tool:created" })).toBe(false);
     expect(isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1 } })).toBe(false);
     expect(isMainToRenderer({ channel: "ui:open", target: "toggleSidePanel" })).toBe(true);

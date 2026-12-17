@@ -60,6 +60,9 @@ describe("parseAppState 보조 패널 항목", () => {
     expect(state.panels.portrait).toEqual({ x: 0, y: 0 });
     expect(state.panels.sideCollapsed).toBe(true);
     expect(warn).toHaveLength(3);
+    const blocks: string[] = [];
+    expect(parseAppState({ panels: { summaryBlocks: "x" } }, (m) => blocks.push(m)).panels.summaryBlocks).toEqual(defaultPanels().summaryBlocks);
+    expect(blocks).toHaveLength(1);
     expect(parseAppState({ panels: { portrait: { x: Number.NaN, y: 0 } } }, () => undefined).panels.portrait).toEqual({ x: 0, y: 0 });
   });
 });

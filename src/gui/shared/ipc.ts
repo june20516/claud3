@@ -75,6 +75,21 @@ export interface PanelsState {
   portrait: { x: number; y: number };
 }
 
+/** 유한한 숫자 */
+export function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** 유한한 양수 */
+export function isPositiveNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0;
+}
+
+/** 0~1 사이 유한한 숫자 */
+export function isRatio(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0 && value <= 1;
+}
+
 export const SIDE_TABS: readonly SideTab[] = ["summary", "diff", "files", "generated", "work", "cost", "plan"];
 export const SUMMARY_BLOCK_IDS: readonly SummaryBlockId[] = ["diff", "work", "cost", "generated", "files", "plan"];
 
@@ -283,11 +298,11 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
         typeof value.panels.personaCollapsed === "boolean" &&
         typeof value.panels.sideWidth === "number" &&
         typeof value.panels.sideCollapsed === "boolean" &&
-        typeof value.panels.sideTab === "string" &&
+        (SIDE_TABS as readonly unknown[]).includes(value.panels.sideTab) &&
         Array.isArray(value.panels.summaryBlocks) &&
         isRecord(value.panels.portrait) &&
-        typeof value.panels.portrait.x === "number" &&
-        typeof value.panels.portrait.y === "number"
+        isFiniteNumber(value.panels.portrait.x) &&
+        isFiniteNumber(value.panels.portrait.y)
       );
     case "conversation:reset":
       return true;

@@ -30,8 +30,6 @@ import { PersonaPanel } from "./PersonaPanel.js";
 import { initialChatState, reduceChat, type ChatAction, type ChatItem, type ChatState } from "./state.js";
 import { nextCycleMode, StatusBar } from "./StatusBar.js";
 
-/** 앱 상태(main)의 기본값과 같다. panels:state가 오기 전까지 쓴다 */
-
 /** 키를 받은 요소가 이 안이면 그 요소가 Esc·⇧Tab을 처리한다(창 전역 키와 이중 처리하지 않게) */
 const OWN_KEYS_SELECTOR = ".sheet, .popover, .card, .find-bar, .status-bar";
 
