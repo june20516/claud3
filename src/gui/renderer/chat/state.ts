@@ -47,7 +47,9 @@ export type ChatAction =
   | { type: "print"; text: string }
   | { type: "notice"; text: string; level: "info" | "warn" }
   | { type: "questionCancelled" }
-  | { type: "userSent"; text: string };
+  | { type: "userSent"; text: string }
+  /** 빈 새 대화(main의 conversation:reset) */
+  | { type: "reset" };
 
 /** 이전 대화로 보여 줄 최대 항목 수 */
 const HISTORY_ITEM_LIMIT = 100;
@@ -345,5 +347,7 @@ export function reduceChat(state: ChatState, action: ChatAction, now: number): C
       const added = pushItem(closed, (id) => ({ kind: "user", id, text: action.text }));
       return { ...added, lastInput: action.text, progress: { startedAt: now, tokens: 0, compacting: false } };
     }
+    case "reset":
+      return initialChatState();
   }
 }

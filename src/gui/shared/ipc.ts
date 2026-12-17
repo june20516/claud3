@@ -79,7 +79,12 @@ export type MainToRenderer =
   | { channel: "ui:open"; target: UiOpenTarget }
   | { channel: "find:result"; matches: number; active: number }
   /** 앱 상태에 기억한 패널 폭·접힘. 대화 창이 ready()를 부르면 main이 보낸다 */
-  | { channel: "panels:state"; panels: PanelsState };
+  | { channel: "panels:state"; panels: PanelsState }
+  /**
+   * 빈 새 대화가 됐다(새 호스트 시작, 같은 인격 새 대화·/clear). 화면은 대화·카드·대기 메시지를 비운다.
+   * 이전 세션 열기는 보내지 않는다(history가 대화를 갈아 끼운다)
+   */
+  | { channel: "conversation:reset" };
 
 export interface AppApi {
   on(listener: (message: MainToRenderer) => void): () => void;
@@ -168,6 +173,8 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
         typeof value.panels.personaWidth === "number" &&
         typeof value.panels.personaCollapsed === "boolean"
       );
+    case "conversation:reset":
+      return true;
     default:
       return false;
   }

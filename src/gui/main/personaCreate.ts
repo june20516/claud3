@@ -2,10 +2,10 @@
 // 대화 호스트(대화가 열렸든 못 열렸든)와 시작 창이 같은 처리를 쓴다. 흐름이 다 끝난 뒤에 resolve한다
 // (화면은 끝난 뒤 인격 목록을 다시 읽어 새 인격을 찾는다).
 import { join } from "node:path";
+import { personaCreator } from "../../app/personaCreator.js";
 import type { AppServices } from "../../app/services.js";
 import { parseInput } from "../../commands.js";
 import type { UserQuestionAnswers } from "../../harness/prompts.js";
-import { personaCreator } from "../../app/personaCreator.js";
 import type { PersonaCreateIo } from "../../persona/create.js";
 import { recordUsageInBackground } from "../../usageStore.js";
 import type { MainToRenderer } from "../shared/ipc.js";

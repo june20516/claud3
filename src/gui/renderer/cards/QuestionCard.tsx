@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { UserQuestionAnswers } from "../../../harness/prompts.js";
 import type { QuestionCardRequest } from "../../shared/ipc.js";
 import { t } from "../messages.js";
-import { isComposing } from "../sheets/keys.js";
+import { focusUnlessTyping, isComposing } from "../sheets/keys.js";
 
 /** 복수 선택한 label을 잇는 구분자(`src/userQuestions.ts`의 joinLabels와 같다. 시험이 비교) */
 const LABEL_SEPARATOR = ", ";
@@ -26,7 +26,7 @@ export function QuestionCard({ request, position, variant, onAnswer, typedAnswer
   const ref = useRef<HTMLDivElement>(null);
   const current = questions[step];
 
-  useEffect(() => { ref.current?.focus(); }, [step]);
+  useEffect(() => { focusUnlessTyping(ref.current); }, [step]);
 
   const record = (answer: string): void => {
     if (current === undefined) return;
@@ -69,6 +69,8 @@ export function QuestionCard({ request, position, variant, onAnswer, typedAnswer
   };
 
   const onKeyDown = (event: React.KeyboardEvent): void => {
+    // 한글 조합을 끝내는 Esc는 카드를 닫지 않는다
+    if (isComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       onAnswer(undefined);

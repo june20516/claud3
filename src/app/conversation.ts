@@ -43,6 +43,8 @@ export interface ChatSessionParams {
   onWarning: (message: string) => void;
   /** 구성 경고 거르기(`createOnceWarning`). `/permissions`와 함께 써서 같은 경고를 한 번만 낸다 */
   configWarning?: (message: string) => void;
+  /** 참이면 실행기가 생각 요약을 받는다(GUI). 터미널은 넘기지 않는다 */
+  thinkingSummary?: boolean;
 }
 
 /** 본 대화 하네스 세션. 화면은 이것만 본다. */
@@ -66,6 +68,7 @@ export function createChatSession(params: ChatSessionParams): HarnessSession {
     initialTotalUsd: 0,
     onWarning: params.onWarning,
     ...(params.configWarning === undefined ? {} : { configWarning: params.configWarning }),
+    ...(params.thinkingSummary === undefined ? {} : { thinkingSummary: params.thinkingSummary }),
   });
 }
 
@@ -78,6 +81,8 @@ export interface OpenConversationParams {
   initialMode: PermissionMode;
   /** 답할 사람이 있는지. 시작 질문·관계 검토가 이 기준을 쓴다 */
   interactive: boolean;
+  /** 참이면 실행기가 생각 요약을 받는다(GUI 혼잣말). 터미널은 넘기지 않는다 */
+  thinkingSummary?: boolean;
 }
 
 export interface Conversation {
@@ -151,6 +156,7 @@ export async function openConversation(
     initialMode: params.initialMode,
     onWarning: warn,
     configWarning: services.configWarning,
+    ...(params.thinkingSummary === undefined ? {} : { thinkingSummary: params.thinkingSummary }),
   });
   // /import와 첫 실행 가져오기가 같은 의존성을 쓴다.
   const importDeps = services.importDeps(cwd);

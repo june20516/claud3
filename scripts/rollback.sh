@@ -25,6 +25,6 @@ fi
 git -C "$STABLE_DIR" checkout --quiet --detach "$previous_tag"
 (cd "$STABLE_DIR" && npm ci && npm run build)
 
-(cd "$STABLE_DIR" && bash "$SCRIPT_DIR/build-app.sh") || true
+(cd "$STABLE_DIR" && bash "$SCRIPT_DIR/build-app.sh" "터미널 안정판은 되돌렸습니다") || true
 
 echo "안정판: $previous_tag (이전: $current_tag)"

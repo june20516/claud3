@@ -17,7 +17,10 @@ export interface RequestBridge {
   answerQuestion(id: number, answers: UserQuestionAnswers | undefined): void;
   /** 화면이 다시 구독했다: 기다리던 요청을 id 순서대로 다시 보낸다 */
   resend(): void;
-  /** 남은 권한 요청은 "deny", 질문은 undefined로 끝내고 그 뒤 요청은 바로 fallback으로 끝낸다 */
+  /**
+   * 남은 권한 요청은 "deny", 질문은 undefined로 끝내고 화면에 request:cancel을 보내 카드를 지운다.
+   * 그 뒤 요청은 바로 fallback으로 끝낸다
+   */
   close(): void;
 }
 
@@ -26,10 +29,16 @@ interface PendingRequest<Card, Answer> {
   settle(answer: Answer): void;
 }
 
-export function createRequestBridge(post: (message: MainToRenderer) => void): RequestBridge {
+/**
+ * `nextRequestId`는 요청 id를 만든다. 같은 창에서 호스트를 바꿔도 id가 겹치지 않게 main이 창 밖에서 들고 넘긴다.
+ * 없으면 이 다리 안에서 1부터 센다
+ */
+export function createRequestBridge(
+  post: (message: MainToRenderer) => void,
+  nextRequestId: () => number = localCounter(),
+): RequestBridge {
   const permissions = new Map<number, PendingRequest<PermissionCardRequest, PermissionDecision>>();
   const questions = new Map<number, PendingRequest<QuestionCardRequest, UserQuestionAnswers | undefined>>();
-  let nextRequestId = 0;
   let closed = false;
 
   /** 요청에 id를 붙여 보내고 답을 기다린다. signal이 abort되면 취소를 알리고 fallback으로 끝낸다 */
@@ -41,7 +50,7 @@ export function createRequestBridge(post: (message: MainToRenderer) => void): Re
     send: (id: number, card: Card) => void,
   ): Promise<Answer> {
     if (closed || signal?.aborted === true) return Promise.resolve(fallback);
-    const id = ++nextRequestId;
+    const id = nextRequestId();
     return new Promise((resolve) => {
       const onAbort = (): void => {
         if (!pending.has(id)) return;
@@ -94,8 +103,16 @@ export function createRequestBridge(post: (message: MainToRenderer) => void): Re
 
     close() {
       closed = true;
+      // 화면에 남은 카드를 지운다(같은 창에서 인격을 바꾸면 화면은 그대로다)
+      const cancelled = [...permissions.keys(), ...questions.keys()].sort((a, b) => a - b);
       for (const { settle } of [...permissions.values()]) settle("deny");
       for (const { settle } of [...questions.values()]) settle(undefined);
+      for (const id of cancelled) post({ channel: "request:cancel", id });
     },
   };
+}
+
+function localCounter(): () => number {
+  let last = 0;
+  return () => ++last;
 }

@@ -5,6 +5,12 @@ import { execFile } from "node:child_process";
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const PROTECTED_PREFIX = "ELECTRON_";
+/**
+ * 대화형 셸(-i)은 rc 파일이 화면에 글을 찍을 수 있다. 그 글이 `env -0` 출력 앞에 붙어 첫 변수가 깨지지 않게
+ * NUL로 감싼 표시를 먼저 찍고 그 뒤만 읽는다
+ */
+const ENV_MARKER = "\0__SHELL_ENV__\0";
+const ENV_COMMAND = "printf '\\0__SHELL_ENV__\\0'; env -0";
 
 export type ShellRunner = (
   shell: string,
@@ -63,11 +69,13 @@ export async function loadLoginShellEnv(params: {
   const run = params.run ?? defaultShellRunner;
   const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   try {
-    const { exitCode, stdout } = await run(shell, ["-ilc", "env -0"], timeoutMs);
+    const { exitCode, stdout } = await run(shell, ["-ilc", ENV_COMMAND], timeoutMs);
     if (exitCode !== 0) {
       return { error: `로그인 셸이 종료 코드 ${exitCode}로 끝났습니다` };
     }
-    return { env: parseEnvNul(stdout) };
+    const start = stdout.lastIndexOf(ENV_MARKER);
+    if (start < 0) return { error: "로그인 셸 환경 출력을 찾지 못했습니다" };
+    return { env: parseEnvNul(stdout.slice(start + ENV_MARKER.length)) };
   } catch (error) {
     // 환경 값이 오류에 섞이지 않도록 원인(코드나 메시지)만 적는다.
     if (error instanceof ShellTimeoutError) {

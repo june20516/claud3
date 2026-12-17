@@ -28,7 +28,7 @@ fi
 
 (cd "$STABLE_DIR" && npm ci && npm run build)
 
-(cd "$STABLE_DIR" && bash "$SCRIPT_DIR/build-app.sh") || true
+(cd "$STABLE_DIR" && bash "$SCRIPT_DIR/build-app.sh" "터미널 안정판은 승격됐습니다") || true
 
 if ! command -v claud3 > /dev/null; then
   (cd "$STABLE_DIR" && npm link)

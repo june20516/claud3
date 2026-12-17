@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openConversation } from "../src/app/conversation.js";
 import { createAppServices, type AppServices } from "../src/app/services.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "../src/harness/prompts.js";
-import type { Runner } from "../src/harness/runner.js";
+import type { Runner, RunnerOpenParams } from "../src/harness/runner.js";
 import { openPersona } from "../src/persona/bootstrap.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
@@ -31,7 +31,7 @@ function tempDir(prefix: string): string {
 }
 
 const openedServices: AppServices[] = [];
-function makeServices(options: { persona?: string } = {}): {
+function makeServices(options: { persona?: string; chatRunner?: () => Runner } = {}): {
   services: AppServices;
   configDir: string;
   warnings: string[];
@@ -55,7 +55,7 @@ function makeServices(options: { persona?: string } = {}): {
     onWarning: (message) => warnings.push(message),
     homeDir,
     configDir,
-    runners: { chat: fakeRunner, research: fakeRunner },
+    runners: { chat: options.chatRunner ?? fakeRunner, research: fakeRunner },
     modelClient: model.client,
   });
   openedServices.push(services);
@@ -99,6 +99,34 @@ describe("openConversation", () => {
     expect(result.conversation.session.requestedModel).toBe("claude-sonnet-5-5");
     expect(result.conversation.session.currentPermissionMode).toBe("plan");
     await result.conversation.close();
+  });
+
+  it("thinkingSummary를 주면 세션이 실행기 구성에 넘기고, 주지 않으면 넘기지 않는다", async () => {
+    const configs: RunnerOpenParams["config"][] = [];
+    const recordingRunner = (): Runner => ({
+      id: "fake",
+      limits: [],
+      open: (params) => {
+        configs.push(params.config);
+        throw new Error("구성만 확인합니다");
+      },
+    });
+    const { services } = makeServices({ chatRunner: recordingRunner });
+    const cwd = tempDir("app-cwd-");
+    for (const thinkingSummary of [true, undefined]) {
+      const result = await openConversation(services, {
+        cwd,
+        prompter,
+        asker,
+        initialMode: "default",
+        interactive: false,
+        ...(thinkingSummary === undefined ? {} : { thinkingSummary }),
+      });
+      if (!result.ok) throw new Error(result.message);
+      await expect(result.conversation.session.start()).rejects.toThrow("구성만 확인합니다");
+      await result.conversation.close();
+    }
+    expect(configs.map((config) => config.thinkingSummary)).toEqual([true, undefined]);
   });
 
   it("없는 인격 이름이면 openPersona의 실패 문구를 돌려준다", async () => {

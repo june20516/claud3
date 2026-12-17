@@ -19,6 +19,8 @@ export interface WindowManager {
   chatWindows(): ManagedWindow[];
   /** 인격을 잡는다. 다른 창이 잡고 있으면 그 창을 돌려주고 잡지 않는다 */
   claimPersona(id: number, persona: string): ClaimResult;
+  /** 창은 두고 잡은 인격만 놓는다(인격을 열지 못한 창, spec 12절). 없는 창이면 무시한다 */
+  releasePersona(id: number): void;
   holderOfPersona(persona: string): ManagedWindow | undefined;
   holderOfSession(sessionId: string): ManagedWindow | undefined;
   setSession(id: number, sessionId: string | undefined): void;
@@ -61,6 +63,10 @@ export function createWindowManager(): WindowManager {
       if (holder) return { ok: false, holder };
       window.persona = persona;
       return { ok: true };
+    },
+    releasePersona(id) {
+      const window = windows.get(id);
+      if (window) delete window.persona;
     },
     holderOfPersona: (persona) => find((window) => window.persona === persona),
     holderOfSession: (sessionId) => find((window) => window.sessionId === sessionId),

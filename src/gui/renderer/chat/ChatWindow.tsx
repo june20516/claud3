@@ -333,6 +333,13 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "panels:state":
         commitPanels(message.panels, false);
         return;
+      case "conversation:reset":
+        // 빈 새 대화: 옛 대화·카드·대기 메시지·직접 쓴 답을 비운다
+        dispatchChat({ type: "reset" });
+        commitRequests([]);
+        commitQueued(undefined);
+        setTyped(undefined);
+        return;
     }
   };
 

@@ -157,4 +157,9 @@ describe("화면 import 경계", () => {
     const index = await readFile(join(SRC_DIR, "gui", "main", "index.ts"), "utf8");
     expect(index).not.toContain("new BrowserWindow(");
   });
+
+  it("main 창은 html <title>로 창 제목을 덮지 않게 page-title-updated를 막는다", async () => {
+    const source = await readFile(join(SRC_DIR, "gui", "main", "windows.ts"), "utf8");
+    expect(source).toMatch(/"page-title-updated",\s*\(event\)\s*=>\s*event\.preventDefault\(\)/);
+  });
 });

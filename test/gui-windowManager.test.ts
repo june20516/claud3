@@ -30,6 +30,20 @@ describe("창 관리자", () => {
     expect(m.claimPersona(2, "yuri")).toEqual({ ok: true });
   });
 
+  it("releasePersona는 창을 두고 잡은 인격만 놓는다(인격을 열지 못한 창)", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.add(win(2));
+    m.claimPersona(1, "yuri");
+    m.releasePersona(1);
+    expect(m.get(1)).toBeDefined();
+    expect(m.get(1)?.persona).toBeUndefined();
+    expect(m.holderOfPersona("yuri")).toBeUndefined();
+    expect(m.claimPersona(2, "yuri")).toEqual({ ok: true });
+    // 없는 창은 무시한다
+    expect(() => m.releasePersona(9)).not.toThrow();
+  });
+
   it("창을 지우면 잡은 인격을 놓는다", () => {
     const m = createWindowManager();
     m.add(win(1));

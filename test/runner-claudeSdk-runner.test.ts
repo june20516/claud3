@@ -278,8 +278,16 @@ describe("createClaudeSdkRunner", () => {
       expect(sdk.last.options.settingSources).toEqual([]);
     });
 
-    it("생각 요약을 받도록 thinking 옵션을 늘 넣는다", () => {
-      expect(setup().sdk.last.options.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    it("구성에 thinkingSummary가 없으면 thinking 옵션을 넣지 않는다(터미널은 이 브랜치 전과 같은 옵션)", () => {
+      expect(setup().sdk.last.options).not.toHaveProperty("thinking");
+      expect(setup({ config: { thinkingSummary: false } }).sdk.last.options).not.toHaveProperty("thinking");
+    });
+
+    it("구성의 thinkingSummary가 참이면 생각 요약을 받도록 thinking 옵션을 넣는다", () => {
+      expect(setup({ config: { thinkingSummary: true } }).sdk.last.options.thinking).toEqual({
+        type: "adaptive",
+        display: "summarized",
+      });
     });
 
     it("구성 MCP와 harness 서버를 함께 넘기고, Skill을 끄면 disallowedTools에 들어간다", () => {

@@ -57,6 +57,13 @@ describe("QuestionCard", () => {
     expect(onAnswer).toHaveBeenCalledWith(undefined);
   });
 
+  it("한글 조합 중 Esc는 닫지 않는다", () => {
+    const { onAnswer } = setup();
+    fireEvent.keyDown(screen.getByTestId("card"), { key: "Escape", isComposing: true });
+    fireEvent.keyDown(screen.getByTestId("card"), { key: "Escape", keyCode: 229 });
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
   it("typedAnswer는 지금 질문의 답이 되고 다음 질문으로 간다", () => {
     const { onAnswer, view } = setup(qRequest([question(1), question(2)]), undefined);
     view.rerender(<QuestionCard request={qRequest([question(1), question(2)])} position={{ index: 0, total: 1 }} variant="card" onAnswer={onAnswer} typedAnswer="직접" />);

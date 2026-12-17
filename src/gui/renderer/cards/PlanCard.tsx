@@ -3,6 +3,7 @@ import type { PermissionDecision } from "../../../harness/prompts.js";
 import type { PermissionCardRequest } from "../../shared/ipc.js";
 import { Markdown } from "../markdown/Markdown.js";
 import { t } from "../messages.js";
+import { focusUnlessTyping } from "../sheets/keys.js";
 
 /** 접힌 상태에서 보이는 줄 수 */
 const PREVIEW_LINES = 8;
@@ -21,7 +22,7 @@ const CHOICES: { key: string; label: "planApprove" | "planApproveEdits" | "planK
 export function PlanCard({ request, onDecide }: PlanCardProps) {
   const [expanded, setExpanded] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { ref.current?.focus(); }, []);
+  useEffect(() => { focusUnlessTyping(ref.current); }, []);
 
   const lines = (request.plan?.text ?? "").split("\n");
   const long = lines.length > PREVIEW_LINES;

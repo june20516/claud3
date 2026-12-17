@@ -15,7 +15,7 @@ import {
 function run(actions: (ChatAction | HarnessEvent)[], start: ChatState = initialChatState()): ChatState {
   return actions.reduce<ChatState>((state, action) => {
     const isAction =
-      ["event", "print", "questionCancelled", "userSent"].includes(action.type) || (action.type === "notice" && "level" in action);
+      ["event", "print", "questionCancelled", "userSent", "reset"].includes(action.type) || (action.type === "notice" && "level" in action);
     const wrapped: ChatAction = isAction ? (action as ChatAction) : { type: "event", event: action as HarnessEvent };
     return reduceChat(state, wrapped, 1000);
   }, start);
@@ -41,6 +41,11 @@ function personaOf(state: ChatState) {
 }
 
 describe("reduceChat", () => {
+  it("reset은 초기 상태로 되돌린다", () => {
+    const state = run([text("옛 글"), { type: "notice", text: "알림", level: "info" }, { type: "reset" }]);
+    expect(state).toEqual(initialChatState());
+  });
+
   it("생각 → 글 순서에서 monologue가 done이 된다", () => {
     const state = run([think("음"), think("..."), text("답")]);
     expect(personaOf(state).blocks).toEqual([

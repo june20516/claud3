@@ -428,6 +428,65 @@ describe("ChatWindow", () => {
     expect(scroller.scrollTop).toBe(1200);
   });
 
+  it("conversation:reset이 오면 대화·카드·대기 메시지를 비우고, 그 뒤 history는 그대로 그린다", async () => {
+    const api = setup({ busy: true });
+    event(api, { type: "text_delta", text: "옛 대화 글" });
+    type("다음 일");
+    api.emit({ channel: "permission:request", id: 1, request: { toolName: "Bash", summary: "ls" } });
+    expect(screen.getByText("대기 중")).toBeTruthy();
+    expect(screen.getByTestId("card")).toBeTruthy();
+    api.emit({ channel: "conversation:reset" });
+    expect(screen.queryByText("옛 대화 글")).toBeNull();
+    expect(screen.queryByTestId("card")).toBeNull();
+    expect(screen.queryByText("대기 중")).toBeNull();
+    // 비운 대기 메시지는 새 대화의 턴 끝에 보내지 않는다
+    event(api, turnResult);
+    expect(api.send).not.toHaveBeenCalled();
+    // 새 대화의 요청은 같은 id라도 받는다(옛 카드가 남지 않았으므로)
+    api.emit({ channel: "permission:request", id: 1, request: { toolName: "Bash", summary: "pwd" } });
+    expect(screen.getByTestId("card")).toBeTruthy();
+    event(api, { type: "history", entries: [{ type: "user", id: "e1", at: "2026-12-17T00:00:00Z", text: "이전 질문", source: "human" }] });
+    expect(screen.getByText("이전 질문")).toBeTruthy();
+  });
+
+  it("입력창에 쓰는 중 카드가 떠도 포커스를 빼앗지 않아 치던 키가 결정이 되지 않는다", () => {
+    const api = setup({ busy: true });
+    textarea().focus();
+    const typeKeys = (): void => {
+      for (const k of ["1", "2", "3"]) fireEvent.keyDown(document.activeElement ?? document.body, { key: k });
+    };
+    api.emit({
+      channel: "permission:request",
+      id: 21,
+      request: { toolName: "Bash", summary: "ls", alwaysAllow: { label: "ls 항상 허용" } } as never,
+    });
+    expect(document.activeElement).toBe(textarea());
+    typeKeys();
+    api.emit({ channel: "request:cancel", id: 21 });
+    api.emit({ channel: "permission:request", id: 22, request: { toolName: "ExitPlanMode", summary: "계획", plan: { text: "할 일" } } as never });
+    expect(document.activeElement).toBe(textarea());
+    typeKeys();
+    api.emit({ channel: "request:cancel", id: 22 });
+    api.emit({
+      channel: "question:request",
+      id: 23,
+      request: { source: "ask_user", questions: [{ question: "q", header: "", options: [{ label: "A", description: "" }], multiSelect: false }] },
+    });
+    expect(document.activeElement).toBe(textarea());
+    typeKeys();
+    expect(api.answerPermission).not.toHaveBeenCalled();
+    expect(api.answerQuestion).not.toHaveBeenCalled();
+  });
+
+  it("입력창에 포커스가 없으면 카드가 포커스를 받아 숫자 키로 고른다", async () => {
+    const api = setup({ busy: true });
+    (document.activeElement as HTMLElement | null)?.blur();
+    api.emit({ channel: "permission:request", id: 31, request: { toolName: "Bash", summary: "ls" } });
+    expect(document.activeElement).toBe(screen.getByTestId("card"));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "1" });
+    await waitFor(() => expect(api.answerPermission).toHaveBeenCalledWith(31, "allow"));
+  });
+
   it("command:print와 notice를 대화에 그린다", () => {
     const api = setup();
     api.emit({ channel: "command:print", text: "비용 $0.10" });

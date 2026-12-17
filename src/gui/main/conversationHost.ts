@@ -35,6 +35,8 @@ export interface ConversationHostDeps {
   };
   /** 테스트 주입. 대화가 없을 때(열지 못함) `/persona-create`가 쓰는 생성 흐름. 없으면 공용 기능으로 만든다 */
   createPersona?: PersonaCreator;
+  /** 권한·질문 요청 id. main이 들고 넘겨 같은 창에서 호스트를 바꿔도 id가 이어진다(화면은 같은 id를 버린다) */
+  nextRequestId(): number;
 }
 
 export interface ConversationHost {
@@ -64,12 +66,16 @@ export interface ConversationHost {
   readonly hasRecord: boolean;
   readonly persona: string;
   readonly busy: boolean;
+  /** 대화를 열지 못했다(phase "error"). main이 보고 인격 잠금을 놓는다 */
+  readonly openFailed: boolean;
 }
 
 export const CONNECT_FAILED_MESSAGE = "연결하지 못했어요. 첫 메시지를 보낼 때 다시 연결합니다";
 export const RECONNECT_FAILED_MESSAGE = "연결하지 못했어요. 메시지를 보내지 않았습니다";
 export const USAGE_RECORD_FAILED_MESSAGE = "사용량을 기록하지 못했습니다";
 export const HISTORY_RELOAD_FAILED_MESSAGE = "이전 대화를 다시 읽지 못했어요";
+/** 대기 중인 관계 단계 제안이 있으면 시작 뒤 돌리는 명령(터미널 시작 명령과 같다) */
+const RELATIONSHIP_REVIEW_COMMAND = "/relationship review";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -80,7 +86,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   const initialMode: PermissionMode = resolvePermissionMode(undefined, services.userConfig);
   // 창을 닫으면 시작 질문·명령의 중단 신호가 abort된다.
   const closing = new AbortController();
-  const requests = createRequestBridge(post);
+  const requests = createRequestBridge(post, () => deps.nextRequestId());
   let tracker = createActionLineTracker();
 
   let conversation: Conversation | undefined;
@@ -325,9 +331,14 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     get busy() {
       return conversation?.session.isBusy ?? false;
     },
+    get openFailed() {
+      return phase === "error";
+    },
 
     async start(resume) {
       resumeTarget = resume;
+      // 같은 창에서 인격을 바꿨으면 화면에 옛 대화가 남아 있다. 빈 대화로 시작한다(resume이면 history가 뒤따른다)
+      post({ channel: "conversation:reset" });
       postState();
       const result = await deps.open(services, {
         cwd,
@@ -336,6 +347,8 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         asker: askerFor("ask_user"),
         initialMode,
         interactive: true,
+        // GUI는 생각 요약을 받아 설정(showThinking)에 따라 혼잣말로 보인다
+        thinkingSummary: true,
       });
       if (!result.ok) {
         errorMessage = result.message;
@@ -378,6 +391,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       });
       if (closed) return;
       setPhase(opened.session.hasRecord || sentInput ? "chat" : "empty");
+      // 터미널 chooseStartupCommand와 같다: 답할 사람이 있고(GUI는 늘) 대기 제안이 있으면 검토를 띄운다.
+      // 터미널의 시작 /resume 고르기에 해당하는 것은 GUI에 없다(resume id로 여는 것은 미루지 않는다).
+      if (opened.pendingProposal) void runHostCommand(RELATIONSHIP_REVIEW_COMMAND).catch((error: unknown) => warn(errorText(error)));
     },
 
     ready() {
@@ -457,6 +473,8 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         tracker = createActionLineTracker();
         latestAction = undefined;
         postPersona();
+        // 빈 새 대화면 화면의 옛 대화를 비운다. 기록이 있는 세션은 history가 갈아 끼운다
+        if (!session.hasRecord) post({ channel: "conversation:reset" });
         setPhase(session.hasRecord ? "chat" : "empty");
       }
       return replaced;

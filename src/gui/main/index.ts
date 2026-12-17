@@ -52,7 +52,11 @@ import { createWindowManager } from "./windowManager.js";
 import { nextChatBounds } from "./windowPolicy.js";
 import { createAppWindow, focusWindow, isDev } from "./windows.js";
 
-/** 패키징한 앱에서 SDK가 실행할 claude 실행 파일(asar 밖에 풀어 둔 것) */
+/**
+ * 패키징한 앱에서 SDK가 실행할 claude 실행 파일(asar 밖에 풀어 둔 것).
+ * 개인용 앱이라 Apple Silicon(arm64)만 패키징하므로 SDK의 darwin-arm64 패키지 경로를 고정한다
+ * (electron-builder.config.mjs의 asarUnpack·build-app.sh의 release/mac-arm64와 같은 전제)
+ */
 const PACKAGED_CLAUDE_PATH = "app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude";
 const ZOOM_STEP = 0.5;
 
@@ -114,6 +118,8 @@ const openingSessions = new Set<string>();
 let loadingServices: Promise<void> | undefined;
 /** 공용 알림 채널을 구독했는지(준비 단계를 다시 돌 때 두 번 구독하지 않게) */
 let noticesSubscribed = false;
+/** 대화 호스트의 권한·질문 요청 id. 같은 창에서 호스트를 바꿔도 겹치지 않게 프로세스 단위로 센다 */
+let lastRequestId = 0;
 
 const appStateStore = createAppStateStore({ file: join(configRoot, "gui", "state.json"), onWarning: warn });
 const saveHistory = createHistorySaver(historyFile, (error) => warn(`입력 기록을 저장하지 못했습니다: ${errorText(error)}`));
@@ -300,6 +306,7 @@ function makeHost(window: BrowserWindow, cwd: string, persona: string, appServic
     open: openConversation,
     readWorkspace: () => readWorkspaceInfo({ cwd }),
     showThinking: () => showThinking,
+    nextRequestId: () => ++lastRequestId,
     actions: {
       newConversation: (name, inNewWindow) => newConversation(windowId, name, inNewWindow),
       openSession: (sessionId, inNewWindow) => openSession(windowId, sessionId, inNewWindow),
@@ -319,8 +326,14 @@ function focusPersonaHolder(persona: string, exceptId?: number): boolean {
 }
 
 function startHost(entry: ChatEntry, resume?: string): void {
-  entry.host.start(resume).then(
-    () => syncSession(entry.window.id),
+  const { host } = entry;
+  host.start(resume).then(
+    () => {
+      // 인격을 열지 못한 창은 잠금을 놓는다(spec 12절). 다른 창이 그 인격을 열 수 있다.
+      // 그사이 같은 창에서 인격을 바꿨으면 새 호스트의 잠금이므로 둔다
+      if (host.openFailed && entry.host === host) windowManager.releasePersona(entry.window.id);
+      syncSession(entry.window.id);
+    },
     (error: unknown) => post(entry.window, { channel: "notice", text: errorText(error), level: "warn" }),
   );
 }
@@ -405,7 +418,8 @@ async function switchPersona(entry: ChatEntry, persona: string, resume?: string)
   if (appServices === undefined || quitting) return;
   if (focusPersonaHolder(persona, id)) return;
   await entry.host.close();
-  if (quitting) return;
+  // 닫는 사이 창이 닫혔으면(종료·창 닫기) 새 호스트를 만들지 않는다
+  if (quitting || entry.closing || !entries.has(id)) return;
   windowManager.setSession(id, undefined);
   const claim = windowManager.claimPersona(id, persona);
   if (!claim.ok) {

@@ -48,6 +48,8 @@ export function createAppWindow(options: AppWindowOptions): BrowserWindow {
     },
   });
   window.once("ready-to-show", () => window.show());
+  // 화면 html의 <title>이 BrowserWindow title(앱 이름)을 덮지 않게 한다
+  window.on("page-title-updated", (event) => event.preventDefault());
 
   // 창 안 이동과 새 창은 막고, 웹 주소는 기본 브라우저로 연다
   window.webContents.on("will-navigate", (event, url) => {

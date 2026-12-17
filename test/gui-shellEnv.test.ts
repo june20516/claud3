@@ -18,15 +18,23 @@ describe("parseEnvNul", () => {
 });
 
 describe("loadLoginShellEnv", () => {
-  it("-ilc 'env -0'으로 셸을 실행하고 환경을 돌려준다", async () => {
+  it("-ilc로 표시를 찍은 뒤 'env -0'을 실행하고 표시 뒤 환경만 돌려준다(rc 출력이 앞에 붙어도)", async () => {
     const calls: Array<{ shell: string; args: string[]; timeoutMs: number }> = [];
     const run: ShellRunner = async (shell, args, timeoutMs) => {
       calls.push({ shell, args, timeoutMs });
-      return { exitCode: 0, stdout: "PATH=/a:/b\0" };
+      return { exitCode: 0, stdout: "환영합니다\nX=rc가 찍은 줄\0__SHELL_ENV__\0PATH=/a:/b\0HOME=/h\0" };
     };
     const result = await loadLoginShellEnv({ shell: "/bin/zsh", run });
-    expect(result).toEqual({ env: { PATH: "/a:/b" } });
-    expect(calls).toEqual([{ shell: "/bin/zsh", args: ["-ilc", "env -0"], timeoutMs: 5000 }]);
+    expect(result).toEqual({ env: { PATH: "/a:/b", HOME: "/h" } });
+    expect(calls).toEqual([
+      { shell: "/bin/zsh", args: ["-ilc", "printf '\\0__SHELL_ENV__\\0'; env -0"], timeoutMs: 5000 },
+    ]);
+  });
+
+  it("표시가 출력에 없으면 error", async () => {
+    const run: ShellRunner = async () => ({ exitCode: 0, stdout: "PATH=/a\0" });
+    const result = await loadLoginShellEnv({ shell: "/bin/zsh", run });
+    expect(result).toHaveProperty("error");
   });
 
   it("종료 코드가 0이 아니면 error", async () => {

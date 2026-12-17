@@ -33,6 +33,7 @@ const samples: MainToRenderer[] = [
   { channel: "ui:open", target: "find" },
   { channel: "find:result", matches: 3, active: 1 },
   { channel: "panels:state", panels: { personaWidth: 280, personaCollapsed: false } },
+  { channel: "conversation:reset" },
 ];
 
 describe("IPC 계약", () => {
@@ -150,7 +151,8 @@ describe("preload", () => {
     const [listener] = [...electron.listeners];
     listener?.({}, { channel: "x" });
     listener?.({}, samples[2]);
-    expect(received).toEqual([samples[2]]);
+    listener?.({}, { channel: "conversation:reset" });
+    expect(received).toEqual([samples[2], { channel: "conversation:reset" }]);
     off();
     expect(electron.listeners.size).toBe(0);
   });

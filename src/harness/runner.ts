@@ -40,6 +40,8 @@ export interface RunnerConfig {
   disabledBuiltinTools: string[];
   /** 있으면 이 내장 도구만 쓴다 */
   builtinTools?: string[];
+  /** 참이면 실행기가 생각 요약을 받아 thinking_delta로 낸다(GUI 혼잣말). 없으면 실행기 기본 동작 */
+  thinkingSummary?: boolean;
 }
 
 export interface RunnerCallbacks {

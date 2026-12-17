@@ -4,6 +4,7 @@ import { editDiff } from "../../../diffModel.js";
 import type { PermissionCardRequest } from "../../shared/ipc.js";
 import { DiffView } from "../chat/DiffView.js";
 import { t } from "../messages.js";
+import { focusUnlessTyping } from "../sheets/keys.js";
 
 export interface PermissionCardProps {
   request: PermissionCardRequest;
@@ -25,7 +26,7 @@ function Detail({ request }: { request: PermissionCardRequest }) {
 export function PermissionCard({ request, position, onDecide }: PermissionCardProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { ref.current?.focus(); }, []);
+  useEffect(() => { focusUnlessTyping(ref.current); }, []);
 
   const choices: { key: string; label: string; decision: PermissionDecision }[] = [
     { key: "1", label: t("permAllow"), decision: "allow" },

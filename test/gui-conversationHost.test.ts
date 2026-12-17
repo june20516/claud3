@@ -69,6 +69,7 @@ interface FakeOptions {
   hasRecord?: boolean;
   /** 주면 session.start가 이것이 끝날 때까지 기다린다 */
   startGate?: Promise<void>;
+  pendingProposal?: boolean;
 }
 
 /** 가짜 대화: 세션은 시험에 필요한 것만 흉내 낸다 */
@@ -135,7 +136,7 @@ function fakeConversation(configDir: string, options: FakeOptions = {}) {
       calls.push("beforeStart");
       await options.beforeStart?.(io);
     },
-    pendingProposal: false,
+    pendingProposal: options.pendingProposal ?? false,
     bindGrowthAsker,
     close,
   };
@@ -173,6 +174,11 @@ async function setup(options: FakeOptions = {}) {
     readWorkspace: async () => ({ directory: "~/proj", branch: "main" }),
     showThinking: () => true,
     actions,
+    // main이 창마다 들고 새 호스트에 넘기는 요청 id 카운터
+    nextRequestId: (() => {
+      let seq = 0;
+      return () => ++seq;
+    })(),
   };
   const host = createConversationHost(deps);
   const params = (): OpenConversationParams => {
@@ -201,6 +207,9 @@ describe("createConversationHost", () => {
     expect(phases.indexOf("startup")).toBeLessThan(phases.lastIndexOf("empty"));
     expect(phases.at(-1)).toBe("empty");
     expect(ctx.params().interactive).toBe(true);
+    // GUI는 생각 요약을 받아 설정에 따라 혼잣말로 보인다
+    expect(ctx.params().thinkingSummary).toBe(true);
+    expect(ctx.host.openFailed).toBe(false);
     expect(ctx.params().persona).toBe("rapi");
     const state = ctx.of("window:state").at(-1)?.state;
     expect(state).toMatchObject({ windowId: 7, cwd: "/work/proj", cwdLabel: "~/proj", branch: "main", model: "claude-test", totalCostUsd: 1.5 });
@@ -277,6 +286,82 @@ describe("createConversationHost", () => {
     expect(ctx.fake.close).toHaveBeenCalledTimes(1);
     await ctx.host.close();
     expect(ctx.fake.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("close()는 남은 요청마다 request:cancel을 보내 화면의 옛 카드를 지운다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    void ctx.params().prompter({ toolName: "Bash", summary: "rm" });
+    void ctx.params().asker({ questions: [{ question: "q", header: "h", options: [], multiSelect: false }] });
+    const ids = [...ctx.of("permission:request"), ...ctx.of("question:request")].map((message) => message.id);
+    await ctx.host.close();
+    expect(ctx.of("request:cancel").map((message) => message.id).sort()).toEqual(ids.sort());
+  });
+
+  it("같은 창에서 호스트를 바꾸면 요청 id가 main의 카운터로 이어져 겹치지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    void ctx.params().prompter({ toolName: "Bash", summary: "ls" });
+    const first = ctx.of("permission:request").at(-1)?.id;
+    await ctx.host.close();
+    const next = createConversationHost(ctx.deps);
+    await next.start();
+    void ctx.params().prompter({ toolName: "Bash", summary: "pwd" });
+    const second = ctx.of("permission:request").at(-1)?.id;
+    expect(first).toBe(1);
+    expect(second).toBe(2);
+  });
+
+  it("start()는 시작하자마자 conversation:reset을 보내 화면을 빈 대화로 만든다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    expect(ctx.messages[0]).toEqual({ channel: "conversation:reset" });
+    expect(ctx.of("conversation:reset")).toHaveLength(1);
+  });
+
+  it("replaceSession()으로 빈 새 대화가 되면 conversation:reset을, 기록이 있는 세션을 열면 보내지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    await expect(ctx.host.replaceSession()).resolves.toBe(true);
+    expect(ctx.of("conversation:reset")).toHaveLength(2);
+    ctx.fake.state.hasRecord = true;
+    await expect(ctx.host.replaceSession("old")).resolves.toBe(true);
+    // 이전 세션 열기는 history가 대화를 갈아 끼운다
+    expect(ctx.of("conversation:reset")).toHaveLength(2);
+    ctx.fake.session.replace.mockResolvedValueOnce(false);
+    ctx.fake.state.hasRecord = false;
+    await expect(ctx.host.replaceSession()).resolves.toBe(false);
+    expect(ctx.of("conversation:reset")).toHaveLength(2);
+  });
+
+  it("대기 중인 관계 단계 제안이 있으면 시작 질문·연결 뒤 /relationship review를 돌린다", async () => {
+    const ctx = await setup({ pendingProposal: true });
+    const review = vi.fn(async () => ({ kind: "noPending" as const }));
+    const opened = ctx.deps.open;
+    ctx.deps.open = async (services, params) => {
+      const result = await opened(services, params);
+      if (result.ok) {
+        result.conversation.commandContext.relationship = {
+          report: () => "",
+          review,
+          recompute: async () => undefined,
+          hasPendingProposal: () => true,
+        } as unknown as NonNullable<Conversation["commandContext"]["relationship"]>;
+      }
+      return result;
+    };
+    const host = createConversationHost(ctx.deps);
+    await host.start("abc");
+    expect(ctx.fake.calls).toEqual(["beforeStart", "start"]);
+    await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+  });
+
+  it("대기 제안이 없으면 /relationship review를 돌리지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // 돌렸다면 인격 관계가 없는 가짜 맥락이라 "인격 없음" 문구가 찍힌다
+    expect(ctx.of("command:print")).toEqual([]);
   });
 
   it("ready()는 상태·인격·설정과 떠 있는 요청을 같은 id로 다시 보내고, 기록이 있으면 history를 다시 보낸다", async () => {
@@ -384,6 +469,8 @@ describe("createConversationHost", () => {
     expect(state?.phase).toBe("error");
     expect(state?.errorMessage).toBe("인격을 찾지 못했습니다");
     expect(host.sessionId).toBeUndefined();
+    // main이 이 값을 보고 인격 잠금을 놓는다(spec 12절)
+    expect(host.openFailed).toBe(true);
   });
 
   it("대화를 열지 못한 창에서도 /persona-create는 이름을 묻고 만들며, 흐름이 끝난 뒤에 resolve한다", async () => {
