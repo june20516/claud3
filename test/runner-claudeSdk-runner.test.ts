@@ -278,6 +278,10 @@ describe("createClaudeSdkRunner", () => {
       expect(sdk.last.options.settingSources).toEqual([]);
     });
 
+    it("생각 요약을 받도록 thinking 옵션을 늘 넣는다", () => {
+      expect(setup().sdk.last.options.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    });
+
     it("구성 MCP와 harness 서버를 함께 넘기고, Skill을 끄면 disallowedTools에 들어간다", () => {
       const srv = { type: "stdio" as const, command: "srv" };
       const { sdk } = setup({ config: { mcpServers: { srv }, disabledBuiltinTools: ["Skill"] } });

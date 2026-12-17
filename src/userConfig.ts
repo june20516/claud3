@@ -18,6 +18,8 @@ export interface UserConfig {
   holidays?: string[];
   /** 디렉터리마다 읽을 룰북 파일 이름. 없으면 하네스 기본값(`AGENTS.md`, `CLAUDE.md`)을 쓴다. */
   rulebookNames?: string[];
+  /** GUI에서 모델의 생각 요약을 혼잣말로 보일지. 읽는 쪽 기본값은 true(`config.showThinking ?? true`). */
+  showThinking?: boolean;
 }
 
 export interface UserConfigResult {
@@ -68,6 +70,13 @@ export async function readUserConfig(dir: string = configDir()): Promise<UserCon
   const rulebookNames = readRulebookNames(record.rulebookNames, filePath, warnings);
   if (rulebookNames !== undefined) {
     config.rulebookNames = rulebookNames;
+  }
+  if (record.showThinking !== undefined) {
+    if (typeof record.showThinking === "boolean") {
+      config.showThinking = record.showThinking;
+    } else {
+      warnings.push(`${filePath}: showThinking 값을 무시했습니다: ${JSON.stringify(record.showThinking)}`);
+    }
   }
   return { config, warnings };
 }
