@@ -107,6 +107,51 @@ describe("SidePanel", () => {
     expect(onPanels).toHaveBeenLastCalledWith({ ...defaultPanels(), sideWidth: 400 }, true);
   });
 
+  it("탭 줄은 선택 탭만 tabIndex 0이고 방향키·Home·End로 옮기며 저장한다, 탭과 내용은 id로 이어진다", () => {
+    const { onPanels } = renderPanel({ ...defaultPanels(), sideTab: "diff" });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0, -1, -1, -1, -1]);
+    const selected = screen.getByRole("tab", { name: t("sideTabDiff") });
+    const panel = screen.getByRole("tabpanel");
+    expect(selected.getAttribute("aria-controls")).toBe(panel.id);
+    expect(panel.getAttribute("aria-labelledby")).toBe(selected.id);
+    fireEvent.keyDown(selected, { key: "ArrowRight" });
+    expect(onPanels).toHaveBeenLastCalledWith({ ...defaultPanels(), sideTab: "files" }, true);
+    fireEvent.keyDown(selected, { key: "ArrowLeft" });
+    expect(onPanels).toHaveBeenLastCalledWith({ ...defaultPanels(), sideTab: "summary" }, true);
+    fireEvent.keyDown(selected, { key: "End" });
+    expect(onPanels).toHaveBeenLastCalledWith({ ...defaultPanels(), sideTab: "cost" }, true);
+    fireEvent.keyDown(selected, { key: "Home" });
+    expect(onPanels).toHaveBeenLastCalledWith({ ...defaultPanels(), sideTab: "summary" }, true);
+  });
+
+  it("폭 손잡이는 키보드로 잡히고 좌우 방향키로 16px씩 바꿔 저장한다", () => {
+    const { onPanels } = renderPanel();
+    const handle = screen.getByRole("separator");
+    expect(handle.tabIndex).toBe(0);
+    expect(handle.getAttribute("aria-orientation")).toBe("vertical");
+    expect(handle.getAttribute("aria-valuenow")).toBe("360");
+    expect(handle.getAttribute("aria-valuemin")).toBe("280");
+    expect(handle.getAttribute("aria-valuemax")).toBe(String(Math.floor(WIDE * 0.45)));
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(onPanels).toHaveBeenLastCalledWith({ ...defaultPanels(), sideWidth: 376 }, true);
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(onPanels).toHaveBeenLastCalledWith({ ...defaultPanels(), sideWidth: 344 }, true);
+  });
+
+  it("접기 버튼으로 접으면 펼치기 손잡이로, 펼치면 선택 탭으로 포커스가 간다", () => {
+    const onToggle = vi.fn();
+    const props = { state: initialSideState("/p"), autoCollapsed: false, onPanels: vi.fn(), onToggle, tabs: {} };
+    const { rerender } = render(<SidePanel {...props} panels={{ ...defaultPanels(), sideTab: "work" }} />);
+    fireEvent.click(screen.getByRole("button", { name: t("sideCollapse") }));
+    rerender(<SidePanel {...props} panels={{ ...defaultPanels(), sideTab: "work", sideCollapsed: true }} />);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: t("sideExpand") }));
+    fireEvent.click(screen.getByRole("button", { name: t("sideExpand") }));
+    rerender(<SidePanel {...props} panels={{ ...defaultPanels(), sideTab: "work" }} />);
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: t("sideTabWork") }));
+    expect(onToggle).toHaveBeenCalledTimes(2);
+  });
+
   it("끄는 폭은 최소 280으로 자른다", () => {
     const { onPanels } = renderPanel();
     fireEvent.mouseDown(screen.getByTestId("side-resize"), { clientX: 1000 });

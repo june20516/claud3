@@ -9,10 +9,14 @@ export const CHAT_MIN_WIDTH = 480;
 /** 보조 패널 최대 폭: 창 폭의 이 비율 */
 const SIDE_MAX_RATIO = 0.45;
 
-/** 보조 패널 폭을 최소 280, 최대 창 폭의 45%로 자른다. 창이 좁아 최대가 최소보다 작으면 최소 */
+/** 보조 패널 최대 폭: 창 폭의 45%. 창이 좁아 최소보다 작으면 최소 */
+export function sideMaxWidth(windowWidth: number): number {
+  return Math.max(SIDE_MIN_WIDTH, Math.floor(windowWidth * SIDE_MAX_RATIO));
+}
+
+/** 보조 패널 폭을 최소 280, 최대 sideMaxWidth로 자른다 */
 export function clampSideWidth(width: number, windowWidth: number): number {
-  const max = Math.floor(windowWidth * SIDE_MAX_RATIO);
-  return Math.max(SIDE_MIN_WIDTH, Math.min(width, max));
+  return Math.max(SIDE_MIN_WIDTH, Math.min(width, sideMaxWidth(windowWidth)));
 }
 
 /** 인격 패널과 보조 패널을 빼고 남는 대화 영역이 최소 폭보다 좁으면 참 */
