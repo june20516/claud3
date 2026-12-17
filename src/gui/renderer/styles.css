@@ -221,7 +221,7 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 .diff-line { display: flex; gap: 0.5em; padding: 1px 14px; white-space: pre; color: var(--c-text-3); }
 .diff-line.add { background: var(--c-add-bg); color: var(--c-add-fg); }
 .diff-line.remove { background: var(--c-del-bg); color: var(--c-del-fg); }
-.diff-no { min-width: 3ch; text-align: right; opacity: 0.6; }
+.diff-no { min-width: 3ch; text-align: right; }
 .diff-mark { width: 1.5ch; flex: none; }
 
 /* ── 입력창: 헤어라인 틀 ────────────────────────────── */
@@ -285,7 +285,7 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 .card button.primary .card-desc { color: inherit; opacity: 0.8; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .card-more { border-color: transparent; background: none; color: var(--c-text-2); }
-.card pre {
+.card > pre {
   margin: 0;
   padding: 8px 10px;
   overflow: auto;

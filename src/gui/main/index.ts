@@ -718,7 +718,10 @@ async function setTheme(theme: GuiTheme): Promise<void> {
   rebuildMenu();
 }
 
-/** 저장된 화면 밝기를 읽어 적용한다. 설정을 읽지 못하면 system */
+/**
+ * 저장된 화면 밝기를 읽어 적용한다. 설정을 읽지 못하면 경고 없이 system.
+ * 잘못된 값의 경고는 여기서 내지 않고, API 키를 읽은 뒤 loadServices 경로(result.warnings)에서 나온다.
+ */
 async function applySavedTheme(): Promise<void> {
   try {
     guiTheme = (await readUserConfig(configRoot)).config.guiTheme ?? "system";
