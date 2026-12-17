@@ -112,6 +112,14 @@ function fakeConversation(configDir: string, options: FakeOptions = {}) {
       calls.push("send");
     }),
     replace: vi.fn(async (_resume?: string) => true),
+    interrupt: vi.fn(async () => undefined),
+    compact: vi.fn(async (_instruction?: string) => undefined),
+    setPermissionMode: vi.fn(async (mode: PermissionMode) => {
+      state.mode = mode;
+      for (const listener of listeners) listener({ type: "permission_mode", mode });
+    }),
+    setModel: vi.fn(async (_model: string) => undefined),
+    listModels: vi.fn(async () => [{ id: "m1", label: "모델 1" }]),
   };
   const close = vi.fn(async () => undefined);
   const bindGrowthAsker = vi.fn();
@@ -447,5 +455,38 @@ describe("createConversationHost", () => {
     ctx.host.send("안녕", []);
     await vi.waitFor(() => expect(ctx.fake.session.send).toHaveBeenCalledWith("안녕"));
     expect(ctx.fake.session.start.mock.calls).toEqual([["abc"], ["abc"]]);
+  });
+
+  it("interrupt·setMode·setModel·listModels는 세션으로 넘기고, compact는 /compact 명령으로 돈다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    await ctx.host.interrupt();
+    expect(ctx.fake.session.interrupt).toHaveBeenCalledTimes(1);
+    await ctx.host.setMode("plan");
+    expect(ctx.fake.session.setPermissionMode).toHaveBeenCalledWith("plan");
+    expect(ctx.of("window:state").at(-1)?.state.mode).toBe("plan");
+    await ctx.host.setModel("m1");
+    expect(ctx.fake.session.setModel).toHaveBeenCalledWith("m1");
+    await expect(ctx.host.listModels()).resolves.toEqual([{ id: "m1", label: "모델 1" }]);
+    await ctx.host.compact("요약만");
+    expect(ctx.fake.session.compact).toHaveBeenCalledWith("요약만");
+    await ctx.host.compact();
+    expect(ctx.fake.session.compact).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("setModel이 던지면 warn 알림으로 알린다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    ctx.fake.session.setModel.mockRejectedValueOnce(new Error("턴 중"));
+    await ctx.host.setModel("m1");
+    expect(ctx.of("notice").at(-1)).toEqual({ channel: "notice", level: "warn", text: "턴 중" });
+  });
+
+  it("열기 전에는 listModels가 빈 목록이고 hasRecord는 세션 값을 따른다", async () => {
+    const ctx = await setup({ hasRecord: true });
+    await expect(ctx.host.listModels()).resolves.toEqual([]);
+    expect(ctx.host.hasRecord).toBe(false);
+    await ctx.host.start();
+    expect(ctx.host.hasRecord).toBe(true);
   });
 });

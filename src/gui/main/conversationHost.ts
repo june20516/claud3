@@ -10,6 +10,7 @@ import type {
   UserQuestionAnswers,
   UserQuestionPrompter,
 } from "../../harness/prompts.js";
+import type { ModelOption } from "../../harness/runner.js";
 import { createActionLineTracker } from "../../persona/actions.js";
 import { personaColor, personaDisplay, type PersonaDisplay } from "../../persona/display.js";
 import { faceFor } from "../../persona/face.js";
@@ -55,9 +56,20 @@ export interface ConversationHost {
   answerQuestion(id: number, answers: UserQuestionAnswers | undefined): void;
   /** 같은 인격으로 새 대화(resume 없음)나 그 세션을 연다. 옮겼으면 true */
   replaceSession(resume?: string): Promise<boolean>;
+  /** 턴을 멈춘다. 실패는 세션이 error 이벤트로 알린다 */
+  interrupt(): Promise<void>;
+  /** `/compact [지시]` 명령과 같다(턴 중 문구·실패 문구를 그대로 쓴다) */
+  compact(instruction?: string): Promise<void>;
+  /** 실패는 warn 알림 */
+  setMode(mode: PermissionMode): Promise<void>;
+  setModel(model: string): Promise<void>;
+  /** 대화를 열기 전이면 빈 목록 */
+  listModels(): Promise<ModelOption[]>;
   /** 남은 권한 요청은 "deny", 질문은 undefined로 끝내고 대화를 닫는다 */
   close(): Promise<void>;
   readonly sessionId: string | undefined;
+  /** 지금 세션에 기록 파일이 있는지(창 관리자에 세션을 등록할지 판단) */
+  readonly hasRecord: boolean;
   readonly persona: string;
   readonly busy: boolean;
 }
@@ -306,9 +318,38 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     }
   }
 
+  async function runHostCommand(line: string): Promise<void> {
+    const parsed = parseInput(line);
+    if (parsed.kind === "prompt") {
+      send(parsed.text, []);
+      return;
+    }
+    // 세션을 바꾸는 명령은 창 쪽이 처리한다(인격 잠금·다른 창에 열린 세션).
+    if (parsed.name === "clear") {
+      await deps.actions.newConversation(deps.persona, false);
+      return;
+    }
+    if (parsed.name === "resume") {
+      if (parsed.argument === "") deps.actions.openSessionSheet();
+      else await deps.actions.openSession(parsed.argument, false);
+      return;
+    }
+    if (conversation === undefined || closed) return;
+    await runCommand(parsed, {
+      ...conversation.commandContext,
+      print,
+      askQuestions: askerFor("command"),
+      commandSignal: closing.signal,
+    });
+    if (!closed) postState();
+  }
+
   return {
     get sessionId() {
       return conversation?.session.sessionId;
+    },
+    get hasRecord() {
+      return conversation?.session.hasRecord ?? false;
     },
     get persona() {
       return deps.persona;
@@ -386,30 +427,42 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
 
     send,
 
-    async runCommand(line) {
-      const parsed = parseInput(line);
-      if (parsed.kind === "prompt") {
-        send(parsed.text, []);
+    runCommand: runHostCommand,
+
+    async interrupt() {
+      await conversation?.session.interrupt();
+    },
+
+    async compact(instruction) {
+      await runHostCommand(instruction === undefined || instruction === "" ? "/compact" : `/compact ${instruction}`);
+    },
+
+    async setMode(mode) {
+      const session = conversation?.session;
+      if (session === undefined || closed) return;
+      try {
+        await session.setPermissionMode(mode);
+      } catch (error) {
+        warn(errorText(error));
+      }
+    },
+
+    async setModel(model) {
+      const session = conversation?.session;
+      if (session === undefined || closed) return;
+      try {
+        await session.setModel(model);
+      } catch (error) {
+        warn(errorText(error));
         return;
       }
-      // 세션을 바꾸는 명령은 창 쪽이 처리한다(인격 잠금·다른 창에 열린 세션).
-      if (parsed.name === "clear") {
-        await deps.actions.newConversation(deps.persona, false);
-        return;
-      }
-      if (parsed.name === "resume") {
-        if (parsed.argument === "") deps.actions.openSessionSheet();
-        else await deps.actions.openSession(parsed.argument, false);
-        return;
-      }
-      if (conversation === undefined || closed) return;
-      await runCommand(parsed, {
-        ...conversation.commandContext,
-        print,
-        askQuestions: askerFor("command"),
-        commandSignal: closing.signal,
-      });
-      if (!closed) postState();
+      postState();
+    },
+
+    async listModels() {
+      const session = conversation?.session;
+      if (session === undefined || closed) return [];
+      return session.listModels();
     },
 
     answerPermission(id, decision) {

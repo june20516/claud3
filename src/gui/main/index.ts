@@ -1,46 +1,714 @@
-import { app, BrowserWindow, session, shell } from "electron";
+// Electron main: 앱 수명·창·메뉴·IPC를 조립한다. 대화 하나는 창마다 대화 호스트(conversationHost.ts)가 맡는다.
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, type OpenDialogOptions, type WebContents } from "electron";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { openConversation } from "../../app/conversation.js";
+import { createAppServices, waitForMigrationBeforeExit, type AppServices } from "../../app/services.js";
+import { MissingApiKeyError, readApiKey } from "../../auth.js";
+import { createHistorySaver, HISTORY_SIZE, loadHistory } from "../../inputHistory.js";
+import { personaColor, type PersonaDisplay } from "../../persona/display.js";
+import { faceFor } from "../../persona/face.js";
+import { readMood } from "../../persona/mood.js";
+import { listPersonas, loadProfile } from "../../persona/store.js";
+import { CLAUDE_SDK_RUNNER_ID } from "../../runner/claudeSdk/runner.js";
+import { SESSION_LIST_LIMIT } from "../../sessionList.js";
+import { configDir } from "../../usageStore.js";
+import { readUserConfig, writeUserConfig } from "../../userConfig.js";
+import { readWorkspaceInfo } from "../../workspaceInfo.js";
+import {
+  INVOKE_CHANNELS,
+  invokeChannel,
+  MAIN_CHANNEL,
+  type MainToRenderer,
+  type PersonaCard,
+  type ScreenPhase,
+  type WindowState,
+} from "../shared/ipc.js";
+import { productName } from "../shared/product.js";
+import { createAppStateStore, touchRecentProject, type AppState } from "./appState.js";
+import { createConversationHost, type ConversationHost } from "./conversationHost.js";
 import { CONTENT_SECURITY_POLICY } from "./csp.js";
+import {
+  parseAnswerPermissionArgs,
+  parseAnswerQuestionArgs,
+  parseCompactArgs,
+  parseFindArgs,
+  parseModeArgs,
+  parseNewConversationArgs,
+  parseOpenProjectArgs,
+  parseOpenSessionArgs,
+  parsePanelsArgs,
+  parseSendArgs,
+  parseStringArg,
+} from "./ipcArgs.js";
+import { buildMenuTemplate, menuActionToMessage, type UiMenuAction } from "./menu.js";
+import { choosePersona, orderPersonaNames, recentProjectCards, sessionCards } from "./projectOpen.js";
+import { applyShellEnv, loadLoginShellEnv } from "./shellEnv.js";
+import { createWindowManager } from "./windowManager.js";
+import { createAppWindow, focusWindow, isDev } from "./windows.js";
 
+/** 패키징한 앱에서 SDK가 실행할 claude 실행 파일(asar 밖에 풀어 둔 것) */
+const PACKAGED_CLAUDE_PATH = "app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude";
+const ZOOM_STEP = 0.5;
 
-/** 개발 서버 주소(electron-vite dev가 localhost로 넘겨 줌) */
-const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
-const isDev = devServerUrl !== undefined;
+const ALL_PERSONAS_BUSY_MESSAGE = "모든 인격이 다른 창에서 대화 중이에요";
+const FOLDER_NOT_FOUND_MESSAGE = "폴더를 찾을 수 없어요";
+const NOT_READY_MESSAGE = "아직 시작하는 중이에요. 잠시 뒤 다시 해 주세요";
+const SETTINGS_WRITE_FAILED_MESSAGE = "설정을 저장하지 못했습니다";
+const APP_STATE_WRITE_FAILED_MESSAGE = "앱 상태를 저장하지 못했습니다";
+const personaBusyMessage = (persona: string): string => `인격 ${persona}은(는) 이 창에서 대화 중이에요`;
 
-function isExternalUrl(url: string): boolean {
-  return /^https?:\/\//.test(url);
+type InvokeName = (typeof INVOKE_CHANNELS)[number];
+
+interface ChatEntry {
+  kind: "chat";
+  window: BrowserWindow;
+  cwd: string;
+  host: ConversationHost;
+  /** 닫는 중(호스트 닫기를 기다림)이거나 닫음 */
+  closing: boolean;
+  findText?: string;
 }
 
-function openExternalIfWeb(url: string): void {
-  if (isExternalUrl(url)) void shell.openExternal(url);
+interface StartEntry {
+  kind: "start";
+  window: BrowserWindow;
+  /** 화면이 ready()를 불러 메시지를 받을 수 있음 */
+  ready: boolean;
+  findText?: string;
 }
 
-function createWindow(): BrowserWindow {
-  const window = new BrowserWindow({
-    width: 1100,
-    height: 760,
-    webPreferences: {
-      preload: join(import.meta.dirname, "..", "preload", "index.cjs"),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
+type Entry = ChatEntry | StartEntry;
+
+const configRoot = configDir();
+const personasDir = join(configRoot, "personas");
+const historyFile = join(configRoot, "history");
+
+const windowManager = createWindowManager();
+/** BrowserWindow.id → 창 */
+const entries = new Map<number, Entry>();
+
+let services: AppServices | undefined;
+let showThinking = true;
+/** 종료를 시작함(대화를 닫는 중) */
+let quitting = false;
+/** 대화를 다 닫고 옮기기를 기다렸음 — 이제 정말 끝낸다 */
+let readyToQuit = false;
+let startPhase: ScreenPhase = "loading";
+let startError: string | undefined;
+/** 받을 창이 없을 때 난 알림. 시작 창이 ready()를 부르면 보낸다 */
+const pendingNotices: MainToRenderer[] = [];
+let loadingServices: Promise<void> | undefined;
+
+const appStateStore = createAppStateStore({ file: join(configRoot, "gui", "state.json"), onWarning: warn });
+const saveHistory = createHistorySaver(historyFile, (error) => warn(`입력 기록을 저장하지 못했습니다: ${errorText(error)}`));
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function post(window: BrowserWindow, message: MainToRenderer): void {
+  if (!window.isDestroyed()) window.webContents.send(MAIN_CHANNEL, message);
+}
+
+function broadcast(message: MainToRenderer): void {
+  for (const entry of entries.values()) post(entry.window, message);
+}
+
+/** 알림을 모든 창에 보낸다. 받을 수 있는 창이 없으면(시작 창이 아직 구독 전) 모아 두었다가 시작 창에 보낸다 */
+function notifyAll(text: string, level: "info" | "warn"): void {
+  const notice: MainToRenderer = { channel: "notice", text, level };
+  let delivered = false;
+  for (const entry of entries.values()) {
+    if (entry.kind === "start" && !entry.ready) continue;
+    post(entry.window, notice);
+    delivered = true;
+  }
+  if (!delivered) pendingNotices.push(notice);
+}
+
+function warn(message: string): void {
+  console.warn(message);
+  notifyAll(message, "warn");
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function chatEntry(windowId: number): ChatEntry | undefined {
+  const entry = entries.get(windowId);
+  return entry?.kind === "chat" && !entry.closing ? entry : undefined;
+}
+
+function chatEntries(): ChatEntry[] {
+  return [...entries.values()].filter((entry): entry is ChatEntry => entry.kind === "chat");
+}
+
+function startEntries(): StartEntry[] {
+  return [...entries.values()].filter((entry): entry is StartEntry => entry.kind === "start");
+}
+
+function entryOf(sender: WebContents): Entry | undefined {
+  const window = BrowserWindow.fromWebContents(sender);
+  return window === null ? undefined : entries.get(window.id);
+}
+
+function updateAppState(patch: (state: AppState) => AppState): Promise<void> {
+  return appStateStore.update(patch).then(
+    () => undefined,
+    (error: unknown) => warn(`${APP_STATE_WRITE_FAILED_MESSAGE}: ${errorText(error)}`),
+  );
+}
+
+// ---- 시작 창 ----
+
+const EMPTY_PERSONA: PersonaDisplay = { name: "", displayName: "", summary: "", color: "", face: "" };
+
+function startWindowState(windowId: number): WindowState {
+  const state: WindowState = {
+    windowId,
+    cwd: homedir(),
+    cwdLabel: "~",
+    persona: EMPTY_PERSONA,
+    mode: "default",
+    sessionCostUsd: 0,
+    totalCostUsd: 0,
+    phase: startPhase,
+    migrating: services?.migration.inProgress() ?? false,
+    busy: false,
+  };
+  if (startError !== undefined) state.errorMessage = startError;
+  return state;
+}
+
+function postStartStates(): void {
+  for (const entry of startEntries()) post(entry.window, { channel: "window:state", state: startWindowState(entry.window.id) });
+}
+
+/** 서비스가 준비되면 인격이 있는지로 시작 창 화면을 고른다: 있으면 "startup"(최근 프로젝트), 없으면 "empty" */
+async function refreshStartPhase(): Promise<void> {
+  if (services === undefined) return;
+  try {
+    startPhase = (await listPersonas(personasDir)).length === 0 ? "empty" : "startup";
+  } catch (error) {
+    warn(`인격 목록을 읽지 못했습니다: ${errorText(error)}`);
+    startPhase = "startup";
+  }
+  postStartStates();
+}
+
+function showStartWindow(): void {
+  const [existing] = startEntries();
+  if (existing !== undefined) {
+    focusWindow(existing.window);
+    return;
+  }
+  const window = createAppWindow({ kind: "start", title: productName(app) });
+  const id = window.id;
+  const entry: StartEntry = { kind: "start", window, ready: false };
+  entries.set(id, entry);
+  windowManager.add({ id, kind: "start", focus: () => focusWindow(window) });
+  watchFind(entry);
+  // 화면을 다시 불러오면 ready()를 다시 부를 때까지 알림을 모아 둔다
+  window.webContents.on("did-start-loading", () => {
+    entry.ready = false;
+  });
+  window.on("closed", () => {
+    entries.delete(id);
+    windowManager.remove(id);
+  });
+  // 서비스가 이미 준비됐으면(대화 창을 모두 닫아 다시 연 경우) 인격 유무를 다시 본다
+  void refreshStartPhase();
+}
+
+function closeStartWindows(): void {
+  for (const entry of startEntries()) entry.window.close();
+}
+
+function startReady(entry: StartEntry): void {
+  entry.ready = true;
+  post(entry.window, { channel: "window:state", state: startWindowState(entry.window.id) });
+  post(entry.window, { channel: "settings:changed", settings: { showThinking } });
+  for (const notice of pendingNotices.splice(0)) post(entry.window, notice);
+}
+
+// ---- 대화 창 ----
+
+/** 기록이 있는 세션만 창 관리자에 등록한다(같은 세션을 두 창에서 열지 않게) */
+function syncSession(windowId: number): void {
+  const entry = chatEntry(windowId);
+  const managed = windowManager.get(windowId);
+  if (entry === undefined || managed === undefined) return;
+  const sessionId = entry.host.hasRecord ? entry.host.sessionId : undefined;
+  if (managed.sessionId !== sessionId) windowManager.setSession(windowId, sessionId);
+}
+
+function makeHost(window: BrowserWindow, cwd: string, persona: string, appServices: AppServices): ConversationHost {
+  const windowId = window.id;
+  return createConversationHost({
+    windowId,
+    cwd,
+    persona,
+    services: appServices,
+    post: (message) => {
+      post(window, message);
+      // 첫 입력으로 기록이 생기면 turn_result 등의 상태 보내기 때 세션을 등록한다
+      if (message.channel === "window:state") syncSession(windowId);
+    },
+    open: openConversation,
+    readWorkspace: () => readWorkspaceInfo({ cwd }),
+    showThinking: () => showThinking,
+    actions: {
+      newConversation: (name, inNewWindow) => newConversation(windowId, name, inNewWindow),
+      openSession: (sessionId, inNewWindow) => openSession(windowId, sessionId, inNewWindow),
+      openSessionSheet: () => post(window, menuActionToMessage("openSessions")),
     },
   });
+}
 
-  // 창 안 이동과 새 창은 막고, 웹 주소는 기본 브라우저로 연다
-  window.webContents.on("will-navigate", (event, url) => {
-    if (isDev && url.startsWith(devServerUrl)) return;
+/** 인격을 잡은 다른 창이 있으면 그 창을 앞으로 가져오고 이유를 알린다 */
+function focusPersonaHolder(persona: string, exceptId?: number): boolean {
+  const holder = windowManager.holderOfPersona(persona);
+  if (holder === undefined || holder.id === exceptId) return false;
+  holder.focus();
+  const window = entries.get(holder.id)?.window;
+  if (window !== undefined) post(window, { channel: "notice", text: personaBusyMessage(persona), level: "info" });
+  return true;
+}
+
+function startHost(entry: ChatEntry, resume?: string): void {
+  entry.host.start(resume).then(
+    () => syncSession(entry.window.id),
+    (error: unknown) => post(entry.window, { channel: "notice", text: errorText(error), level: "warn" }),
+  );
+}
+
+function rememberProject(cwd: string, persona: string): Promise<void> {
+  return updateAppState((state) => touchRecentProject(state, cwd, persona, new Date()));
+}
+
+/** 대화 창을 새로 연다. 인격이 다른 창에 잡혀 있으면 그 창을 앞으로 가져오고 열지 않는다 */
+async function openChatWindow(params: { cwd: string; persona: string; resume?: string }): Promise<void> {
+  const appServices = services;
+  if (appServices === undefined) return;
+  if (focusPersonaHolder(params.persona)) return;
+  const { windowBounds } = await appStateStore.read();
+  const window = createAppWindow({
+    kind: "chat",
+    title: productName(app),
+    bounds: windowBounds,
+    onBoundsChanged: (bounds) => void updateAppState((state) => ({ ...state, windowBounds: bounds })),
+  });
+  const id = window.id;
+  windowManager.add({ id, kind: "chat", cwd: params.cwd, focus: () => focusWindow(window) });
+  const claim = windowManager.claimPersona(id, params.persona);
+  if (!claim.ok) {
+    // 상태를 읽는 사이 다른 창이 잡았다
+    windowManager.remove(id);
+    window.destroy();
+    claim.holder.focus();
+    return;
+  }
+  const entry: ChatEntry = {
+    kind: "chat",
+    window,
+    cwd: params.cwd,
+    host: makeHost(window, params.cwd, params.persona, appServices),
+    closing: false,
+  };
+  entries.set(id, entry);
+  watchFind(entry);
+  watchChatClose(entry);
+  await rememberProject(params.cwd, params.persona);
+  closeStartWindows();
+  startHost(entry, params.resume);
+}
+
+/** 창 닫기: 호스트를 닫은 뒤 창을 없앤다. 남은 대화 창이 없으면 시작 창 */
+function watchChatClose(entry: ChatEntry): void {
+  const { window } = entry;
+  const id = window.id;
+  const forget = (): void => {
+    entries.delete(id);
+    windowManager.remove(id);
+  };
+  window.on("close", (event) => {
+    // 종료 단계에서는 호스트를 이미 닫았다. 여기서 막으면 종료가 취소된다
+    if (readyToQuit) {
+      forget();
+      return;
+    }
     event.preventDefault();
-    openExternalIfWeb(url);
+    if (entry.closing) return;
+    entry.closing = true;
+    void entry.host
+      .close()
+      .catch((error: unknown) => console.warn(`대화를 닫지 못했습니다: ${errorText(error)}`))
+      .finally(() => {
+        forget();
+        if (!window.isDestroyed()) window.destroy();
+        if (!quitting && chatEntries().length === 0) showStartWindow();
+      });
   });
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    openExternalIfWeb(url);
-    return { action: "deny" };
-  });
+}
 
-  if (isDev) void window.loadURL(devServerUrl);
-  else void window.loadFile(join(import.meta.dirname, "..", "renderer", "index.html"));
-  return window;
+/** 같은 창에서 인격을 바꾼다: 잠금 확인 → 지금 호스트 닫기 → 인격 잡기 → 새 호스트 */
+async function switchPersona(entry: ChatEntry, persona: string, resume?: string): Promise<void> {
+  const appServices = services;
+  const id = entry.window.id;
+  if (appServices === undefined) return;
+  if (focusPersonaHolder(persona, id)) return;
+  await entry.host.close();
+  windowManager.setSession(id, undefined);
+  const claim = windowManager.claimPersona(id, persona);
+  if (!claim.ok) {
+    // 닫는 사이 다른 창이 그 인격을 잡았다. 대화가 없는 창은 닫는다
+    claim.holder.focus();
+    entry.window.close();
+    return;
+  }
+  entry.host = makeHost(entry.window, entry.cwd, persona, appServices);
+  await rememberProject(entry.cwd, persona);
+  startHost(entry, resume);
+}
+
+async function newConversation(windowId: number, persona: string, inNewWindow: boolean): Promise<void> {
+  const entry = chatEntry(windowId);
+  if (entry === undefined) return;
+  if (inNewWindow) {
+    await openChatWindow({ cwd: entry.cwd, persona });
+    return;
+  }
+  if (persona === entry.host.persona) {
+    if (await entry.host.replaceSession()) syncSession(windowId);
+    return;
+  }
+  await switchPersona(entry, persona);
+}
+
+async function openSession(windowId: number, sessionId: string, inNewWindow: boolean): Promise<void> {
+  const entry = chatEntry(windowId);
+  const appServices = services;
+  if (entry === undefined || appServices === undefined) return;
+  if (entry.host.hasRecord && entry.host.sessionId === sessionId) return;
+  // 다른 창에서 열린 세션이면 그 창으로 옮긴다
+  if (windowManager.focusIfOpen({ sessionId }, windowId)) return;
+  // 세션의 인격으로 연다(인격 없이 만든 세션은 지금 인격으로)
+  let persona = entry.host.persona;
+  try {
+    persona = (await appServices.records.open(sessionId, entry.cwd))?.header.persona ?? persona;
+  } catch (error) {
+    warn(`세션 기록을 읽지 못했습니다: ${errorText(error)}`);
+    return;
+  }
+  if (inNewWindow) {
+    await openChatWindow({ cwd: entry.cwd, persona, resume: sessionId });
+    return;
+  }
+  if (persona === entry.host.persona) {
+    if (await entry.host.replaceSession(sessionId)) syncSession(windowId);
+    return;
+  }
+  await switchPersona(entry, persona, sessionId);
+}
+
+// ---- 프로젝트 열기 ----
+
+async function pickFolder(from: BrowserWindow | undefined): Promise<string | undefined> {
+  const options: OpenDialogOptions = { properties: ["openDirectory", "createDirectory"] };
+  const result = from === undefined ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(from, options);
+  return result.canceled ? undefined : result.filePaths[0];
+}
+
+/** 폴더 → 인격 고르기 → 이미 열린 창이면 그 창 → 대화 창 */
+async function openProject(from: BrowserWindow | undefined, path: string | undefined): Promise<void> {
+  if (services === undefined) {
+    if (from !== undefined) post(from, { channel: "notice", text: NOT_READY_MESSAGE, level: "info" });
+    return;
+  }
+  const folder = path ?? (await pickFolder(from));
+  if (folder === undefined) return;
+  if (!isDirectory(folder)) {
+    if (from !== undefined) post(from, { channel: "notice", text: `${FOLDER_NOT_FOUND_MESSAGE}: ${folder}`, level: "warn" });
+    return;
+  }
+  // 이미 그 프로젝트를 연 창이 있으면 그 창으로
+  const opened = windowManager.chatWindows().find((window) => window.cwd === folder);
+  if (opened !== undefined) {
+    opened.focus();
+    closeStartWindows();
+    return;
+  }
+
+  const state = await appStateStore.read();
+  const project = state.recentProjects.find((recent) => recent.path === folder);
+  const personas = await listPersonas(personasDir);
+  // 다른 창에 잡힌 인격은 고르지 않는다
+  const free = personas.filter((name) => windowManager.holderOfPersona(name) === undefined);
+  const persona = choosePersona({ project, appLastPersona: state.lastPersona, personas: free });
+  if (persona === undefined) {
+    if (personas.length === 0) {
+      // 인격이 없으면 시작 창이 만들기를 안내한다
+      startPhase = "empty";
+      showStartWindow();
+      postStartStates();
+      return;
+    }
+    const preferred = choosePersona({ project, appLastPersona: state.lastPersona, personas });
+    if (preferred !== undefined) windowManager.focusIfOpen({ persona: preferred });
+    notifyAll(ALL_PERSONAS_BUSY_MESSAGE, "info");
+    return;
+  }
+  await openChatWindow({ cwd: folder, persona });
+}
+
+// ---- 목록 ----
+
+async function personaCards(): Promise<PersonaCard[]> {
+  const names = orderPersonaNames(await listPersonas(personasDir), await appStateStore.read());
+  const calmFace = faceFor(readMood(0, 0));
+  return Promise.all(
+    names.map(async (name): Promise<PersonaCard> => {
+      const loaded = await loadProfile(name, personasDir).catch(() => undefined);
+      const profile = loaded?.ok === true ? loaded.profile : undefined;
+      const card: PersonaCard = {
+        name,
+        displayName: profile?.displayName ?? name,
+        summary: profile?.summary ?? "",
+        color: personaColor(name),
+        face: calmFace,
+      };
+      const holder = windowManager.holderOfPersona(name);
+      if (holder !== undefined) card.openInWindow = holder.id;
+      return card;
+    }),
+  );
+}
+
+/** 터미널 입력창과 같은 규칙: 빈 입력과 직전과 같은 입력은 기록하지 않는다 */
+function appendHistory(line: string): void {
+  if (line.trim() === "") return;
+  const history = loadHistory(historyFile);
+  if (history[0] === line) return;
+  saveHistory([line, ...history].slice(0, HISTORY_SIZE));
+}
+
+// ---- 찾기 ----
+
+function watchFind(entry: Entry): void {
+  entry.window.webContents.on("found-in-page", (_event, result) => {
+    if (!result.finalUpdate) return;
+    post(entry.window, { channel: "find:result", matches: result.matches, active: result.activeMatchOrdinal });
+  });
+}
+
+// ---- IPC ----
+
+function required<T>(value: T | undefined, name: InvokeName): T {
+  if (value === undefined) throw new Error(`잘못된 인자입니다: ${name}`);
+  return value;
+}
+
+function hostOf(entry: Entry): ConversationHost | undefined {
+  return entry.kind === "chat" && !entry.closing ? entry.host : undefined;
+}
+
+/** 채널마다 처리기. 빠진 채널이 있으면 컴파일 오류. 대화 호스트가 없는 창(시작 창)의 대화 호출은 무시한다 */
+const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> = {
+  ready: (entry) => {
+    if (entry.kind === "start") startReady(entry);
+    else entry.host.ready();
+  },
+  send: (entry, args) => {
+    const { text, files } = required(parseSendArgs(args), "send");
+    hostOf(entry)?.send(text, files);
+  },
+  interrupt: (entry) => hostOf(entry)?.interrupt(),
+  compact: (entry, args) => hostOf(entry)?.compact(required(parseCompactArgs(args), "compact").instruction),
+  setMode: (entry, args) => hostOf(entry)?.setMode(required(parseModeArgs(args), "setMode")),
+  setModel: (entry, args) => hostOf(entry)?.setModel(required(parseStringArg(args), "setModel")),
+  listModels: async (entry) => (await hostOf(entry)?.listModels()) ?? [],
+  runCommand: (entry, args) => hostOf(entry)?.runCommand(required(parseStringArg(args), "runCommand")),
+  answerPermission: (entry, args) => {
+    const { id, decision } = required(parseAnswerPermissionArgs(args), "answerPermission");
+    hostOf(entry)?.answerPermission(id, decision);
+  },
+  answerQuestion: (entry, args) => {
+    const { id, answers } = required(parseAnswerQuestionArgs(args), "answerQuestion");
+    hostOf(entry)?.answerQuestion(id, answers);
+  },
+  listSessions: async (entry) => {
+    if (entry.kind !== "chat" || services === undefined) return [];
+    const summaries = await services.records.list(entry.cwd, SESSION_LIST_LIMIT);
+    return sessionCards(summaries, {
+      runnerId: CLAUDE_SDK_RUNNER_ID,
+      windowOfSession: (sessionId) => windowManager.holderOfSession(sessionId)?.id,
+      excludeSessionId: entry.host.hasRecord ? entry.host.sessionId : undefined,
+    });
+  },
+  listPersonas: () => personaCards(),
+  newConversation: (entry, args) => {
+    const { persona, inNewWindow } = required(parseNewConversationArgs(args), "newConversation");
+    return newConversation(entry.window.id, persona, inNewWindow);
+  },
+  openSession: (entry, args) => {
+    const { sessionId, inNewWindow } = required(parseOpenSessionArgs(args), "openSession");
+    return openSession(entry.window.id, sessionId, inNewWindow);
+  },
+  readHistory: () => loadHistory(historyFile),
+  appendHistory: (_entry, args) => appendHistory(required(parseStringArg(args), "appendHistory")),
+  listRecentProjects: async () => recentProjectCards(await appStateStore.read(), isDirectory),
+  openProject: (entry, args) => openProject(entry.window, required(parseOpenProjectArgs(args), "openProject").path),
+  removeRecentProject: (_entry, args) => {
+    const path = required(parseStringArg(args), "removeRecentProject");
+    return updateAppState((state) => ({
+      ...state,
+      recentProjects: state.recentProjects.filter((project) => project.path !== path),
+    }));
+  },
+  retryApiKey: () => (services === undefined ? loadServices() : undefined),
+  setPanels: (_entry, args) => {
+    const panels = required(parsePanelsArgs(args), "setPanels");
+    return updateAppState((state) => ({ ...state, panels }));
+  },
+  findInPage: (entry, args) => {
+    const { text, forward } = required(parseFindArgs(args), "findInPage");
+    // 같은 글을 이어 찾으면 다음 결과로 옮긴다
+    entry.window.webContents.findInPage(text, { forward, findNext: entry.findText === text });
+    entry.findText = text;
+  },
+  stopFindInPage: (entry) => {
+    entry.window.webContents.stopFindInPage("clearSelection");
+    delete entry.findText;
+  },
+};
+
+function registerIpc(): void {
+  for (const name of INVOKE_CHANNELS) {
+    ipcMain.handle(invokeChannel(name), async (event, ...args: unknown[]) => {
+      const entry = entryOf(event.sender);
+      if (entry === undefined) throw new Error("알 수 없는 창입니다");
+      return handlers[name](entry, args);
+    });
+  }
+}
+
+// ---- 메뉴 ----
+
+function focusedWindow(): BrowserWindow | undefined {
+  return BrowserWindow.getFocusedWindow() ?? undefined;
+}
+
+function sendToFocused(action: UiMenuAction): void {
+  const window = focusedWindow();
+  if (window !== undefined && entries.has(window.id)) post(window, menuActionToMessage(action));
+}
+
+async function toggleShowThinking(): Promise<void> {
+  const next = !showThinking;
+  try {
+    await writeUserConfig({ showThinking: next }, configRoot);
+  } catch (error) {
+    warn(`${SETTINGS_WRITE_FAILED_MESSAGE}: ${errorText(error)}`);
+    rebuildMenu(); // 체크 표시를 원래 값으로 되돌린다
+    return;
+  }
+  showThinking = next;
+  broadcast({ channel: "settings:changed", settings: { showThinking } });
+  rebuildMenu();
+}
+
+function zoom(dir: "in" | "out" | "reset"): void {
+  const contents = focusedWindow()?.webContents;
+  if (contents === undefined) return;
+  const level = dir === "reset" ? 0 : contents.getZoomLevel() + (dir === "in" ? ZOOM_STEP : -ZOOM_STEP);
+  contents.setZoomLevel(level);
+}
+
+function rebuildMenu(): void {
+  const template = buildMenuTemplate({
+    productName: productName(app),
+    showThinking,
+    actions: {
+      newConversation: () => sendToFocused("newConversation"),
+      newWindow: () => sendToFocused("newWindow"),
+      openProject: () => void openProject(focusedWindow(), undefined),
+      openSessions: () => sendToFocused("openSessions"),
+      closeWindow: () => focusedWindow()?.close(),
+      togglePersonaPanel: () => sendToFocused("togglePersonaPanel"),
+      focusInput: () => sendToFocused("focusInput"),
+      find: () => sendToFocused("find"),
+      toggleShowThinking: () => void toggleShowThinking(),
+      zoom,
+    },
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---- 시작·종료 ----
+
+/** API 키 → 앱 설정 → 공용 기능. 키가 없으면 시작 창에 안내하고 retryApiKey를 기다린다 */
+function loadServices(): Promise<void> {
+  loadingServices ??= (async () => {
+    startPhase = "loading";
+    startError = undefined;
+    postStartStates();
+    let apiKey: string;
+    try {
+      apiKey = await readApiKey();
+    } catch (error) {
+      startPhase = "error";
+      startError = error instanceof MissingApiKeyError ? error.message : `API 키를 읽지 못했습니다: ${errorText(error)}`;
+      postStartStates();
+      return;
+    }
+    const { config, warnings } = await readUserConfig(configRoot);
+    showThinking = config.showThinking ?? true;
+    const appServices = createAppServices({
+      apiKey,
+      userConfig: config,
+      onWarning: warn,
+      configDir: configRoot,
+      ...(app.isPackaged ? { claudeExecutablePath: join(process.resourcesPath, PACKAGED_CLAUDE_PATH) } : {}),
+    });
+    services = appServices;
+    for (const warning of warnings) warn(warning);
+    // 알림 채널은 프로세스 공용이라 여기서 한 번만 구독해 모든 창에 보낸다
+    appServices.notices.subscribe((text, kind) => notifyAll(text, kind === "info" ? "info" : "warn"));
+    void appServices.migration.done.then(postStartStates);
+    broadcast({ channel: "settings:changed", settings: { showThinking } });
+    rebuildMenu();
+    await refreshStartPhase();
+  })().finally(() => {
+    loadingServices = undefined;
+  });
+  return loadingServices;
+}
+
+async function boot(): Promise<void> {
+  // Dock에서 연 앱은 셸 PATH를 모르므로 로그인 셸 환경을 먼저 적용한다. 실패하면 시작 창에 알린다
+  const shellEnv = await loadLoginShellEnv({});
+  if ("error" in shellEnv) warn(shellEnv.error);
+  else applyShellEnv(process.env, shellEnv.env);
+  await loadServices();
+}
+
+/** 모든 대화를 닫고, 옮기기 중이면 알린 뒤 끝날 때까지 기다리고 끝낸다 */
+async function shutdown(): Promise<void> {
+  await Promise.allSettled(chatEntries().map((entry) => entry.host.close()));
+  if (services !== undefined) {
+    await waitForMigrationBeforeExit(services.migration, (line) => {
+      void dialog.showMessageBox({ message: line, buttons: ["확인"] });
+    });
+  }
+  readyToQuit = true;
+  app.quit();
 }
 
 function installContentSecurityPolicy(): void {
@@ -60,17 +728,28 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    const [window] = BrowserWindow.getAllWindows();
-    if (window === undefined) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+    const window = focusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    if (window === undefined) showStartWindow();
+    else focusWindow(window);
+  });
+
+  app.on("before-quit", (event) => {
+    if (readyToQuit) return;
+    event.preventDefault();
+    if (quitting) return;
+    quitting = true;
+    void shutdown();
   });
 
   void app.whenReady().then(() => {
     installContentSecurityPolicy();
-    createWindow();
+    registerIpc();
+    rebuildMenu();
+    // 셸 환경·키를 읽는 동안 시작 창은 phase "loading"으로 보인다
+    showStartWindow();
+    void boot();
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      if (BrowserWindow.getAllWindows().length === 0) showStartWindow();
     });
   });
 

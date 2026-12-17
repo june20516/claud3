@@ -146,10 +146,15 @@ describe("화면 import 경계", () => {
     expect(match?.[1]).toBe(CONTENT_SECURITY_POLICY);
   });
 
-  it("main 창은 보안 옵션을 켠다", async () => {
-    const source = await readFile(join(SRC_DIR, "gui", "main", "index.ts"), "utf8");
+  it("main 창은 보안 옵션을 켜고 창 안 이동·새 창을 막는다", async () => {
+    // 창은 windows.ts 한 곳에서 만든다
+    const source = await readFile(join(SRC_DIR, "gui", "main", "windows.ts"), "utf8");
     expect(source).toContain("contextIsolation: true");
     expect(source).toContain("sandbox: true");
     expect(source).toContain("nodeIntegration: false");
+    expect(source).toContain('"will-navigate"');
+    expect(source).toContain('action: "deny"');
+    const index = await readFile(join(SRC_DIR, "gui", "main", "index.ts"), "utf8");
+    expect(index).not.toContain("new BrowserWindow(");
   });
 });
