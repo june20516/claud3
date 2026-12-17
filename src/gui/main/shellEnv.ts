@@ -1,0 +1,75 @@
+import { execFile } from "node:child_process";
+
+// Dock에서 연 앱은 셸 설정(PATH 등)을 물려받지 않으므로 로그인 셸에서 환경을 읽어 온다.
+// Electron을 모르는 모듈이라 러너를 주입해 시험한다.
+
+const DEFAULT_TIMEOUT_MS = 5000;
+const PROTECTED_PREFIX = "ELECTRON_";
+
+export type ShellRunner = (
+  shell: string,
+  args: string[],
+  timeoutMs: number,
+) => Promise<{ exitCode: number; stdout: string }>;
+
+/** `env -0` 출력("K=V\0K2=V2\0")을 객체로 바꾼다. 값에는 줄바꿈·=가 들어갈 수 있다. */
+export function parseEnvNul(output: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const entry of output.split("\0")) {
+    const separator = entry.indexOf("=");
+    if (separator <= 0) continue;
+    env[entry.slice(0, separator)] = entry.slice(separator + 1);
+  }
+  return env;
+}
+
+/** 기본 러너: execFile의 timeout으로 시간 초과 시 프로세스를 끝낸다. */
+export const defaultShellRunner: ShellRunner = (shell, args, timeoutMs) =>
+  new Promise((resolve, reject) => {
+    execFile(
+      shell,
+      args,
+      { timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, encoding: "utf8" },
+      (error, stdout) => {
+        if (!error) {
+          resolve({ exitCode: 0, stdout });
+          return;
+        }
+        if (typeof error.code === "number") {
+          resolve({ exitCode: error.code, stdout });
+          return;
+        }
+        reject(error);
+      },
+    );
+  });
+
+export async function loadLoginShellEnv(params: {
+  shell?: string;
+  run?: ShellRunner;
+  timeoutMs?: number;
+}): Promise<{ env: Record<string, string> } | { error: string }> {
+  const shell = params.shell ?? process.env.SHELL ?? "/bin/zsh";
+  const run = params.run ?? defaultShellRunner;
+  const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  try {
+    const { exitCode, stdout } = await run(shell, ["-ilc", "env -0"], timeoutMs);
+    if (exitCode !== 0) {
+      return { error: `로그인 셸이 종료 코드 ${exitCode}로 끝났습니다` };
+    }
+    return { env: parseEnvNul(stdout) };
+  } catch {
+    // 환경 값이 오류에 섞이지 않도록 원인만 적는다.
+    return {
+      error: `로그인 셸 환경을 ${Math.round(timeoutMs / 1000)}초 안에 읽지 못했습니다`,
+    };
+  }
+}
+
+/** 읽은 환경을 적용한다. Electron이 쓰는 `ELECTRON_*` 키는 덮지 않는다. */
+export function applyShellEnv(target: NodeJS.ProcessEnv, env: Record<string, string>): void {
+  for (const [key, value] of Object.entries(env)) {
+    if (key.startsWith(PROTECTED_PREFIX)) continue;
+    target[key] = value;
+  }
+}
