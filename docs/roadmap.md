@@ -30,7 +30,8 @@ GUI 전에 끝낸다. 승인 화면을 터미널과 GUI 두 벌로 만들지 않
 
 ### 1. GUI (Electron)
 
-- 경계 만들기 완료(spec 1/3, 2026-12-15): 화면은 하네스 세션·이벤트만 보고, SDK는 실행기 뒤로 갈랐다(`docs/architecture/boundary-inventory.md`). spec 2(하네스 저장소와 가져오기) 구현 완료(2026-12-16, 실제 실행 확인은 남음): `docs/suberpowers/specs/2026-12-16-harness-store-import-design.md`. spec 2는 main 병합(PR #18, 2026-12-17). spec 3(GUI)은 셋으로 나눈다(2026-12-17): 3a 뼈대와 대화 창(`docs/suberpowers/specs/2026-12-17-gui-shell-chat-design.md`), 3b 대화 창 확장(보조 패널·비용 상세·이미지 입력·인수인계·SD 작업장), 3c 관리 창(인격·하네스·설정). 다음은 3a 구현.
+- 경계 만들기 완료(spec 1/3, 2026-12-15): 화면은 하네스 세션·이벤트만 보고, SDK는 실행기 뒤로 갈랐다(`docs/architecture/boundary-inventory.md`). spec 2(하네스 저장소와 가져오기) 구현 완료(2026-12-16, 실제 실행 확인은 남음): `docs/suberpowers/specs/2026-12-16-harness-store-import-design.md`. spec 2는 main 병합(PR #18, 2026-12-17). spec 3(GUI)은 셋으로 나눈다(2026-12-17): 3a 뼈대와 대화 창(`docs/suberpowers/specs/2026-12-17-gui-shell-chat-design.md`), 3b 대화 창 확장(보조 패널·비용 상세·이미지 입력·인수인계·SD 작업장), 3c 관리 창(인격·하네스·설정). 3a 구현 완료(2026-12-17, 실제 실행 확인은 남음: `docs/suberpowers/notes/probe-results.md`의 "spec 3a 사용자 확인"). 3a는 터미널 없이 Dock에서 여는 앱(시작 창·대화 창 여러 개·혼잣말)까지이고 이미지 입력·보조 패널·관리 창은 아직 없으며, 시각 디자인(유자 팔레트, 하프 틴트 & 헤어라인)과 화면 밝기 선택(시스템·밝게·어둡게)은 끝났다. 다음은 3b.
+- spec 3(GUI) 후속 메모(3a 최종 리뷰): (a) 대화 교체(이전 세션 열기) 중 기록 파일을 읽는 짧은 틈에 보낸 말이 아직 살아 있는 옛 연결로 가서 턴을 시작하고, 연결이 닫히며 늦은 `turn_end`가 버려져 새 세션이 busy에 머물 수 있다. `HarnessSession.replace`가 기록을 읽기 전에 입력 보관 상태로 들어가거나, connect에서 busy를 되돌리는 쪽으로 고친다. (b) 화면이 다시 구독할 때 `resendHistory`가 아직 기록되지 않은 최근 사용자 줄을 지울 수 있다.
 - spec 3(GUI) 후속 메모: 사용자가 직접 만든 항목을 끌 때는 `sources.json`의 `source: "app"` 기록에 `disabled`를 쓴다(구성 해석이 이 키로 판정). 지금은 직접 만든 항목을 끄는 화면·명령이 없다.
 - 하네스 경계를 함께 만든다(예전 5-1). 대화 루프 인터페이스·이벤트·훅 지점·지침과 리소스 해석을 하네스가 소유하고, 지금의 SDK 구현은 그 뒤의 첫 실행기로 둔다. GUI는 이 경계 위에만 짓는다. 제품 규칙은 실행기와 상관없이 정하고, 실행기가 못 맞추는 곳은 구현 과제로 적는다.
 - Electron main 프로세스에서 하네스 세션과 인격 런타임을 그대로 돌리고, renderer는 하네스 이벤트를 그린다. 세 번째 화면 구현이다.

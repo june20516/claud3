@@ -1,26 +1,13 @@
 import { Box, Text } from "ink";
 import { useEffect, useRef, useState } from "react";
 import { createActionLineTracker } from "../../persona/actions.js";
-import type { Intensity, MoodReading } from "../../persona/mood.js";
-import type { Direction } from "../../persona/profile.js";
+import { faceFor } from "../../persona/face.js";
 import type { PersonaRuntime, PersonaSnapshot } from "../../persona/runtime.js";
 import type { HarnessEvent } from "../../harness/events.js";
 
 const METER_WIDTH = 10;
-const CALM_FACE = "😐";
-const FACES: Record<Direction, Record<Exclude<Intensity, "calm">, string>> = {
-  hot: { normal: "😠", strong: "😤", extreme: "🤬" },
-  cold: { normal: "😒", strong: "😞", extreme: "🫥" },
-  elated: { normal: "🙂", strong: "😆", extreme: "🤪" },
-  sunken: { normal: "😮‍💨", strong: "😩", extreme: "🫠" },
-};
 
-export function faceFor(reading: MoodReading): string {
-  if (reading.direction === null || reading.intensity === "calm") {
-    return CALM_FACE;
-  }
-  return FACES[reading.direction][reading.intensity];
-}
+export { faceFor };
 
 /** 절댓값(0~100) 비율만큼 ▓, 나머지는 ░. */
 export function meterBar(value: number, width: number): string {

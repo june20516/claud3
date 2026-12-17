@@ -1,0 +1,165 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  INVOKE_CHANNELS,
+  MAIN_CHANNEL,
+  invokeChannel,
+  isMainToRenderer,
+  type AppApi,
+  type MainToRenderer,
+  type WindowState,
+} from "../src/gui/shared/ipc.js";
+import { productName } from "../src/gui/shared/product.js";
+
+type InvokeName = keyof Omit<AppApi, "on" | "pathForFile">;
+/** 타입 수준 일치: 어느 한쪽이 빠지면 never가 아니게 되어 컴파일이 깨진다 */
+type MissingFromChannels = Exclude<InvokeName, (typeof INVOKE_CHANNELS)[number]>;
+const noneMissing: MissingFromChannels extends never ? true : false = true;
+
+const state: WindowState = {
+  windowId: 1, cwd: "/p", cwdLabel: "~/p", persona: { name: "a", color: "#fff", face: ":)" } as never,
+  mode: "default", sessionCostUsd: 0, totalCostUsd: 1, phase: "chat", migrating: false, busy: false,
+};
+
+const samples: MainToRenderer[] = [
+  { channel: "session:event", event: { type: "notice", text: "hi" } as never },
+  { channel: "persona:display", display: state.persona },
+  { channel: "notice", text: "x", level: "info" },
+  { channel: "permission:request", id: 1, request: { toolName: "Bash" } as never },
+  { channel: "question:request", id: 2, request: { questions: [], source: "ask_user" } as never },
+  { channel: "request:cancel", id: 1 },
+  { channel: "command:print", text: "t" },
+  { channel: "window:state", state },
+  { channel: "settings:changed", settings: { showThinking: true } },
+  { channel: "ui:open", target: "find" },
+  { channel: "find:result", matches: 3, active: 1 },
+  { channel: "panels:state", panels: { personaWidth: 280, personaCollapsed: false } },
+  { channel: "conversation:reset" },
+  { channel: "conversation:resent", texts: ["a"] },
+];
+
+describe("IPC 계약", () => {
+  it("INVOKE_CHANNELS는 AppApi 메서드(on·pathForFile 제외)와 같은 집합이다", () => {
+    expect(noneMissing).toBe(true);
+    const expected: InvokeName[] = [
+      "ready", "send", "interrupt", "compact", "setMode", "setModel", "listModels", "runCommand",
+      "answerPermission", "answerQuestion", "listSessions", "listPersonas", "newConversation",
+      "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
+      "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
+    ];
+    expect([...INVOKE_CHANNELS].sort()).toEqual([...expected].sort());
+    expect(new Set(INVOKE_CHANNELS).size).toBe(INVOKE_CHANNELS.length);
+    expect(invokeChannel("send")).toBe("app:send");
+  });
+
+  it("isMainToRenderer는 계약의 메시지만 통과시킨다", () => {
+    expect(isMainToRenderer({ channel: "window:state", state })).toBe(true);
+    expect(isMainToRenderer({ channel: "x" })).toBe(false);
+    expect(isMainToRenderer({ channel: "window:state" })).toBe(false);
+    expect(isMainToRenderer({ channel: "window:state", state: { ...state, phase: "error", errorKind: "apiKey" } })).toBe(true);
+    expect(isMainToRenderer({ channel: "window:state", state: { ...state, phase: "error", errorKind: "other" } })).toBe(false);
+    expect(isMainToRenderer({ channel: "find:result", matches: "3", active: 1 })).toBe(false);
+    expect(isMainToRenderer({ channel: "conversation:resent", texts: [1] })).toBe(false);
+    expect(isMainToRenderer({ channel: "notice", text: "x", level: "error" })).toBe(false);
+    expect(isMainToRenderer({ channel: "ui:open", target: "nowhere" })).toBe(false);
+    expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: "280", personaCollapsed: false } })).toBe(false);
+    expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: 280 } })).toBe(false);
+    expect(isMainToRenderer(null)).toBe(false);
+    expect(isMainToRenderer("window:state")).toBe(false);
+    for (const sample of samples) expect(isMainToRenderer(sample)).toBe(true);
+  });
+
+  it("모든 메시지는 structuredClone을 통과한다", () => {
+    for (const sample of samples) expect(structuredClone(sample)).toEqual(sample);
+  });
+
+  it("productName은 앱 이름을 그대로 돌려준다", () => {
+    expect(productName({ getName: () => "앱" })).toBe("앱");
+  });
+});
+
+const electron = vi.hoisted(() => {
+  const listeners = new Set<(event: unknown, value: unknown) => void>();
+  return {
+    exposed: {} as Record<string, unknown>,
+    listeners,
+    invoke: vi.fn(async () => undefined),
+    getPathForFile: vi.fn(() => "/real/path"),
+  };
+});
+
+vi.mock("electron", () => ({
+  contextBridge: { exposeInMainWorld: (name: string, api: unknown) => { electron.exposed[name] = api; } },
+  ipcRenderer: {
+    invoke: electron.invoke,
+    on: (_: string, l: (event: unknown, value: unknown) => void) => { electron.listeners.add(l); },
+    removeListener: (_: string, l: (event: unknown, value: unknown) => void) => { electron.listeners.delete(l); },
+  },
+  webUtils: { getPathForFile: electron.getPathForFile },
+}));
+
+describe("preload", () => {
+  let api: AppApi;
+  beforeEach(async () => {
+    electron.invoke.mockClear();
+    await import("../src/gui/preload/index.js");
+    api = electron.exposed.app as AppApi;
+  });
+
+  it("app 하나만 노출하고 모든 메서드가 있다", () => {
+    expect(Object.keys(electron.exposed)).toEqual(["app"]);
+    for (const name of INVOKE_CHANNELS) expect(typeof api[name]).toBe("function");
+  });
+
+  it("모든 invoke 메서드가 같은 순서의 인자로 app:<이름>에 전달된다", async () => {
+    const table: { [K in InvokeName]: Parameters<AppApi[K]> } = {
+      ready: [],
+      send: ["a", ["/f"]],
+      interrupt: [],
+      compact: ["지시"],
+      setMode: ["plan"],
+      setModel: ["m1"],
+      listModels: [],
+      runCommand: ["/cost"],
+      answerPermission: [7, "always"],
+      answerQuestion: [2, undefined],
+      listSessions: [],
+      listPersonas: [],
+      newConversation: ["p", true],
+      openSession: ["s1", false],
+      readHistory: [],
+      appendHistory: ["줄"],
+      listRecentProjects: [],
+      openProject: ["/p"],
+      removeRecentProject: ["/p"],
+      retryApiKey: [],
+      setPanels: [{ personaWidth: 200, personaCollapsed: true }],
+      findInPage: ["찾기", false],
+      stopFindInPage: [],
+    };
+    expect(Object.keys(table).sort()).toEqual([...INVOKE_CHANNELS].sort());
+    for (const name of INVOKE_CHANNELS) {
+      electron.invoke.mockClear();
+      const args = table[name] as unknown[];
+      await (api[name] as (...a: unknown[]) => Promise<unknown>)(...args);
+      expect(electron.invoke).toHaveBeenCalledTimes(1);
+      expect(electron.invoke).toHaveBeenCalledWith(`app:${name}`, ...args);
+    }
+  });
+
+  it("on은 계약의 메시지만 리스너에 넘기고 구독을 풀 수 있다", () => {
+    const received: MainToRenderer[] = [];
+    const off = api.on((m) => received.push(m));
+    expect(MAIN_CHANNEL).toBe("app:message");
+    const [listener] = [...electron.listeners];
+    listener?.({}, { channel: "x" });
+    listener?.({}, samples[2]);
+    listener?.({}, { channel: "conversation:reset" });
+    expect(received).toEqual([samples[2], { channel: "conversation:reset" }]);
+    off();
+    expect(electron.listeners.size).toBe(0);
+  });
+
+  it("pathForFile은 webUtils를 쓴다", () => {
+    expect(api.pathForFile({} as File)).toBe("/real/path");
+  });
+});

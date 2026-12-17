@@ -289,6 +289,16 @@ describe("createPlainUi prompter", () => {
     expect(questionCount()).toBe(0);
   });
 
+  it("묻는 이유가 있으면 질문 앞에 그 줄을 보인다", async () => {
+    const { input, state, ui } = createTestUi();
+
+    const decision = ui.prompter({ toolName: "Bash", summary: "ls", askReason: "훅이 확인을 요청해 묻습니다" });
+    await vi.waitFor(() => expect(state.written).toContain("훅이 확인을 요청해 묻습니다"));
+    input.write("y\n");
+
+    await expect(decision).resolves.toBe("allow");
+  });
+
   it("요청에 항상 허용 문구가 있으면 [a]로 보이고 a는 always", async () => {
     const { input, state, ui } = createTestUi();
 

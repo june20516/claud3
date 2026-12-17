@@ -223,7 +223,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 - 오류: 턴·연결 오류는 경고 블록과 "다시 보내기"(그 턴의 입력을 다시 보냄).
 - 명령 출력: 시스템 블록(고정폭, 연한 배경). 알림: `info`는 안내 줄, `warn`은 노란 줄.
 - 스크롤: 맨 아래면 새 응답을 따라간다. 위로 올려 읽는 중이면 따라가지 않고 "새 응답 ↓".
-- 이전 세션 불러오기: `history` 이벤트를 같은 모양으로 그리고(`historyLines`와 같은 거르기) "여기까지 지난 대화" 구분선. 마지막 100줄.
+- 이전 세션 불러오기: `history` 이벤트를 같은 모양으로 그리고(`historyLines`와 같은 거르기) "여기까지 지난 대화" 구분선. 마지막 100줄(구현은 줄이 아니라 변환한 대화 항목 100개로 자른다).
 
 ### 9.4 입력창
 
@@ -248,7 +248,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 
 - 질문 카드와 같은 자리. 도구 이름과 한 줄 요약. "자세히": Bash는 명령 전문, Edit·Write는 diff, 그 밖은 입력 JSON.
 - 버튼: 허용 / 항상 허용 / 거절, 숫자 키 1·2·3. "항상 허용" 옆에 하네스가 보낸 문구(`alwaysAllow.label`, 저장 범위 "모든 프로젝트에서 "·"이 프로젝트에서 " 포함)를 작게. `alwaysAllow`가 없으면 "항상 허용"을 숨긴다.
-- "묻기" 규칙 때문에 뜬 카드면 "묻기 규칙 `<규칙>` 때문에 묻습니다"를 작게(10절 코어 변경).
+- "묻기" 규칙이나 훅 때문에 뜬 카드면 하네스가 보낸 `askReason`을 작게(10절 코어 변경).
 - 입력창에 쓰고 보내면 거절하고 쓴 말을 지시로 다음 입력에 보낸다.
 - 요청이 여러 개면 "1/3"으로 하나씩. 취소되면 카드가 사라진다.
 
@@ -266,6 +266,14 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 - 모드를 누르면 `bypass`를 뺀 모드 목록(이름·설명 `PERMISSION_MODE_DESCRIPTIONS`). ⇧Tab으로 차례대로. `bypass`인 동안 상태 줄 경고색.
 - 비용: 세션 누적, 마우스를 올리면 전체 누적. 비용 상세는 3b.
 
+### 9.9 시각 디자인
+
+- 유자 팔레트: 색은 `src/gui/renderer/theme/yuzu.css`의 `--c-*` 변수로만 정한다(밝게 `:root`, 어둡게 `@media (prefers-color-scheme: dark)`). 유자 기준색(밝게 `#5F6E0E`, 어둡게 `#C6D45A`)은 주 버튼·진행 표시·체크·포커스에 쓰고, 링크·선택 영역 바탕·성공한 도구 상태에도 같은 계열을 쓴다. `styles.css`와 컴포넌트는 색 리터럴을 쓰지 않고(시험 `styleColors.test.ts`가 검사), 인격 색은 `--persona-color` 변수로만 넘겨 CSS가 글자색과 섞는다.
+- 하프 틴트 & 헤어라인(시안 F): 영역마다 면 단계를 한 칸씩 달리하고 1px 헤어라인으로 나눈다. 그림자·그라데이션은 없고 모서리는 4–8px이다. 글꼴은 본문 Pretendard 스택, 코드·경로·상태 줄 JetBrains Mono 스택이다(글꼴 파일은 묶지 않는다). 메뉴 줄에는 제목을 따로 두지 않는다. 창 제목은 기본 창 틀의 제목 막대에 보인다(`windows.ts`의 `BrowserWindow` `title`이 앱 이름이고, 화면 html의 `<title>`이 덮지 않게 막는다).
+- 화면 밝기: 메뉴 "보기 > 화면 밝기"에서 시스템 설정 따름·밝게·어둡게(라디오)를 고른다. 시작 때 창을 띄우기 전에 앱 설정을 읽어 `nativeTheme.themeSource`에 적용하고(시작 오류 화면 포함. 값이 없으면 시스템 설정 따름이고, 설정 파일을 읽지 못하면 경고 없이 시스템 설정 따름으로 연다), 메뉴로 바꾸면 바로 적용하고 앱 설정 폴더의 `config.json`에 `guiTheme`(`system`·`light`·`dark`)로 저장한다. 저장이 실패하면 경고하고 이번 실행의 값은 유지한다. 잘못된 값은 값을 넣어 경고하고 시스템 설정 따름으로 읽는다.
+- 대비: 지금 팔레트 값은 모든 면 위 글자 대비가 4.5:1 이상이다. 대비를 고정하는 시험은 두 번째 팔레트를 만들 때 더한다.
+- 팔레트 바꿔 끼우기: 같은 변수 이름 집합을 밝게·어둡게 모두 정의한 파일을 만들어 `index.html`에서 `styles.css`보다 앞에 불러오면 된다. 시험이 두 블록의 이름 집합이 같은지와 팔레트 파일에 `--c-*` 선언만 있는지를 본다.
+
 ## 10. 코어 변경
 
 | 변경 | 위치 | 내용 |
@@ -273,7 +281,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 | 앱 코어 분리 | `src/app/`, `src/main.ts` | 4절 |
 | `showThinking` | `src/userConfig.ts` | `UserConfig.showThinking?: boolean`(없으면 켜짐). 불리언이 아니면 그 값만 경고하고 버린다. GUI가 메뉴에서 바꾸면 `config.json`에 쓴다(쓰기 함수 추가, 다른 키 보존) |
 | 생각 요약 받기 | `src/runner/claudeSdk/` | SDK 실행기가 늘 생각 요약을 받도록 옵션을 넘긴다(옵션 이름과 동작은 probe 1). 터미널 화면은 지금처럼 그리지 않는다 |
-| 묻기 규칙 표시 | `src/harness/prompts.ts`, `src/harness/permissions.ts` | `PermissionRequest.askRule?: string`: "묻기" 규칙 때문에 카드가 뜬 경우 그 규칙 글. 터미널 화면도 카드에 한 줄로 보인다 |
+| 권한 요청에 입력과 묻는 이유 | `src/harness/prompts.ts`, `src/harness/permissions.ts` | `PermissionRequest.input?: Record<string, unknown>`("자세히"의 Bash 명령 전문·Edit·Write diff용 도구 입력)과 `askReason?: string`("묻기" 규칙이나 `PreToolUse` 훅의 ask 때문에 카드가 뜬 경우 하네스가 만든 한 줄: `묻기 규칙 <규칙> 때문에 묻습니다`, `훅이 확인을 요청해 묻습니다`). 터미널 화면도 카드에 그 줄을 보인다 |
 | 인격 표시 스냅숏 | `src/persona/` | 화면용 표시(이름, 색, 기분 방향 키, 최근 행동 줄)를 만드는 순수 함수. 수치를 넣지 않는다 |
 | 로그인 셸 환경 | `src/gui/main/` | `$SHELL -ilc env`(시간 제한 5초)를 읽어 `process.env`에 덮는다. API 키 같은 값은 건드리지 않는다(키는 키체인에서 읽음). 실패하면 경고 알림 |
 
@@ -283,7 +291,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 
 - 빌드는 main·preload·renderer를 따로 빌드하는 Vite 기반 도구(electron-vite 등, plan에서 문서 확인 후 확정). main은 ESM, sandbox preload는 필요하면 CommonJS로 낸다.
 - 스크립트: `gui:dev`(개발 실행), `gui:build`, `gui:package`(서명 없는 `.app`, 디렉터리 산출물). 패키징 도구는 plan에서 확정.
-- SDK 하위 프로세스: CLI 스크립트를 asar 밖으로 풀고, node 실행 파일은 Electron 자체(`ELECTRON_RUN_AS_NODE`)를 쓴다(probe 2).
+- SDK 하위 프로세스: SDK는 플랫폼별 실행 파일 패키지(`@anthropic-ai/claude-agent-sdk-darwin-arm64`의 `claude`)를 띄운다. 패키징할 때 이 패키지를 asar 밖으로 풀고, 패키징한 앱에서는 그 경로를 SDK 옵션 `pathToClaudeCodeExecutable`로 넘긴다(probe 2).
 - `typecheck`가 GUI 코드(main·preload·renderer)까지 본다.
 - 승격 `scripts/promote.sh`: 지금 동작 뒤에 안정판 worktree에서 `gui:package`를 돌리고 `.app`을 `~/Applications/<제품 이름>.app`으로 바꿔 둔다. `scripts/rollback.sh`도 되돌린 태그로 다시 만든다. `.app` 만들기가 실패하면 터미널 승격은 그대로 두고 실패를 알린다.
 
@@ -304,7 +312,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
   - 도구 줄 묶기·펼치기·결과 4,000자·Edit diff
   - 입력창: 한글 조합 중 Enter, ↑↓ 기록, 대기 메시지(하나, 고치기·취소, `turn_result` 뒤 보냄), 첨부 칩·이미지 거절
   - 질문 카드: 숫자 키, 여러 개 고르기, 진행 "1/3"·뒤로, Esc 건너뛰기, 입력창 답, 취소 문구
-  - 권한 카드: 1·2·3, "항상 허용" 숨김, `askRule` 표시, 입력창 보내기 = 거절 + 지시
+  - 권한 카드: 1·2·3, "항상 허용" 숨김, `askReason` 표시, 입력창 보내기 = 거절 + 지시
   - 계획 카드: 세 결정, 입력창 보내기 = 거절 + 수정 요청
   - 상태 줄: `bypass` 경고색, 모드 목록에 `bypass` 없음, ⇧Tab 순환
   - 스크롤 따라가기와 "새 응답 ↓"
@@ -315,7 +323,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
   - 명령 라우팅(`/clear`, `/resume`, `/resume <id>`)
   - 앱 상태 파일(깨진 파일, 원자적 쓰기, 최근 20개)
   - 로그인 셸 환경 읽기(실패·시간 초과)
-- 코어: `showThinking` 읽기·쓰기, `askRule`, 인격 표시 스냅숏(수치 없음), 앱 코어 분리 뒤 기존 테스트 전부 통과.
+- 코어: `showThinking` 읽기·쓰기, 권한 요청 `input`·`askReason`, 인격 표시 스냅숏(수치 없음), 앱 코어 분리 뒤 기존 테스트 전부 통과.
 - 실제 Electron 실행 시험과 실제 API 호출은 두지 않는다.
 
 ## 14. probe
@@ -323,7 +331,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 버릴 스크립트로 확인하고 `docs/suberpowers/notes/probe-results.md`에 적는다.
 
 1. Agent SDK에서 생각 요약을 켜는 옵션과 `thinking_delta`에 글이 실제로 오는지, 한국어 대화에서 요약 언어(`claude-haiku-5-5`, 짧게). 영어로 오면 그대로 보이고, 인격 말투 한국어 혼잣말로 다시 쓰기(Haiku)는 나중 선택지로 남긴다.
-2. 패키징한 `.app` 안에서 SDK 하위 프로세스가 뜨는지(실행 파일 경로, asar 밖 풀기).
+2. 패키징한 `.app` 안에서 SDK 하위 프로세스가 뜨는지(asar 밖에 푼 실행 파일 경로를 넘겼을 때).
 3. Dock에서 켰을 때 로그인 셸 환경 반영(사용자 확인 체크리스트).
 
 ## 15. spec 2 11절 항목의 처리

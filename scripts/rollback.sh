@@ -2,6 +2,7 @@
 # 안정판 worktree를 직전 stable-N 태그로 되돌린다.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STABLE_DIR="${CLAUD3_STABLE_DIR:-$HOME/.local/share/claud3/stable}"
 
 if [[ ! -d "$STABLE_DIR" ]]; then
@@ -23,5 +24,7 @@ fi
 
 git -C "$STABLE_DIR" checkout --quiet --detach "$previous_tag"
 (cd "$STABLE_DIR" && npm ci && npm run build)
+
+(cd "$STABLE_DIR" && bash "$SCRIPT_DIR/build-app.sh" "터미널 안정판은 되돌렸습니다") || true
 
 echo "안정판: $previous_tag (이전: $current_tag)"

@@ -57,6 +57,8 @@ export interface HarnessSessionDeps {
   saveAllowRules: (rules: string[], scope: AllowScope) => Promise<void>;
   /** 하위 디렉터리 룰북 파일 이름. 없으면 하네스 기본값 */
   rulebookNames?: readonly string[];
+  /** 참이면 실행기 구성 `thinkingSummary`로 넘긴다(GUI가 생각 요약을 받음) */
+  thinkingSummary?: boolean;
   /** 테스트용. 없으면 `os.homedir()` */
   homeDir?: string;
   /** 기록 머리에 남길 인격 이름 */
@@ -630,6 +632,7 @@ export class HarnessSession {
       tools,
       mcpServers: this.config.mcpServers,
       disabledBuiltinTools: [...REPLACED_BUILTIN_TOOLS],
+      ...(this.deps.thinkingSummary === true ? { thinkingSummary: true } : {}),
     };
   }
 

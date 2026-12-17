@@ -1,0 +1,23 @@
+import type { SessionCard } from "../../shared/ipc.js";
+import { t } from "../messages.js";
+
+/** 시간 문구는 터미널 규칙이 화면 허용 목록에 없어 단순한 날짜로 보인다. */
+export function formatDate(ms: number): string {
+  return new Date(ms).toLocaleDateString("ko-KR");
+}
+
+export interface SessionItemProps { session: SessionCard; selected?: boolean; onOpen(): void }
+
+/** 세션 목록 한 줄. 이어갈 수 없으면 흐리게 이유를 보이고 열지 않는다. */
+export function SessionItem({ session, selected = false, onOpen }: SessionItemProps) {
+  return (
+    <button type="button" aria-disabled={!session.resumable} title={session.reason}
+      className={`sheet-item${selected ? " selected" : ""}${session.resumable ? "" : " dimmed"}`}
+      onClick={() => { if (session.resumable) onOpen(); }}>
+      <span className="sheet-name">{session.title}</span>
+      <span className="sheet-summary">{formatDate(session.lastModified)}</span>
+      {session.openInWindow !== undefined && <span className="sheet-badge">{t("busyElsewhere")}</span>}
+      {!session.resumable && session.reason !== undefined && <span className="sheet-reason">{session.reason}</span>}
+    </button>
+  );
+}

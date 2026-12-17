@@ -1,0 +1,517 @@
+// 대화 호스트: 창 하나의 대화(openConversation)와 화면(IPC 메시지)을 잇는다. Electron을 모른다.
+// 화면으로는 post로 메시지를 보내고, 화면의 호출은 메서드로 받는다(IPC 핸들러는 창 쪽이 건다).
+import type { Conversation, openConversation } from "../../app/conversation.js";
+import type { AppServices } from "../../app/services.js";
+import { BUSY_MESSAGE, parseInput, runCommand, startSession } from "../../commands.js";
+import type { HarnessEvent, PermissionMode } from "../../harness/events.js";
+import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
+import type { ModelOption } from "../../harness/runner.js";
+import { createActionLineTracker } from "../../persona/actions.js";
+import { personaColor, personaDisplay, type PersonaDisplay } from "../../persona/display.js";
+import { faceFor } from "../../persona/face.js";
+import { readMood } from "../../persona/mood.js";
+import { addUsage } from "../../usageStore.js";
+import { resolvePermissionMode } from "../../userConfig.js";
+import type { WorkspaceInfo } from "../../workspaceInfo.js";
+import type { MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
+import { runPersonaCreate, standalonePersonaCreator, type PersonaCreator } from "./personaCreate.js";
+import { createRequestBridge } from "./requestBridge.js";
+
+export interface ConversationHostDeps {
+  windowId: number;
+  cwd: string;
+  persona: string;
+  services: AppServices;
+  post(message: MainToRenderer): void;
+  /** 테스트 주입 */
+  open: typeof openConversation;
+  readWorkspace(): Promise<WorkspaceInfo>;
+  showThinking(): boolean;
+  /** 세션을 바꾸는 명령·시트 동작은 창 쪽이 처리한다 */
+  actions: {
+    newConversation(persona: string, inNewWindow: boolean): Promise<void>;
+    openSession(id: string, inNewWindow: boolean): Promise<void>;
+    openSessionSheet(): void;
+  };
+  /** 테스트 주입. 대화가 없을 때(열지 못함) `/persona-create`가 쓰는 생성 흐름. 없으면 공용 기능으로 만든다 */
+  createPersona?: PersonaCreator;
+  /** 권한·질문 요청 id. main이 들고 넘겨 같은 창에서 호스트를 바꿔도 id가 이어진다(화면은 같은 id를 버린다) */
+  nextRequestId(): number;
+}
+
+export interface ConversationHost {
+  /** 열기 → 시작 질문(phase "startup") → 세션 미리 연결 → phase "empty"|"chat" */
+  start(resume?: string): Promise<void>;
+  /** 화면이 다시 구독했다: 상태·인격·설정·기다리던 요청을 다시 보내고, 기록이 있으면 history를 다시 보낸다 */
+  ready(): void;
+  send(text: string, files: string[]): void;
+  runCommand(line: string): Promise<void>;
+  answerPermission(id: number, decision: PermissionDecision): void;
+  answerQuestion(id: number, answers: UserQuestionAnswers | undefined): void;
+  /** 같은 인격으로 새 대화(resume 없음)나 그 세션을 연다. 옮겼으면 true */
+  replaceSession(resume?: string): Promise<boolean>;
+  /** 턴을 멈춘다. 실패는 세션이 error 이벤트로 알린다 */
+  interrupt(): Promise<void>;
+  /** `/compact [지시]` 명령과 같다(턴 중 문구·실패 문구를 그대로 쓴다) */
+  compact(instruction?: string): Promise<void>;
+  /** 실패는 warn 알림 */
+  setMode(mode: PermissionMode): Promise<void>;
+  setModel(model: string): Promise<void>;
+  /** 대화를 열기 전이면 빈 목록 */
+  listModels(): Promise<ModelOption[]>;
+  /** 남은 권한 요청은 "deny", 질문은 undefined로 끝내고 대화를 닫는다 */
+  close(): Promise<void>;
+  readonly sessionId: string | undefined;
+  /** 지금 세션에 기록 파일이 있는지(창 관리자에 세션을 등록할지 판단) */
+  readonly hasRecord: boolean;
+  readonly persona: string;
+  readonly busy: boolean;
+  /** 대화를 열지 못했다(phase "error"). main이 보고 인격 잠금을 놓는다 */
+  readonly openFailed: boolean;
+}
+
+export const CONNECT_FAILED_MESSAGE = "연결하지 못했어요. 첫 메시지를 보낼 때 다시 연결합니다";
+export const RECONNECT_FAILED_MESSAGE = "연결하지 못했어요. 메시지를 보내지 않았습니다";
+export const USAGE_RECORD_FAILED_MESSAGE = "사용량을 기록하지 못했습니다";
+export const HISTORY_RELOAD_FAILED_MESSAGE = "이전 대화를 다시 읽지 못했어요";
+/** 대기 중인 관계 단계 제안이 있으면 시작 뒤 돌리는 명령(터미널 시작 명령과 같다) */
+const RELATIONSHIP_REVIEW_COMMAND = "/relationship review";
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function createConversationHost(deps: ConversationHostDeps): ConversationHost {
+  const { services, cwd, post } = deps;
+  const initialMode: PermissionMode = resolvePermissionMode(undefined, services.userConfig);
+  // 창을 닫으면 시작 질문·명령의 중단 신호가 abort된다.
+  const closing = new AbortController();
+  const requests = createRequestBridge(post, () => deps.nextRequestId());
+  let tracker = createActionLineTracker();
+
+  let conversation: Conversation | undefined;
+  let phase: ScreenPhase = "loading";
+  let errorMessage: string | undefined;
+  let workspace: WorkspaceInfo | undefined;
+  let totalCostUsd = 0;
+  let latestAction: string | undefined;
+  let lastModel: string | undefined;
+  /** 시작 질문이 끝났는지. 그 전의 입력은 받지 않는다(화면도 입력창을 막는다) */
+  let startupDone = false;
+  /** 미리 연결이 실패했는지. 이때만 첫 send가 다시 연결한다 */
+  let connectFailed = false;
+  /** 입력을 보낸 적이 있는지. 미리 연결 중 보낸 입력이 있으면 시작 뒤 phase를 chat으로 둔다 */
+  let sentInput = false;
+  /** 지금 세션을 연 resume id. 미리 연결이 실패한 뒤 다시 연결할 때도 같은 세션으로 연다 */
+  let resumeTarget: string | undefined;
+  let reconnecting: Promise<void> | undefined;
+  let unsubscribePersona: (() => void) | undefined;
+  let closed = false;
+  /** 교체가 진행되는 동안 사용자가 보낸 말. 교체가 끝나 reset을 보낼 때 새 대화에 남도록 함께 싣는다 */
+  let sentWhileReplacing: string[] | undefined;
+  let replacing = 0;
+
+  const prompter = requests.prompter;
+  const askerFor = requests.askerFor;
+
+  // 닫힌 호스트의 늦은 알림이 같은 창의 새 호스트 화면에 섞이지 않게 한다
+  const postOpen = (message: MainToRenderer): void => {
+    if (!closed) post(message);
+  };
+  const print = (text: string): void => postOpen({ channel: "command:print", text });
+  const warn = (text: string): void => postOpen({ channel: "notice", text, level: "warn" });
+
+  function display(): PersonaDisplay {
+    const persona = conversation?.persona;
+    if (persona !== undefined) return personaDisplay(persona.snapshot(), latestAction);
+    // 대화를 열기 전·열지 못했을 때는 이름만으로 보인다.
+    const fallback: PersonaDisplay = {
+      name: deps.persona,
+      displayName: deps.persona,
+      summary: "",
+      color: personaColor(deps.persona),
+      face: faceFor(readMood(0, 0)),
+    };
+    if (latestAction !== undefined) fallback.latestAction = latestAction;
+    return fallback;
+  }
+
+  function windowState(): WindowState {
+    const session = conversation?.session;
+    const state: WindowState = {
+      windowId: deps.windowId,
+      cwd,
+      cwdLabel: workspace?.directory ?? cwd,
+      persona: display(),
+      mode: session?.currentPermissionMode ?? initialMode,
+      sessionCostUsd: session?.totalCostUsd ?? 0,
+      totalCostUsd,
+      phase,
+      migrating: services.migration.inProgress(),
+      busy: session?.isBusy ?? false,
+    };
+    if (workspace?.branch !== undefined) state.branch = workspace.branch;
+    const model = session?.currentModel;
+    if (model !== undefined) state.model = model;
+    if (errorMessage !== undefined) state.errorMessage = errorMessage;
+    return state;
+  }
+
+  const postState = (): void => {
+    lastModel = conversation?.session.currentModel;
+    postOpen({ channel: "window:state", state: windowState() });
+  };
+  const postPersona = (): void => postOpen({ channel: "persona:display", display: display() });
+
+  function setPhase(next: ScreenPhase): void {
+    phase = next;
+    postState();
+  }
+
+  async function refreshWorkspace(): Promise<void> {
+    try {
+      workspace = await deps.readWorkspace();
+    } catch {
+      // 상태 줄 정보일 뿐이라 읽지 못하면 이전 값을 둔다.
+    }
+  }
+
+  function noteAction(action: string | undefined): void {
+    if (action === undefined || action === latestAction) return;
+    latestAction = action;
+    postPersona();
+  }
+
+  /** 턴 비용을 누적 사용량에 더하고 브랜치를 다시 읽은 뒤 상태를 보낸다 */
+  async function afterTurn(costUsd: number): Promise<void> {
+    try {
+      // 기록 응답 순서가 바뀌어도 누적 비용이 옛 값으로 되돌아가지 않게 더 클 때만 바꾼다.
+      totalCostUsd = Math.max(totalCostUsd, (await addUsage(costUsd, services.configDir)).spentUsd);
+    } catch (error) {
+      warn(`${USAGE_RECORD_FAILED_MESSAGE}: ${errorText(error)}`);
+    }
+    await refreshWorkspace();
+    if (!closed) postState();
+  }
+
+  function handleEvent(event: HarnessEvent): void {
+    if (closed) return;
+    post({ channel: "session:event", event });
+    switch (event.type) {
+      case "text_delta":
+        // 서브에이전트 글은 인격의 말이 아니다.
+        if (event.agentId === undefined) noteAction(tracker.push(event.text));
+        break;
+      case "turn_result":
+        noteAction(tracker.end());
+        postState();
+        void afterTurn(event.costUsd);
+        return;
+      case "permission_mode":
+        postState();
+        return;
+      default:
+        break;
+    }
+    // 실행기가 보고한 모델(model_reported)은 이벤트로 오지 않으므로 바뀌었으면 상태를 보낸다.
+    if (conversation?.session.currentModel !== lastModel) postState();
+  }
+
+  /** 미리 연결. 실패하면 알리고 첫 send에서 다시 연결한다 */
+  async function connect(resume?: string): Promise<void> {
+    const session = conversation?.session;
+    // 시작 질문 중 창이 닫혔으면 연결하지 않는다.
+    if (session === undefined || closed) return;
+    try {
+      await session.start(resume);
+    } catch (error) {
+      connectFailed = true;
+      warn(`${CONNECT_FAILED_MESSAGE}: ${errorText(error)}`);
+    }
+  }
+
+  function deliver(message: string): void {
+    const session = conversation?.session;
+    if (session === undefined || closed) return;
+    session.send(message);
+    sentInput = true;
+    if (phase !== "chat") setPhase("chat");
+    else postState();
+  }
+
+  async function reconnectThenDeliver(message: string): Promise<void> {
+    const session = conversation?.session;
+    if (session === undefined) return;
+    reconnecting ??= session.start(resumeTarget).then(
+      () => {
+        connectFailed = false;
+      },
+      (error: unknown) => warn(`${RECONNECT_FAILED_MESSAGE}: ${errorText(error)}`),
+    ).finally(() => {
+      reconnecting = undefined;
+    });
+    await reconnecting;
+    if (!connectFailed) deliver(message);
+  }
+
+  /** 첨부 경로는 메시지 끝에 줄마다 붙인다. 미리 연결이 실패했으면 다시 연결한 뒤 보낸다 */
+  function send(text: string, files: string[]): void {
+    if (conversation === undefined || closed || !startupDone) return;
+    if (text.trim() === "" && files.length === 0) return;
+    sentWhileReplacing?.push(text);
+    const message = files.length === 0 ? text : `${text}\n\n${files.join("\n")}`;
+    // 미리 연결 중이면 바로 보낸다(세션이 연결 전 입력을 보관한다). 다시 start를 부르면 resume 연결을 덮는다.
+    if (connectFailed) void reconnectThenDeliver(message);
+    else deliver(message);
+  }
+
+  async function resendHistory(): Promise<void> {
+    const session = conversation?.session;
+    if (session === undefined || !session.hasRecord) return;
+    try {
+      const record = await services.records.open(session.sessionId, cwd);
+      if (record !== undefined && !closed) post({ channel: "session:event", event: { type: "history", entries: record.entries } });
+    } catch (error) {
+      warn(`${HISTORY_RELOAD_FAILED_MESSAGE}: ${errorText(error)}`);
+    }
+  }
+
+  async function runHostCommand(line: string): Promise<void> {
+    const parsed = parseInput(line);
+    if (parsed.kind === "prompt") {
+      send(parsed.text, []);
+      return;
+    }
+    // 세션을 바꾸는 명령은 창 쪽이 처리한다(인격 잠금·다른 창에 열린 세션).
+    if (parsed.name === "clear") {
+      await deps.actions.newConversation(deps.persona, false);
+      return;
+    }
+    if (parsed.name === "resume") {
+      if (parsed.argument === "") deps.actions.openSessionSheet();
+      else await deps.actions.openSession(parsed.argument, false);
+      return;
+    }
+    if (closed) return;
+    if (parsed.name === "persona-create") {
+      await createPersonaCommand(parsed.argument);
+      return;
+    }
+    if (conversation === undefined) return;
+    await runCommand(parsed, {
+      ...conversation.commandContext,
+      print,
+      askQuestions: askerFor("command"),
+      commandSignal: closing.signal,
+    });
+    if (!closed) postState();
+  }
+
+  /**
+   * 대화가 열렸든 못 열렸든(오류 화면) 같은 처리로 인격을 만든다. 이름이 없으면 질문으로 묻고,
+   * 흐름이 다 끝난 뒤에 끝난다(화면이 그 뒤 인격 목록을 다시 읽는다)
+   */
+  async function createPersonaCommand(argument: string): Promise<void> {
+    if (conversation?.session.isBusy === true) {
+      print(BUSY_MESSAGE);
+      return;
+    }
+    const create =
+      conversation?.commandContext.createPersona ?? deps.createPersona ?? standalonePersonaCreator(services, warn);
+    try {
+      await runPersonaCreate(argument, { ask: askerFor("command"), print, signal: closing.signal }, create);
+    } finally {
+      // 흐름이 던져도 상태를 다시 보낸다
+      if (!closed) postState();
+    }
+  }
+
+  return {
+    get sessionId() {
+      return conversation?.session.sessionId;
+    },
+    get hasRecord() {
+      return conversation?.session.hasRecord ?? false;
+    },
+    get persona() {
+      return deps.persona;
+    },
+    get busy() {
+      return conversation?.session.isBusy ?? false;
+    },
+    get openFailed() {
+      return phase === "error";
+    },
+
+    async start(resume) {
+      resumeTarget = resume;
+      // 같은 창에서 인격을 바꿨으면 화면에 옛 대화가 남아 있다. 빈 대화로 시작한다(resume이면 history가 뒤따른다)
+      post({ channel: "conversation:reset" });
+      postState();
+      let result: Awaited<ReturnType<typeof deps.open>>;
+      try {
+        result = await deps.open(services, {
+          cwd,
+          persona: deps.persona,
+          prompter,
+          asker: askerFor("ask_user"),
+          initialMode,
+          interactive: true,
+          // GUI는 생각 요약을 받아 설정(showThinking)에 따라 혼잣말로 보인다
+          thinkingSummary: true,
+        });
+      } catch (error) {
+        // 던져도 열기 실패로 다룬다: 화면이 실패를 알고 인격 잠금도 풀린다
+        result = { ok: false, message: errorText(error) };
+      }
+      if (!result.ok) {
+        errorMessage = result.message;
+        setPhase("error");
+        return;
+      }
+      if (closed) {
+        await result.conversation.close();
+        return;
+      }
+      conversation = result.conversation;
+      const opened = conversation;
+      // openConversation은 성장 질문 창을 묶지 않는다. 성장 도구도 같은 질문 카드를 쓴다.
+      opened.bindGrowthAsker(askerFor("ask_user"));
+      opened.session.onEvent(handleEvent);
+      unsubscribePersona = opened.persona?.subscribe(() => postPersona());
+      // 옮기기가 끝나면 상태 줄의 "옮기는 중"을 지운다.
+      void services.migration.done.then(() => {
+        if (!closed) postState();
+      });
+      try {
+        totalCostUsd = (await opened.commandContext.readUsage()).spentUsd;
+      } catch {
+        // 누적 비용은 첫 턴 뒤에 다시 읽는다.
+      }
+      await refreshWorkspace();
+      if (closed) return;
+      postPersona();
+      setPhase("startup");
+      await startSession({ start: connect }, resume, {
+        migration: services.migration,
+        print,
+        beforeStart: async () => {
+          try {
+            await opened.beforeStart({ ask: askerFor("startup"), print, signal: closing.signal });
+          } finally {
+            startupDone = true;
+          }
+        },
+      });
+      if (closed) return;
+      setPhase(opened.session.hasRecord || sentInput ? "chat" : "empty");
+      // 터미널 chooseStartupCommand와 같다: 답할 사람이 있고(GUI는 늘) 대기 제안이 있으면 검토를 띄운다.
+      // 터미널의 시작 /resume 고르기에 해당하는 것은 GUI에 없다(resume id로 여는 것은 미루지 않는다).
+      if (opened.pendingProposal) void runHostCommand(RELATIONSHIP_REVIEW_COMMAND).catch((error: unknown) => warn(errorText(error)));
+    },
+
+    ready() {
+      postState();
+      postPersona();
+      post({ channel: "settings:changed", settings: { showThinking: deps.showThinking() } });
+      // 기다리던 요청을 id 순서대로 다시 보낸다.
+      requests.resend();
+      void resendHistory();
+    },
+
+    send,
+
+    runCommand: runHostCommand,
+
+    async interrupt() {
+      await conversation?.session.interrupt();
+    },
+
+    async compact(instruction) {
+      await runHostCommand(instruction === undefined || instruction === "" ? "/compact" : `/compact ${instruction}`);
+    },
+
+    async setMode(mode) {
+      const session = conversation?.session;
+      if (session === undefined || closed) return;
+      try {
+        await session.setPermissionMode(mode);
+      } catch (error) {
+        warn(errorText(error));
+      }
+    },
+
+    async setModel(model) {
+      const session = conversation?.session;
+      if (session === undefined || closed) return;
+      try {
+        await session.setModel(model);
+      } catch (error) {
+        warn(errorText(error));
+        return;
+      }
+      postState();
+    },
+
+    async listModels() {
+      const session = conversation?.session;
+      if (session === undefined || closed) return [];
+      return session.listModels();
+    },
+
+    answerPermission(id: number, decision: PermissionDecision) {
+      requests.answerPermission(id, decision);
+    },
+
+    answerQuestion(id: number, answers: UserQuestionAnswers | undefined) {
+      requests.answerQuestion(id, answers);
+    },
+
+    async replaceSession(resume) {
+      const session = conversation?.session;
+      if (session === undefined || closed) return false;
+      // 옮기는 중인 기록을 열지 않게 옮기기가 끝난 뒤 연다. 기다리는 동안은 옛 세션이 말을 받으므로 모으지 않는다.
+      if (resume !== undefined) await services.migration.done;
+      if (closed) return false;
+      // 겹친 교체가 이미 모으는 말이 있으면 이어받는다(같은 배열 공유)
+      const sent = sentWhileReplacing ?? [];
+      sentWhileReplacing = sent;
+      replacing += 1;
+      let replaced: boolean;
+      try {
+        replaced = await session.replace(resume);
+      } catch (error) {
+        warn(errorText(error));
+        return false;
+      } finally {
+        // 겹친 교체가 모두 끝났을 때만 모으기를 끝낸다
+        replacing -= 1;
+        if (replacing === 0) sentWhileReplacing = undefined;
+      }
+      if (replaced) {
+        resumeTarget = resume;
+        connectFailed = false;
+        sentInput = sent.length > 0;
+        // 새 대화의 행동 줄은 처음부터 읽는다.
+        tracker = createActionLineTracker();
+        latestAction = undefined;
+        postPersona();
+        // 빈 새 대화면 화면의 옛 대화를 비운다. 기록이 있는 세션은 history가 갈아 끼운다
+        if (!session.hasRecord) postOpen({ channel: "conversation:reset" });
+        // 교체 중 보낸 말은 비우기·history가 끝난 뒤 새 대화에 다시 그린다
+        if (sent.length > 0) postOpen({ channel: "conversation:resent", texts: sent });
+        setPhase(session.hasRecord || sentInput ? "chat" : "empty");
+      }
+      return replaced;
+    },
+
+    async close() {
+      if (closed) return;
+      closed = true;
+      closing.abort();
+      unsubscribePersona?.();
+      requests.close();
+      await conversation?.close();
+    },
+  };
+}

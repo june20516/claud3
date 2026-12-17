@@ -552,6 +552,13 @@ describe("PermissionDialog (도구)", () => {
     expect(text).toContain("거부");
   });
 
+  it("묻는 이유가 있으면 카드에 그 줄을 보인다", () => {
+    const view = render(
+      <PermissionDialog request={{ ...request, askReason: "훅이 확인을 요청해 묻습니다" }} onDecision={() => undefined} />,
+    );
+    expect(plainFrame(view.lastFrame)).toContain("훅이 확인을 요청해 묻습니다");
+  });
+
   it("항상 허용 문구가 없으면 그 선택지를 보이지 않고 a를 무시한다", async () => {
     const onDecision = vi.fn((_decision: PermissionDecision) => undefined);
     const view = render(<PermissionDialog request={{ toolName: "Edit", summary: "a.ts" }} onDecision={onDecision} />);

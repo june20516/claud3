@@ -2,6 +2,7 @@
 # 현재 커밋을 안정판으로 승격한다: 테스트·빌드 통과 → stable-N 태그 → 안정판 worktree 갱신 → 전역 claud3 연결.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STABLE_DIR="${CLAUD3_STABLE_DIR:-$HOME/.local/share/claud3/stable}"
 REPO_DIR="$(git rev-parse --show-toplevel)"
 cd "$REPO_DIR"
@@ -26,6 +27,8 @@ else
 fi
 
 (cd "$STABLE_DIR" && npm ci && npm run build)
+
+(cd "$STABLE_DIR" && bash "$SCRIPT_DIR/build-app.sh" "터미널 안정판은 승격됐습니다") || true
 
 if ! command -v claud3 > /dev/null; then
   (cd "$STABLE_DIR" && npm link)

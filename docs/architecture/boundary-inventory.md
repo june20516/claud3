@@ -37,3 +37,10 @@
 - 하네스는 앱 설정 폴더의 `harness/`(룰북·스킬·MCP·훅·권한 규칙)를 구성 해석(`src/harness/config/resolve.ts`)으로 합쳐 실행기에 넘긴다. 권한 규칙 판단(`src/harness/permissionRules/`)과 사용자 훅 실행(`src/harness/userHooks/`)은 하네스가 직접 한다.
 - 다른 CLI의 설정은 바뀜을 알리고 가져오기(`/import`)로만 받는다.
 
+## GUI 화면 경계와 IPC 계약 (spec 3a 구현, 2026-12-17)
+
+- GUI도 하네스 위에만 짓는다. Electron main(`src/gui/main/`)이 창마다 대화 호스트(`conversationHost.ts`)를 두고, 대화는 터미널과 같은 조립 코드(`src/app/`의 `createAppServices`·`openConversation`)로 연다. 화면(`src/gui/renderer/`)은 SDK·실행기·모델을 모른다.
+- 화면 import 경계: renderer는 `node:`·`electron`·`@anthropic-ai/*`·`@modelcontextprotocol/*`을 (직접이든 거쳐서든) 가져오지 않는다. 다른 `src` 모듈은 `import type`이거나 I/O 없는 순수 모듈(`src/permissionModes.ts`, `src/harness/toolSummary.ts`, `src/harness/guards.ts`, `src/harness/record/types.ts`, `src/historyFilter.ts`, `src/diffModel.ts`, `src/gui/shared/**`)만 값으로 가져온다. 시험: `test/gui-boundary.test.ts`(CSP가 `renderer/index.html`과 `src/gui/main/csp.ts`에서 같은지도 함께 본다). 하네스 경계(`src/harness/**`가 SDK·persona를 import하지 않음)는 그대로다.
+- IPC 계약의 자리는 `src/gui/shared/ipc.ts` 한 곳이다. 화면 → main은 `AppApi`의 invoke(`app:<메서드>`, 목록 `INVOKE_CHANNELS`), main → 화면은 `app:message` 채널의 `MainToRenderer` 메시지다. preload(`src/gui/preload/index.ts`)는 `window.app` 하나로 `AppApi`만 노출하고 main 메시지는 `isMainToRenderer`로 얕게 거른다. 화면이 보낸 인자는 main의 `ipcArgs.ts`가 좁힌다.
+- 화면에 보내지 않는 것: API 키(키체인에서 읽어 실행기 팩토리와 `ModelClient`에만 넘김), 인격 수치(`PersonaDisplay`는 이름·요약·색·얼굴·최근 행동만), 취소용 `AbortSignal`(권한·질문 카드는 `signal`을 뺀 모양).
+- 터미널 화면과 공용으로 뺀 순수 모듈: `src/historyFilter.ts`(기록 항목 거르기), `src/diffModel.ts`(diff 모델), `src/persona/face.ts`(얼굴), `src/persona/display.ts`(인격 표시).

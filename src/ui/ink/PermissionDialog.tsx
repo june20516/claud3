@@ -79,6 +79,7 @@ export function PermissionDialog({ request, onDecision }: PermissionDialogProps)
   return (
     <Box flexDirection="column" borderStyle="round" paddingX={1}>
       <Text bold>{title}</Text>
+      {!isPlan && request.askReason !== undefined && <Text dimColor>{request.askReason}</Text>}
       {choices.map((choice, index) => (
         <Text key={choice.shortcut} color={index === selected ? "cyan" : undefined}>
           {index === selected ? "❯ " : "  "}

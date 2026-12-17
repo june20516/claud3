@@ -293,6 +293,13 @@ describe("시작", () => {
     expect(config.disabledBuiltinTools).toEqual(["AskUserQuestion", "ExitPlanMode", "TodoWrite", "Skill"]);
     expect(config.mcpServers).toEqual({ srv: mcp });
     expect(config).not.toHaveProperty("loadExternalSettings");
+    expect(config).not.toHaveProperty("thinkingSummary");
+  });
+
+  it("thinkingSummary를 주면 실행기 구성에 넘긴다", async () => {
+    const { runner, session } = setup({ thinkingSummary: true });
+    await session.start();
+    expect(runner.last.params.config.thinkingSummary).toBe(true);
   });
 });
 

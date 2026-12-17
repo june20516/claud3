@@ -1,0 +1,185 @@
+// main ↔ 화면 메시지 계약 (I/O 없음). 화면이 import하므로 하네스 모듈은 타입으로만 가져온다.
+import type { HarnessEvent, PermissionMode } from "../../harness/events.js";
+import type { PermissionDecision, PermissionRequest, UserQuestionAnswers, UserQuestionRequest } from "../../harness/prompts.js";
+import type { ModelOption } from "../../harness/runner.js";
+import type { PersonaDisplay } from "../../persona/display.js";
+import { isRecord } from "../../harness/guards.js";
+
+export type PermissionCardRequest = Omit<PermissionRequest, "signal">;
+export type QuestionSource = "ask_user" | "command" | "startup";
+export type QuestionCardRequest = Omit<UserQuestionRequest, "signal"> & { source: QuestionSource };
+export type ScreenPhase = "loading" | "startup" | "empty" | "chat" | "error";
+/** 오류 화면의 종류. "apiKey"면 키체인에 키가 없어 시작 창이 등록 안내를 보인다 */
+export type ScreenErrorKind = "apiKey";
+
+export interface WindowState {
+  windowId: number;
+  cwd: string;
+  cwdLabel: string;
+  branch?: string;
+  persona: PersonaDisplay;
+  model?: string;
+  mode: PermissionMode;
+  sessionCostUsd: number;
+  totalCostUsd: number;
+  phase: ScreenPhase;
+  errorMessage?: string;
+  errorKind?: ScreenErrorKind;
+  migrating: boolean;
+  busy: boolean;
+}
+
+export interface SessionCard {
+  sessionId: string;
+  title: string;
+  lastModified: number;
+  persona?: string;
+  resumable: boolean;
+  reason?: string;
+  openInWindow?: number;
+}
+
+export interface PersonaCard {
+  name: string;
+  displayName: string;
+  summary: string;
+  color: string;
+  face: string;
+  openInWindow?: number;
+}
+
+export interface RecentProject {
+  path: string;
+  label: string;
+  /** 홈 아래면 ~로 줄인 경로(화면은 홈을 모른다) */
+  pathLabel: string;
+  lastUsedAt: string;
+  lastPersona?: string;
+  missing: boolean;
+}
+
+export interface PanelsState {
+  personaWidth: number;
+  personaCollapsed: boolean;
+}
+
+export type UiOpenTarget =
+  | "sessionSheet" | "newConversation" | "newWindow" | "compact" | "find" | "focusInput" | "togglePersonaPanel";
+
+export type MainToRenderer =
+  | { channel: "session:event"; event: HarnessEvent }
+  | { channel: "persona:display"; display: PersonaDisplay }
+  | { channel: "notice"; text: string; level: "info" | "warn" }
+  | { channel: "permission:request"; id: number; request: PermissionCardRequest }
+  | { channel: "question:request"; id: number; request: QuestionCardRequest }
+  | { channel: "request:cancel"; id: number }
+  | { channel: "command:print"; text: string }
+  | { channel: "window:state"; state: WindowState }
+  | { channel: "settings:changed"; settings: { showThinking: boolean } }
+  | { channel: "ui:open"; target: UiOpenTarget }
+  | { channel: "find:result"; matches: number; active: number }
+  /** 앱 상태에 기억한 패널 폭·접힘. 대화 창이 ready()를 부르면 main이 보낸다 */
+  | { channel: "panels:state"; panels: PanelsState }
+  /**
+   * 빈 새 대화가 됐다(새 호스트 시작, 같은 인격 새 대화·/clear). 화면은 대화·카드·대기 메시지를 비운다.
+   * 이전 세션 열기는 보내지 않는다(history가 대화를 갈아 끼운다).
+   */
+  | { channel: "conversation:reset" }
+  /** 교체 중 사용자가 보낸 말을 새 대화(비우기·history 뒤)에 사용자 줄로 다시 그린다 */
+  | { channel: "conversation:resent"; texts: string[] };
+
+export interface AppApi {
+  on(listener: (message: MainToRenderer) => void): () => void;
+  /** 화면이 구독을 마쳤다 → main이 상태·기다리던 요청을 다시 보낸다 */
+  ready(): Promise<void>;
+  send(text: string, files: string[]): Promise<void>;
+  interrupt(): Promise<void>;
+  compact(instruction?: string): Promise<void>;
+  setMode(mode: PermissionMode): Promise<void>;
+  setModel(model: string): Promise<void>;
+  listModels(): Promise<ModelOption[]>;
+  runCommand(line: string): Promise<void>;
+  answerPermission(id: number, decision: PermissionDecision): Promise<void>;
+  answerQuestion(id: number, answers: UserQuestionAnswers | undefined): Promise<void>;
+  listSessions(): Promise<SessionCard[]>;
+  listPersonas(): Promise<PersonaCard[]>;
+  newConversation(persona: string, inNewWindow: boolean): Promise<void>;
+  openSession(sessionId: string, inNewWindow: boolean): Promise<void>;
+  readHistory(): Promise<string[]>;
+  appendHistory(line: string): Promise<void>;
+  listRecentProjects(): Promise<RecentProject[]>;
+  openProject(path?: string): Promise<void>;
+  removeRecentProject(path: string): Promise<void>;
+  retryApiKey(): Promise<void>;
+  setPanels(panels: PanelsState): Promise<void>;
+  /** webContents.findInPage, 결과는 find:result */
+  findInPage(text: string, forward: boolean): Promise<void>;
+  stopFindInPage(): Promise<void>;
+  /** webUtils.getPathForFile */
+  pathForFile(file: File): string;
+}
+
+type InvokeName = keyof Omit<AppApi, "on" | "pathForFile">;
+
+/** invoke로 부르는 메서드 이름 전부(타입으로 `AppApi`와 어긋나면 컴파일 오류) */
+export const INVOKE_CHANNELS = [
+  "ready", "send", "interrupt", "compact", "setMode", "setModel", "listModels", "runCommand",
+  "answerPermission", "answerQuestion", "listSessions", "listPersonas", "newConversation",
+  "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
+  "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
+] as const satisfies readonly InvokeName[];
+
+/** invoke 채널 이름은 `app:<메서드 이름>` */
+export function invokeChannel(name: InvokeName): string {
+  return `app:${name}`;
+}
+
+/** main → 화면 단방향 메시지가 오는 채널 */
+export const MAIN_CHANNEL = "app:message";
+
+const UI_OPEN_TARGETS: readonly string[] = [
+  "sessionSheet", "newConversation", "newWindow", "compact", "find", "focusInput", "togglePersonaPanel",
+];
+
+/**
+ * 계약의 메시지인지 얕게 판단한다: channel이 계약의 것이고, 그 채널의 필수 필드가 있고
+ * 기본형(문자열·숫자·객체)이 맞으면 통과. 하네스 이벤트·카드 내부 같은 깊은 모양은 보지 않는다.
+ */
+export function isMainToRenderer(value: unknown): value is MainToRenderer {
+  if (!isRecord(value)) return false;
+  switch (value.channel) {
+    case "session:event":
+      return isRecord(value.event) && typeof value.event.type === "string";
+    case "persona:display":
+      return isRecord(value.display);
+    case "notice":
+      return typeof value.text === "string" && (value.level === "info" || value.level === "warn");
+    case "permission:request":
+    case "question:request":
+      return typeof value.id === "number" && isRecord(value.request);
+    case "request:cancel":
+      return typeof value.id === "number";
+    case "command:print":
+      return typeof value.text === "string";
+    case "window:state":
+      return isRecord(value.state) && (value.state.errorKind === undefined || value.state.errorKind === "apiKey");
+    case "settings:changed":
+      return isRecord(value.settings) && typeof value.settings.showThinking === "boolean";
+    case "ui:open":
+      return typeof value.target === "string" && UI_OPEN_TARGETS.includes(value.target);
+    case "find:result":
+      return typeof value.matches === "number" && typeof value.active === "number";
+    case "panels:state":
+      return (
+        isRecord(value.panels) &&
+        typeof value.panels.personaWidth === "number" &&
+        typeof value.panels.personaCollapsed === "boolean"
+      );
+    case "conversation:reset":
+      return true;
+    case "conversation:resent":
+      return Array.isArray(value.texts) && value.texts.every((text) => typeof text === "string");
+    default:
+      return false;
+  }
+}

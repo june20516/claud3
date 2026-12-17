@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readUserConfig, resolvePermissionMode, userConfigAppSettings } from "../src/userConfig.js";
+import { readUserConfig, resolvePermissionMode, userConfigAppSettings, writeUserConfig } from "../src/userConfig.js";
 
 describe("readUserConfig", () => {
   let dir: string;
@@ -56,6 +56,52 @@ describe("readUserConfig", () => {
       `${prefix}holidays의 날짜 형식이 아닙니다: 20261224`,
       `${prefix}holidays의 날짜 형식이 아닙니다: 5`,
     ]);
+  });
+
+  it("showThinking false를 읽는다", async () => {
+    await writeConfig(JSON.stringify({ showThinking: false }));
+    expect(await readUserConfig(dir)).toEqual({ config: { showThinking: false }, warnings: [] });
+  });
+
+  it("showThinking이 불리언이 아니면 경고 하나를 내고 키를 넣지 않는다", async () => {
+    await writeConfig(JSON.stringify({ showThinking: "no" }));
+    expect(await readUserConfig(dir)).toEqual({
+      config: {},
+      warnings: [`${join(dir, "config.json")}: showThinking 값을 무시했습니다: "no"`],
+    });
+  });
+
+  it("guiTheme 문자열 값을 그대로 읽는다", async () => {
+    await writeConfig(JSON.stringify({ guiTheme: "dark" }));
+    expect(await readUserConfig(dir)).toEqual({ config: { guiTheme: "dark" }, warnings: [] });
+  });
+
+  it.each([[3, "3"], ["blue", '"blue"']])("guiTheme %j는 경고 하나를 내고 키를 넣지 않는다", async (value, shown) => {
+    await writeConfig(JSON.stringify({ guiTheme: value }));
+    expect(await readUserConfig(dir)).toEqual({
+      config: {},
+      warnings: [`${join(dir, "config.json")}: guiTheme 값을 무시했습니다: ${shown}`],
+    });
+  });
+
+  it("writeUserConfig({ showThinking })는 다른 키를 보존한다", async () => {
+    await writeConfig(JSON.stringify({ permissionMode: "plan", holidays: ["2026-12-25"] }));
+    await writeUserConfig({ showThinking: false }, dir);
+    expect((await readUserConfig(dir)).config).toEqual({
+      permissionMode: "plan",
+      holidays: ["2026-12-25"],
+      showThinking: false,
+    });
+  });
+
+  it("writeUserConfig({ guiTheme })는 다른 키를 보존한다", async () => {
+    await writeConfig(JSON.stringify({ permissionMode: "plan", showThinking: false }));
+    await writeUserConfig({ guiTheme: "light" }, dir);
+    expect((await readUserConfig(dir)).config).toEqual({
+      permissionMode: "plan",
+      showThinking: false,
+      guiTheme: "light",
+    });
   });
 
   it("holidays가 배열이 아니면 경고 하나", async () => {

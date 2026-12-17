@@ -7,7 +7,7 @@ import {
   PLAN_MODE_DENIED_MESSAGE,
 } from "../src/harness/permissions.js";
 import { ruleDeniedMessage } from "../src/harness/permissionRules/decide.js";
-import { collectRules } from "../src/harness/permissionRules/match.js";
+import { collectRules, firstMatchingRule } from "../src/harness/permissionRules/match.js";
 import type { PermissionDecision, PermissionRequest } from "../src/harness/prompts.js";
 import type { ToolPermissionRequest } from "../src/harness/runner.js";
 
@@ -130,13 +130,14 @@ describe("권한 게이트 판단 순서", () => {
 });
 
 describe("권한 카드와 항상 허용", () => {
-  it("카드에 도구 이름·요약·signal과 항상 허용 문구를 넘긴다", async () => {
+  it("카드에 도구 이름·요약·입력·signal과 항상 허용 문구를 넘긴다", async () => {
     const { gate, prompter } = setup({ scope: "global" });
     const signal = new AbortController().signal;
     await gate.decide({ ...bash("npm test"), signal });
     expect(prompter).toHaveBeenCalledWith({
       toolName: "Bash",
       summary: "npm test",
+      input: { command: "npm test" },
       signal,
       alwaysAllow: { label: "모든 프로젝트에서 `npm test`로 시작하는 명령" },
     });
@@ -175,6 +176,46 @@ describe("권한 카드와 항상 허용", () => {
     const { gate, prompter } = setup({ ask: ["Bash(git push *)"] });
     await gate.decide(bash("git push"));
     expect(prompter.mock.calls[0][0].alwaysAllow).toBeUndefined();
+  });
+
+  it("ask 규칙 카드에는 입력과 맞은 첫 규칙을 묻는 이유로 담는다", async () => {
+    const { gate, prompter } = setup({ ask: ["Bash(git push:*)", "Bash"] });
+    await gate.decide(bash("git push origin main"));
+    const card = prompter.mock.calls[0][0];
+    expect(card.askReason).toBe("묻기 규칙 Bash(git push:*) 때문에 묻습니다");
+    expect(card.input).toEqual({ command: "git push origin main" });
+    expect(card.alwaysAllow).toBeUndefined();
+  });
+
+  it("훅 ask 카드에는 훅이 묻는 이유를 담고, 규칙도 맞으면 규칙 문구가 먼저다", async () => {
+    const hook = setup({ hookAsked: true });
+    await hook.gate.decide(bash("ls"));
+    expect(hook.prompter.mock.calls[0][0].askReason).toBe("훅이 확인을 요청해 묻습니다");
+    const both = setup({ hookAsked: true, ask: ["Bash"] });
+    await both.gate.decide(bash("ls"));
+    expect(both.prompter.mock.calls[0][0].askReason).toBe("묻기 규칙 Bash 때문에 묻습니다");
+  });
+
+  it("복합 Bash 명령은 하위 명령에 맞는 Bash 규칙을 고르고, 앞에 다른 도구 규칙이 있어도 건너뛴다", () => {
+    const ctx = { projectRoot: "/p", homeDir: "/h", cwd: "/p" };
+    const call = { toolName: "Bash", input: { command: "git add . && git commit -m x" } };
+    const rules = collectRules([{ allow: ["Read", "Bash(git add:*)", "Bash(git commit:*)"], ask: [], deny: [] }]).allow;
+    // allow는 하위 명령마다 다른 규칙이 맞아야 하므로 단독으로 맞는 규칙이 없다
+    expect(firstMatchingRule(rules, call, "allow", ctx)?.text).toBe("Bash(git add:*)");
+  });
+
+  it("ask 규칙 목록 맨 앞에 다른 도구 규칙이 있어도 askReason은 맞은 Bash 규칙을 가리킨다", async () => {
+    const { gate, prompter } = setup({ ask: ["Read", "Bash(npm publish:*)"] });
+    await gate.decide(bash("ls && npm publish"));
+    expect(prompter.mock.calls[0][0].askReason).toBe("묻기 규칙 Bash(npm publish:*) 때문에 묻습니다");
+  });
+
+  it("규칙 없는 일반 카드는 묻는 이유 없이 입력만 담는다", async () => {
+    const { gate, prompter } = setup();
+    await gate.decide(bash("ls"));
+    const card = prompter.mock.calls[0][0];
+    expect(card.askReason).toBeUndefined();
+    expect(card.input).toEqual({ command: "ls" });
   });
 
   it("거부한 요청은 저장하지 않아 다시 묻는다", async () => {

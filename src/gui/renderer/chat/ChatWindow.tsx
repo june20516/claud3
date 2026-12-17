@@ -1,0 +1,544 @@
+import { useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+
+import type { PersonaDisplay } from "../../../persona/display.js";
+import type {
+  AppApi,
+  MainToRenderer,
+  PanelsState,
+  PersonaCard,
+  SessionCard,
+  UiOpenTarget,
+  WindowState,
+} from "../../shared/ipc.js";
+import { kindOfPermission, reduceRequests, type PendingRequest } from "../cards/queue.js";
+import { PermissionCard } from "../cards/PermissionCard.js";
+import { PlanCard } from "../cards/PlanCard.js";
+import { QuestionCard } from "../cards/QuestionCard.js";
+import { InputBox } from "../input/InputBox.js";
+import { SLASH_COMMANDS } from "../input/slash.js";
+import { t } from "../messages.js";
+import { CompactPopover } from "../sheets/CompactPopover.js";
+import { ConfirmStop } from "../sheets/ConfirmStop.js";
+import { isComposing } from "../sheets/keys.js";
+import { PersonaSheet } from "../sheets/PersonaSheet.js";
+import { SessionSheet } from "../sheets/SessionSheet.js";
+import { ChatView } from "./ChatView.js";
+import { EmptyScreen } from "./EmptyScreen.js";
+import { lastSentence } from "./Monologue.js";
+import { PersonaPanel } from "./PersonaPanel.js";
+import { initialChatState, reduceChat, type ChatAction, type ChatItem, type ChatState } from "./state.js";
+import { nextCycleMode, StatusBar } from "./StatusBar.js";
+
+/** 앱 상태(main)의 기본값과 같다. panels:state가 오기 전까지 쓴다 */
+const DEFAULT_PANELS: PanelsState = { personaWidth: 280, personaCollapsed: false };
+
+/** 키를 받은 요소가 이 안이면 그 요소가 Esc·⇧Tab을 처리한다(창 전역 키와 이중 처리하지 않게) */
+const OWN_KEYS_SELECTOR = ".sheet, .popover, .card, .find-bar, .status-bar";
+
+type SheetTarget = "persona" | "sessions";
+
+type Overlay =
+  | { kind: "confirm"; next: SheetTarget }
+  | { kind: "persona"; mode: "here" | "newWindow"; personas: PersonaCard[] }
+  | { kind: "sessions"; sessions: SessionCard[]; personas: PersonaCard[] }
+  | { kind: "compact" };
+
+interface Queued {
+  text: string;
+  files: string[];
+}
+
+interface FindState {
+  text: string;
+  result?: { matches: number; active: number };
+}
+
+function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  return reduceChat(state, action, Date.now());
+}
+
+/** 혼잣말 말풍선 줄: 마지막 인격 응답의 끝나지 않은 혼잣말의 마지막 문장 */
+export function monologueLine(items: readonly ChatItem[]): string | undefined {
+  const last = items.findLast((item) => item.kind === "persona");
+  if (last?.kind !== "persona") return undefined;
+  const open = last.blocks.findLast((block) => block.kind === "monologue" && !block.done);
+  if (open?.kind !== "monologue") return undefined;
+  const line = lastSentence(open.text);
+  return line === "" ? undefined : line;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** 찾기 줄: Enter 다음, ⇧Enter 이전, Esc 닫기 */
+function FindBar(props: {
+  find: FindState;
+  onChange(text: string): void;
+  onFind(forward: boolean): void;
+  onClose(): void;
+}) {
+  const { find, onChange, onFind, onClose } = props;
+  const onKeyDown = (event: ReactKeyboardEvent): void => {
+    if (isComposing(event)) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onClose();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      onFind(!event.shiftKey);
+    }
+  };
+  return (
+    <div className="find-bar">
+      <input type="search" autoFocus placeholder={t("findPlaceholder")} value={find.text}
+        onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown} />
+      {find.result !== undefined && (
+        <span className="find-count">{t("findCount", { active: find.result.active, matches: find.result.matches })}</span>
+      )}
+      <button type="button" onClick={() => onFind(false)}>{t("findPrev")}</button>
+      <button type="button" onClick={() => onFind(true)}>{t("findNext")}</button>
+      <button type="button" onClick={onClose}>{t("sheetClose")}</button>
+    </div>
+  );
+}
+
+/** 대화 창: 메뉴 줄, 인격 패널, 대화·카드·입력창, 상태 줄을 조립하고 main과 메시지를 주고받는다 */
+export function ChatWindow({ api }: { api: AppApi }) {
+  const [chat, dispatchChat] = useReducer(chatReducer, undefined, initialChatState);
+  const [windowState, setWindowState] = useState<WindowState | undefined>(undefined);
+  const [display, setDisplay] = useState<PersonaDisplay | undefined>(undefined);
+  const [showThinking, setShowThinking] = useState(true);
+  const [requests, setRequests] = useState<PendingRequest[]>([]);
+  const [queued, setQueued] = useState<Queued | undefined>(undefined);
+  const [typed, setTyped] = useState<{ id: number; text: string } | undefined>(undefined);
+  const [history, setHistory] = useState<string[]>([]);
+  const [panels, setPanelsState] = useState<PanelsState>(DEFAULT_PANELS);
+  const [overlay, setOverlay] = useState<Overlay | undefined>(undefined);
+  const [find, setFind] = useState<FindState | undefined>(undefined);
+  const [sessions, setSessions] = useState<SessionCard[]>([]);
+
+  // 메시지가 같은 틱에 이어 와도 최신 값을 보게 바로 바꾸는 사본
+  const requestsRef = useRef<PendingRequest[]>([]);
+  const queuedRef = useRef<Queued | undefined>(undefined);
+  const panelsRef = useRef<PanelsState>(DEFAULT_PANELS);
+  const dragging = useRef(false);
+  const inputArea = useRef<HTMLDivElement>(null);
+
+  const phase = windowState?.phase ?? "loading";
+  const busy = windowState?.busy ?? false;
+  const persona = display ?? windowState?.persona;
+  const current = requests[0];
+
+  const commitRequests = (next: PendingRequest[]): void => {
+    requestsRef.current = next;
+    setRequests(next);
+  };
+  const removeRequest = (id: number): void => commitRequests(reduceRequests(requestsRef.current, { type: "remove", id }));
+  const addRequest = (item: PendingRequest): void => {
+    // ready() 때 main이 기다리던 요청을 다시 보내도 겹치지 않게
+    if (requestsRef.current.some((request) => request.id === item.id)) return;
+    commitRequests(reduceRequests(requestsRef.current, { type: "add", item }));
+  };
+  const commitQueued = (next: Queued | undefined): void => {
+    queuedRef.current = next;
+    setQueued(next);
+  };
+  const commitPanels = (next: PanelsState, save: boolean): void => {
+    panelsRef.current = next;
+    setPanelsState(next);
+    if (save) void api.setPanels(next);
+  };
+
+  const warn = (error: unknown): void => dispatchChat({ type: "notice", text: errorText(error), level: "warn" });
+
+  /** 대화에 그리고 main으로 보낸다 */
+  const deliver = (text: string, files: string[]): void => {
+    dispatchChat({ type: "userSent", text });
+    api.send(text, files).catch(warn);
+  };
+
+  /** 명령이면 runCommand, 응답 중이면 대기 메시지(이미 있으면 고침), 아니면 바로 보낸다 */
+  const route = (text: string, files: string[], allowQueue: boolean): void => {
+    if (text.startsWith("/")) {
+      api.runCommand(text.trim()).catch(warn);
+      return;
+    }
+    if (allowQueue && busy) {
+      commitQueued({ text, files });
+      return;
+    }
+    deliver(text, files);
+  };
+
+  const submit = (text: string, files: string[]): void => {
+    api.appendHistory(text).catch(warn);
+    setHistory((list) => (list[0] === text ? list : [text, ...list]));
+    const request = requestsRef.current[0];
+    if (request?.kind === "question") {
+      setTyped({ id: request.id, text });
+      return;
+    }
+    if (request !== undefined) {
+      // 권한·계획 카드 중 입력은 거절한 뒤 그 말을 다음 입력으로 보낸다
+      removeRequest(request.id);
+      void (async () => {
+        try {
+          await api.answerPermission(request.id, "deny");
+        } catch (error) {
+          warn(error);
+        }
+        route(text, files, false);
+      })();
+      return;
+    }
+    route(text, files, true);
+  };
+
+  const openSheet = async (target: SheetTarget): Promise<void> => {
+    try {
+      if (target === "persona") {
+        setOverlay({ kind: "persona", mode: "here", personas: await api.listPersonas() });
+      } else {
+        const [list, personas] = await Promise.all([api.listSessions(), api.listPersonas()]);
+        setOverlay({ kind: "sessions", sessions: list, personas });
+      }
+    } catch (error) {
+      warn(error);
+    }
+  };
+
+  /** 지금 대화를 바꾸는 시트는 응답 중이면 "멈추고 시작할까요?"를 먼저 묻는다 */
+  const openGuarded = (target: SheetTarget): void => {
+    if (busy) setOverlay({ kind: "confirm", next: target });
+    else void openSheet(target);
+  };
+
+  const openNewWindowSheet = async (): Promise<void> => {
+    try {
+      setOverlay({ kind: "persona", mode: "newWindow", personas: await api.listPersonas() });
+    } catch (error) {
+      warn(error);
+    }
+  };
+
+  /** 인격 만들기 명령 뒤 새로 생긴 인격이 하나면 그 인격으로 새 대화를 연다 */
+  const createPersona = async (): Promise<void> => {
+    try {
+      const before = new Set((await api.listPersonas()).map((card) => card.name));
+      await api.runCommand("/persona-create");
+      const added = (await api.listPersonas()).filter((card) => !before.has(card.name));
+      const [only] = added;
+      if (added.length === 1 && only !== undefined) await api.newConversation(only.name, false);
+    } catch (error) {
+      warn(error);
+    }
+  };
+
+  const togglePanel = (): void => {
+    commitPanels({ ...panelsRef.current, personaCollapsed: !panelsRef.current.personaCollapsed }, true);
+  };
+
+  /** 끄는 동안은 화면만 바꾸고 놓을 때 한 번 저장한다 */
+  const resizePanel = (width: number): void => {
+    commitPanels({ ...panelsRef.current, personaWidth: width }, false);
+    if (dragging.current) return;
+    dragging.current = true;
+    window.addEventListener("mouseup", () => {
+      dragging.current = false;
+      void api.setPanels(panelsRef.current);
+    }, { once: true });
+  };
+
+  const focusInput = (): void => {
+    inputArea.current?.querySelector("textarea")?.focus();
+  };
+
+  const closeFind = (): void => {
+    setFind(undefined);
+    api.stopFindInPage().catch(warn);
+  };
+
+  const uiOpen = (target: UiOpenTarget): void => {
+    switch (target) {
+      case "newConversation":
+        openGuarded("persona");
+        return;
+      case "sessionSheet":
+        openGuarded("sessions");
+        return;
+      case "newWindow":
+        void openNewWindowSheet();
+        return;
+      case "compact":
+        setOverlay({ kind: "compact" });
+        return;
+      case "find":
+        setFind((state) => state ?? { text: "" });
+        return;
+      case "focusInput":
+        focusInput();
+        return;
+      case "togglePersonaPanel":
+        togglePanel();
+        return;
+    }
+  };
+
+  const onMessage = (message: MainToRenderer): void => {
+    switch (message.channel) {
+      case "session:event": {
+        dispatchChat({ type: "event", event: message.event });
+        const waiting = queuedRef.current;
+        if (message.event.type === "turn_result" && waiting !== undefined) {
+          commitQueued(undefined);
+          deliver(waiting.text, waiting.files);
+        }
+        return;
+      }
+      case "persona:display":
+        setDisplay(message.display);
+        return;
+      case "notice":
+        dispatchChat({ type: "notice", text: message.text, level: message.level });
+        return;
+      case "permission:request":
+        addRequest({ id: message.id, kind: kindOfPermission(message.request), request: message.request });
+        return;
+      case "question:request":
+        addRequest({ id: message.id, kind: "question", request: message.request });
+        return;
+      case "request:cancel": {
+        const cancelled = requestsRef.current.find((request) => request.id === message.id);
+        if (cancelled === undefined) return;
+        removeRequest(message.id);
+        if (cancelled.kind === "question") dispatchChat({ type: "questionCancelled" });
+        return;
+      }
+      case "command:print":
+        dispatchChat({ type: "print", text: message.text });
+        return;
+      case "window:state":
+        setWindowState(message.state);
+        return;
+      case "settings:changed":
+        setShowThinking(message.settings.showThinking);
+        return;
+      case "ui:open":
+        uiOpen(message.target);
+        return;
+      case "find:result":
+        setFind((state) => (state === undefined ? state : { ...state, result: { matches: message.matches, active: message.active } }));
+        return;
+      case "panels:state":
+        commitPanels(message.panels, false);
+        return;
+      case "conversation:reset":
+        // 빈 새 대화: 옛 대화·카드·대기 메시지·직접 쓴 답을 비운다
+        dispatchChat({ type: "reset" });
+        commitRequests([]);
+        commitQueued(undefined);
+        setTyped(undefined);
+        return;
+      case "conversation:resent":
+        // 교체 중 보낸 말은 새 대화에 남는다
+        for (const text of message.texts) dispatchChat({ type: "userSent", text });
+        return;
+    }
+  };
+
+  /** 창 전역 키: Esc 중단(카드·시트가 없을 때), ⇧Tab 권한 모드 순환 */
+  const onWindowKey = (event: KeyboardEvent): void => {
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+    if (event.target instanceof Element && event.target.closest(OWN_KEYS_SELECTOR) !== null) return;
+    if (event.key === "Escape") {
+      if (overlay !== undefined) {
+        setOverlay(undefined);
+        return;
+      }
+      if (find !== undefined) {
+        closeFind();
+        return;
+      }
+      if (requestsRef.current.length > 0) return;
+      api.interrupt().catch(warn);
+      return;
+    }
+    if (event.key === "Tab" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      if (windowState !== undefined) api.setMode(nextCycleMode(windowState.mode)).catch(warn);
+    }
+  };
+
+  // 구독 함수는 한 번만 걸고, 그 안에서는 매 렌더의 최신 처리기를 부른다
+  const latest = useRef({ onMessage, onWindowKey });
+  latest.current = { onMessage, onWindowKey };
+
+  useEffect(() => {
+    const unsubscribe = api.on((message) => latest.current.onMessage(message));
+    api.ready().catch((error: unknown) => latest.current.onMessage({ channel: "notice", text: errorText(error), level: "warn" }));
+    api.readHistory().then(setHistory, () => undefined);
+    return unsubscribe;
+  }, [api]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => latest.current.onWindowKey(event);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // 카드가 직접 쓴 답을 받은 뒤 비운다(카드는 undefined를 받으면 중복 방지 기억을 비운다)
+  useEffect(() => {
+    if (typed !== undefined) setTyped(undefined);
+  }, [typed]);
+
+  // 빈 화면의 최근 세션. 옮기기가 끝나면 다시 읽는다
+  const migrating = windowState?.migrating ?? false;
+  useEffect(() => {
+    if (phase !== "empty") return;
+    let live = true;
+    api.listSessions().then((list) => { if (live) setSessions(list); }, () => undefined);
+    return () => { live = false; };
+  }, [api, phase, migrating]);
+
+  const answerQuestion = (id: number, answers: Parameters<AppApi["answerQuestion"]>[1]): void => {
+    removeRequest(id);
+    api.answerQuestion(id, answers).catch(warn);
+  };
+  const decide = (id: number, decision: Parameters<AppApi["answerPermission"]>[1]): void => {
+    removeRequest(id);
+    api.answerPermission(id, decision).catch(warn);
+  };
+
+  const renderCard = () => {
+    if (current === undefined) return null;
+    const position = { index: 0, total: requests.length };
+    if (current.kind === "question") {
+      const variant = phase === "startup" || current.request.source === "startup" ? "sheet" : "card";
+      return (
+        <QuestionCard key={current.id} request={current.request} position={position} variant={variant}
+          onAnswer={(answers) => answerQuestion(current.id, answers)}
+          {...(typed?.id === current.id ? { typedAnswer: typed.text } : {})} />
+      );
+    }
+    if (current.kind === "plan") {
+      return <PlanCard key={current.id} request={current.request} onDecide={(decision) => decide(current.id, decision)} />;
+    }
+    return <PermissionCard key={current.id} request={current.request} position={position} onDecide={(decision) => decide(current.id, decision)} />;
+  };
+
+  const line = monologueLine(chat.items);
+  const leading = (
+    <>
+      {persona !== undefined && panels.personaCollapsed && (
+        <PersonaPanel display={persona} showThinking={showThinking} collapsed width={panels.personaWidth}
+          onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
+      )}
+      {phase === "loading" && <p className="chat-loading">{t("opening")}</p>}
+      {phase === "error" && (
+        <div className="error-screen">
+          <p>{windowState?.errorMessage ?? t("openFailed")}</p>
+          <div className="sheet-actions">
+            <button type="button" onClick={() => void openSheet("persona")}>{t("openOtherPersona")}</button>
+            <button type="button" onClick={() => void createPersona()}>{t("createPersona")}</button>
+          </div>
+        </div>
+      )}
+      {phase === "empty" && (
+        <EmptyScreen sessions={sessions} migrating={migrating}
+          onOpen={(id) => { api.openSession(id, false).catch(warn); }}
+          onShowAll={() => void openSheet("sessions")}
+          onNewConversation={() => void openSheet("persona")}
+          onCreatePersona={() => void createPersona()} />
+      )}
+    </>
+  );
+
+  const hint = current === undefined ? undefined : current.kind;
+
+  return (
+    <div className="chat-window">
+      <div className="chat-menu">
+        <button type="button" onClick={() => openGuarded("persona")}>{t("newConversation")}</button>
+        <button type="button" onClick={() => openGuarded("sessions")}>{t("menuSessions")}</button>
+        <button type="button" disabled={phase !== "chat"} onClick={() => setOverlay({ kind: "compact" })}>{t("compactRun")}</button>
+      </div>
+      {find !== undefined && (
+        <FindBar find={find}
+          onChange={(text) => setFind({ text })}
+          onFind={(forward) => { if (find.text !== "") api.findInPage(find.text, forward).catch(warn); }}
+          onClose={closeFind} />
+      )}
+      <div className="chat-body">
+        {persona !== undefined && !panels.personaCollapsed && (
+          <PersonaPanel display={persona} showThinking={showThinking} collapsed={false} width={panels.personaWidth}
+            onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
+        )}
+        <div className="chat-main">
+          <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
+            onRetry={(text) => route(text, [], true)} {...(persona === undefined ? {} : { persona })} />
+          <div className="chat-bottom" ref={inputArea}>
+            {renderCard()}
+            <InputBox
+              busy={busy}
+              locked={phase === "startup"}
+              interruptOnEscape={current === undefined}
+              {...(hint === undefined ? {} : { hint })}
+              {...(queued === undefined ? {} : { queued: queued.text })}
+              onSubmit={submit}
+              onEditQueued={(text) => commitQueued(text === undefined || queued === undefined ? undefined : { ...queued, text })}
+              onInterrupt={() => { api.interrupt().catch(warn); }}
+              history={history}
+              commands={SLASH_COMMANDS}
+              pathForFile={(file) => api.pathForFile(file)}
+            />
+          </div>
+        </div>
+      </div>
+      {windowState !== undefined && (
+        <StatusBar state={windowState}
+          onSetMode={(mode) => { api.setMode(mode).catch(warn); }}
+          onSetModel={(model) => { api.setModel(model).catch(warn); }}
+          listModels={() => api.listModels()} />
+      )}
+      {overlay !== undefined && (
+        <div className="overlay">
+          {overlay.kind === "confirm" && (
+            <ConfirmStop
+              onConfirm={() => {
+                setOverlay(undefined);
+                void (async () => {
+                  try {
+                    await api.interrupt();
+                  } catch (error) {
+                    warn(error);
+                  }
+                  await openSheet(overlay.next);
+                })();
+              }}
+              onCancel={() => setOverlay(undefined)} />
+          )}
+          {overlay.kind === "persona" && (
+            <PersonaSheet mode={overlay.mode} current={persona?.name ?? ""} personas={overlay.personas}
+              onPick={(name) => {
+                setOverlay(undefined);
+                api.newConversation(name, overlay.mode === "newWindow").catch(warn);
+              }}
+              onCreate={() => { setOverlay(undefined); void createPersona(); }}
+              onClose={() => setOverlay(undefined)} />
+          )}
+          {overlay.kind === "sessions" && (
+            <SessionSheet sessions={overlay.sessions} personas={overlay.personas} migrating={migrating}
+              onOpen={(id, inNewWindow) => { setOverlay(undefined); api.openSession(id, inNewWindow).catch(warn); }}
+              onClose={() => setOverlay(undefined)} />
+          )}
+          {overlay.kind === "compact" && (
+            <CompactPopover busy={busy}
+              onCompact={(instruction) => { setOverlay(undefined); api.compact(instruction).catch(warn); }}
+              onClose={() => setOverlay(undefined)} />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

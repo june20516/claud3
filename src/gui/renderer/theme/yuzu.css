@@ -1,0 +1,65 @@
+/*
+ * 유자 팔레트(시안 F "하프 틴트 & 헤어라인"). 색 변수만 둔다.
+ * 다른 팔레트도 아래 이름을 모두 정의해야 한다(test/gui/renderer/styleColors.test.ts).
+ * 밝기는 main의 nativeTheme.themeSource가 prefers-color-scheme으로 넘겨 준다.
+ */
+:root {
+  /* 면: 바탕 → 패널·카드 → 머리 줄·인라인 코드 → 고른 항목 */
+  --c-bg: #f8faf2;
+  --c-surface: #f3f4ec;
+  --c-surface-2: #edefe7;
+  --c-surface-3: #e7e9e1;
+  /* 헤어라인과 조금 진한 선(끌기 손잡이·마우스 올림) */
+  --c-line: #c7c8b4;
+  --c-line-strong: #a3a590;
+  /* 글: 본문 → 보조 → 흐린 */
+  --c-text: #191c18;
+  --c-text-2: #464839;
+  /* --c-text-3은 가장 진한 면 --c-surface-3 위에서도 4.5:1 이상(밝게 4.64, 어둡게 4.65) */
+  --c-text-3: #676857;
+  /* 유자: 주로 주 버튼·진행 표시·체크·포커스, 그리고 링크·선택 영역 바탕·성공한 도구 상태에 쓴다 */
+  --c-brand: #5f6e0e;
+  --c-on-brand: #ffffff;
+  --c-brand-tint: rgba(95, 110, 14, 0.08);
+  /* 알림 */
+  --c-warn: #8a5a00;
+  --c-danger: #ba1a1a;
+  --c-danger-tint: rgba(186, 26, 26, 0.08);
+  /* diff */
+  --c-add-bg: rgba(95, 110, 14, 0.1);
+  --c-add-fg: #404c00;
+  --c-del-bg: rgba(144, 45, 31, 0.08);
+  --c-del-fg: #902d1f;
+  /* 시트 뒤 덮개 */
+  --c-overlay: rgba(25, 28, 24, 0.24);
+  /* 인격의 행동 줄과 혼잣말(혼잣말이 더 옅다) */
+  --c-action: #464839;
+  --c-monologue: #676857;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-bg: #191c18;
+    --c-surface: #21251f;
+    --c-surface-2: #282c25;
+    --c-surface-3: #2e312c;
+    --c-line: #3e4138;
+    --c-line-strong: #5a5d51;
+    --c-text: #f0f2ea;
+    --c-text-2: #c7c8b4;
+    --c-text-3: #999b89;
+    --c-brand: #c6d45a;
+    --c-on-brand: #191c18;
+    --c-brand-tint: rgba(198, 212, 90, 0.1);
+    --c-warn: #e2b955;
+    --c-danger: #ffb4ab;
+    --c-danger-tint: rgba(255, 180, 171, 0.12);
+    --c-add-bg: rgba(198, 212, 90, 0.12);
+    --c-add-fg: #d9ec81;
+    --c-del-bg: rgba(255, 180, 167, 0.12);
+    --c-del-fg: #ffb4a7;
+    --c-overlay: rgba(0, 0, 0, 0.5);
+    --c-action: #c7c8b4;
+    --c-monologue: #999b89;
+  }
+}

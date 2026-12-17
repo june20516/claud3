@@ -334,6 +334,8 @@ class ClaudeSdkSession implements RunnerSession {
       hooks: mergeHooks(base.hooks, hooks),
       // Claude Code 설정(~/.claude·프로젝트 .claude)은 SDK가 읽지 않는다. 하네스가 구성으로 넘긴다(spec 2 7절).
       settingSources: [],
+      // 구성이 원할 때만(GUI) 생각 요약을 받는다. 터미널은 넘기지 않아 SDK 기본 동작을 쓴다.
+      ...(config.thinkingSummary === true ? { thinking: { type: "adaptive", display: "summarized" } } : {}),
       ...(config.builtinTools === undefined ? {} : { tools: config.builtinTools }),
       ...(resume === undefined ? {} : { resume }),
       canUseTool: this.canUseTool,
