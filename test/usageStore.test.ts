@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { addUsage, readUsage, recordUsageInBackground, remainingCreditUsd } from "../src/usageStore.js";
+import { addUsage, readUsage, recordUsageInBackground, remainingCreditUsd, resetStartingCredit } from "../src/usageStore.js";
 
 const DEFAULT_SNAPSHOT = { startingCreditUsd: 100, spentUsd: 0 };
 
@@ -73,5 +73,38 @@ describe("usageStore", () => {
     await recordUsageInBackground(0.1, (message) => errors.push(message), join(blocked, "sub"));
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatch(/^사용량을 기록하지 못했습니다: /);
+  });
+  it("startedOn을 읽고 addUsage가 보존한다", async () => {
+    await writeFile(
+      join(dir, "usage.json"),
+      JSON.stringify({ startingCreditUsd: 50, spentUsd: 1, startedOn: "2026-12-01" }),
+      "utf8",
+    );
+    expect(await addUsage(1, dir)).toEqual({ startingCreditUsd: 50, spentUsd: 2, startedOn: "2026-12-01" });
+  });
+
+  it("형식이 틀린 startedOn은 버린다", async () => {
+    await writeFile(
+      join(dir, "usage.json"),
+      JSON.stringify({ startingCreditUsd: 50, spentUsd: 1, startedOn: "어제" }),
+      "utf8",
+    );
+    expect(await readUsage(dir)).toEqual({ startingCreditUsd: 50, spentUsd: 1 });
+  });
+
+  it("resetStartingCredit은 잔액·누적·날짜를 새로 쓴다", async () => {
+    await addUsage(3, dir);
+    expect(await resetStartingCredit(20, "2026-12-17", dir)).toEqual({
+      startingCreditUsd: 20,
+      spentUsd: 0,
+      startedOn: "2026-12-17",
+    });
+    expect(await readUsage(dir)).toEqual({ startingCreditUsd: 20, spentUsd: 0, startedOn: "2026-12-17" });
+  });
+
+  it("resetStartingCredit은 음수·NaN·무한대를 거절한다", async () => {
+    await expect(resetStartingCredit(-1, "2026-12-17", dir)).rejects.toThrow();
+    await expect(resetStartingCredit(Number.NaN, "2026-12-17", dir)).rejects.toThrow();
+    await expect(resetStartingCredit(Number.POSITIVE_INFINITY, "2026-12-17", dir)).rejects.toThrow();
   });
 });

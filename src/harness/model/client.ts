@@ -1,5 +1,15 @@
 import type { TokenUsage } from "../events.js";
 
+/** 인격이 부르는 구조화 호출의 목적. 비용 기록에서 갈래를 나눈다 */
+export type PersonaPurpose =
+  | "toneJudge"
+  | "reactionJudge"
+  | "memoryRecord"
+  | "stageProposal"
+  | "growthDraft"
+  | "conditionSheet"
+  | "personaGenerate";
+
 export interface StructuredRequest {
   model: string;
   system?: string;

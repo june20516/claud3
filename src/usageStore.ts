@@ -8,7 +8,11 @@ const DEFAULT_STARTING_CREDIT_USD = 100;
 export interface UsageSnapshot {
   startingCreditUsd: number;
   spentUsd: number;
+  /** 시작 잔액을 정한 로컬 날짜(`YYYY-MM-DD`). 옛 파일에는 없다 */
+  startedOn?: string;
 }
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export function configDir(): string {
   return process.env.CLAUD3_CONFIG_DIR ?? join(homedir(), ".config", "claud3");
@@ -26,9 +30,13 @@ function parseSnapshot(raw: string): UsageSnapshot {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed === "object" && parsed !== null) {
-      const { startingCreditUsd, spentUsd } = parsed as Record<string, unknown>;
+      const { startingCreditUsd, spentUsd, startedOn } = parsed as Record<string, unknown>;
       if (isFiniteNumber(startingCreditUsd) && isFiniteNumber(spentUsd)) {
-        return { startingCreditUsd, spentUsd };
+        const snapshot: UsageSnapshot = { startingCreditUsd, spentUsd };
+        if (typeof startedOn === "string" && DATE_PATTERN.test(startedOn)) {
+          snapshot.startedOn = startedOn;
+        }
+        return snapshot;
       }
     }
   } catch {
@@ -75,14 +83,34 @@ async function addUsageNow(costUsd: number, dir: string): Promise<UsageSnapshot>
   if (!Number.isFinite(costUsd) || costUsd < 0) {
     return current;
   }
-  const next: UsageSnapshot = { ...current, spentUsd: current.spentUsd + costUsd };
+  return writeSnapshot({ ...current, spentUsd: current.spentUsd + costUsd }, dir);
+}
 
+async function writeSnapshot(next: UsageSnapshot, dir: string): Promise<UsageSnapshot> {
   await mkdir(dir, { recursive: true });
   const filePath = join(dir, USAGE_FILE_NAME);
   const tempPath = `${filePath}.${process.pid}.tmp`;
   await writeFile(tempPath, JSON.stringify(next, null, 2), "utf8");
   await rename(tempPath, filePath);
   return next;
+}
+
+/** 시작 잔액을 새로 정한다. 누적 사용액은 0으로, 날짜는 오늘로 되돌린다. */
+export function resetStartingCredit(
+  usd: number,
+  today: string,
+  dir: string = configDir(),
+): Promise<UsageSnapshot> {
+  if (!Number.isFinite(usd) || usd < 0) {
+    return Promise.reject(new Error("시작 잔액은 0 이상의 숫자여야 합니다"));
+  }
+  const next: UsageSnapshot = { startingCreditUsd: usd, spentUsd: 0, startedOn: today };
+  const run = writeQueue.then(
+    () => writeSnapshot(next, dir),
+    () => writeSnapshot(next, dir),
+  );
+  writeQueue = run.catch(() => undefined);
+  return run;
 }
 
 export function remainingCreditUsd(snapshot: UsageSnapshot): number {
