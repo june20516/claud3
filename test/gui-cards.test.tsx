@@ -7,7 +7,7 @@ import { PlanCard } from "../src/gui/renderer/cards/PlanCard.js";
 import { QuestionCard } from "../src/gui/renderer/cards/QuestionCard.js";
 import { reduceRequests, type PendingRequest } from "../src/gui/renderer/cards/queue.js";
 import type { PermissionCardRequest, QuestionCardRequest } from "../src/gui/shared/ipc.js";
-import { parseQuestionAnswer } from "../src/userQuestions.js";
+import { joinLabels, parseQuestionAnswer } from "../src/userQuestions.js";
 
 afterEach(cleanup);
 
@@ -65,6 +65,24 @@ describe("QuestionCard", () => {
     expect(onAnswer).toHaveBeenCalledWith({ 질문1: "직접", 질문2: "A" });
   });
 
+  it("같은 직접 답이 undefined를 거쳐 다시 와도 다음 질문의 답이 된다", () => {
+    const req = qRequest([question(1), question(2)]);
+    const onAnswer = vi.fn();
+    const el = (typed?: string) => <QuestionCard request={req} position={{ index: 0, total: 1 }} variant="card" onAnswer={onAnswer} typedAnswer={typed} />;
+    const view = render(el());
+    view.rerender(el("네"));
+    view.rerender(el(undefined));
+    view.rerender(el("네"));
+    expect(onAnswer).toHaveBeenCalledWith({ 질문1: "네", 질문2: "네" });
+  });
+
+  it("구분자는 터미널 joinLabels와 같다", () => {
+    const q = question(1, true);
+    const { onAnswer } = setup(qRequest([q]));
+    key("2"); key("3"); fireEvent.click(screen.getByText("확인"));
+    expect(onAnswer).toHaveBeenCalledWith({ 질문1: joinLabels(["B", "C"]) });
+  });
+
   it("터미널의 답 해석과 같은 결과를 낸다", () => {
     const q = question(1, true);
     const { onAnswer } = setup(qRequest([q]));
@@ -90,6 +108,12 @@ describe("PermissionCard", () => {
       expect(onDecide).toHaveBeenCalledWith(d);
       cleanup();
     }
+  });
+
+  it("Esc는 deny", () => {
+    const onDecide = setup(pRequest());
+    key("Escape");
+    expect(onDecide).toHaveBeenCalledWith("deny");
   });
 
   it("alwaysAllow가 없으면 버튼 2개이고 2가 거절", () => {
@@ -130,6 +154,12 @@ describe("PlanCard", () => {
     expect(screen.getByText(/줄10/)).toBeTruthy();
     key("2");
     expect(onDecide).toHaveBeenCalledWith("allowAcceptEdits");
+  });
+  it("펼친 뒤 다시 누르면 8줄로 접힌다", () => {
+    render(<PlanCard request={pRequest({ plan: { text: lines } })} onDecide={vi.fn()} />);
+    fireEvent.click(screen.getByText("펼치기"));
+    fireEvent.click(screen.getByText("접기"));
+    expect(screen.queryByText(/줄9/)).toBeNull();
   });
   it("1은 allow, 3은 deny", () => {
     const onDecide = vi.fn();

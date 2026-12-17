@@ -40,7 +40,11 @@ export function QuestionCard({ request, position, variant, onAnswer, typedAnswer
   // 입력창에서 온 직접 쓴 답은 지금 질문의 답이 된다
   const lastTyped = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (typedAnswer === undefined || typedAnswer === lastTyped.current) return;
+    if (typedAnswer === undefined) {
+      lastTyped.current = undefined;
+      return;
+    }
+    if (typedAnswer === lastTyped.current) return;
     lastTyped.current = typedAnswer;
     record(typedAnswer);
   });
