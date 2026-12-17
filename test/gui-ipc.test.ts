@@ -53,6 +53,8 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "x" })).toBe(false);
     expect(isMainToRenderer({ channel: "window:state" })).toBe(false);
     expect(isMainToRenderer({ channel: "find:result", matches: "3", active: 1 })).toBe(false);
+    expect(isMainToRenderer({ channel: "notice", text: "x", level: "error" })).toBe(false);
+    expect(isMainToRenderer({ channel: "ui:open", target: "nowhere" })).toBe(false);
     expect(isMainToRenderer(null)).toBe(false);
     expect(isMainToRenderer("window:state")).toBe(false);
     for (const sample of samples) expect(isMainToRenderer(sample)).toBe(true);
@@ -100,11 +102,40 @@ describe("preload", () => {
     for (const name of INVOKE_CHANNELS) expect(typeof api[name]).toBe("function");
   });
 
-  it("send는 app:send로 invoke한다", async () => {
-    await api.send("a", ["/f"]);
-    expect(electron.invoke).toHaveBeenCalledWith("app:send", "a", ["/f"]);
-    await api.answerQuestion(2, undefined);
-    expect(electron.invoke).toHaveBeenCalledWith("app:answerQuestion", 2, undefined);
+  it("모든 invoke 메서드가 같은 순서의 인자로 app:<이름>에 전달된다", async () => {
+    const table: { [K in InvokeName]: Parameters<AppApi[K]> } = {
+      ready: [],
+      send: ["a", ["/f"]],
+      interrupt: [],
+      compact: ["지시"],
+      setMode: ["plan"],
+      setModel: ["m1"],
+      listModels: [],
+      runCommand: ["/cost"],
+      answerPermission: [7, "always"],
+      answerQuestion: [2, undefined],
+      listSessions: [],
+      listPersonas: [],
+      newConversation: ["p", true],
+      openSession: ["s1", false],
+      readHistory: [],
+      appendHistory: ["줄"],
+      listRecentProjects: [],
+      openProject: ["/p"],
+      removeRecentProject: ["/p"],
+      retryApiKey: [],
+      setPanels: [{ personaWidth: 200, personaCollapsed: true }],
+      findInPage: ["찾기", false],
+      stopFindInPage: [],
+    };
+    expect(Object.keys(table).sort()).toEqual([...INVOKE_CHANNELS].sort());
+    for (const name of INVOKE_CHANNELS) {
+      electron.invoke.mockClear();
+      const args = table[name] as unknown[];
+      await (api[name] as (...a: unknown[]) => Promise<unknown>)(...args);
+      expect(electron.invoke).toHaveBeenCalledTimes(1);
+      expect(electron.invoke).toHaveBeenCalledWith(`app:${name}`, ...args);
+    }
   });
 
   it("on은 계약의 메시지만 리스너에 넘기고 구독을 풀 수 있다", () => {
