@@ -26,7 +26,7 @@ export function GeneratedTab({ state, api }: { state: SidePanelState; api: SideF
   }, [api, key]); // paths는 매번 새 배열이라 key(경로를 이은 글)로 비교한다
 
   if (viewing !== undefined) {
-    return <FileViewer api={api} root={state.cwd} path={viewing} openLabel={t("generatedOpen")} onBack={() => setViewing(undefined)} />;
+    return <FileViewer api={api} root={state.root} path={viewing} openLabel={t("generatedOpen")} onBack={() => setViewing(undefined)} />;
   }
   if (items.length === 0) return <p className="side-empty">{t("sideEmpty")}</p>;
 
@@ -38,7 +38,7 @@ export function GeneratedTab({ state, api }: { state: SidePanelState; api: SideF
           <li key={item.path}>
             <button type="button" data-testid="generated-item" className={`side-row${gone ? " missing" : ""}`} disabled={gone}
               onClick={() => setViewing(item.path)}>
-              <span className="side-row-path" data-testid="generated-path">{relativePath(state.cwd, item.path)}</span>
+              <span className="side-row-path" data-testid="generated-path">{relativePath(state.root, item.path)}</span>
               {gone ? <span className="side-row-meta">{t("generatedMissing")}</span> : null}
             </button>
           </li>

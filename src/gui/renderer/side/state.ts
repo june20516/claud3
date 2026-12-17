@@ -23,7 +23,10 @@ export interface AgentView {
 }
 
 export interface SidePanelState {
+  /** 도구 입력의 상대 경로를 풀 기준(세션 cwd) */
   cwd: string;
+  /** 파일 트리·상대 경로 표시 기준(프로젝트 루트, 모르면 cwd) */
+  root: string;
   edits: EditRecord[];
   read: string[];
   generated: { path: string; at: number }[];
@@ -40,13 +43,13 @@ export type SideAction =
   | { type: "created"; toolUseId: string }
   | { type: "plan"; text: string }
   | { type: "reset" }
-  | { type: "cwd"; cwd: string };
+  | { type: "cwd"; cwd: string; root: string };
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write"]);
 const TODO_STATUSES: readonly string[] = ["pending", "in_progress", "done"];
 
-export function initialSideState(cwd: string): SidePanelState {
-  return { cwd, edits: [], read: [], generated: [], todos: [], agents: [], turnOpen: false, createdIds: [] };
+export function initialSideState(cwd: string, root: string = cwd): SidePanelState {
+  return { cwd, root, edits: [], read: [], generated: [], todos: [], agents: [], turnOpen: false, createdIds: [] };
 }
 
 /** 순수 문자열로 경로를 정리한다(renderer는 node:path를 쓸 수 없다). */
@@ -165,8 +168,8 @@ function parseTodos(input: unknown): SidePanelState["todos"] | undefined {
 }
 
 /** 기록 항목에서 상태를 다시 만든다. 서브에이전트 목록은 만들지 않는다. */
-function fromHistory(cwd: string, entries: RecordEntry[]): SidePanelState {
-  let state = initialSideState(cwd);
+function fromHistory(cwd: string, root: string, entries: RecordEntry[]): SidePanelState {
+  let state = initialSideState(cwd, root);
   const failed = new Set<string>();
   const seen = new Set<string>();
   let todos: SidePanelState["todos"] = [];
@@ -253,7 +256,7 @@ function reduceEvent(state: SidePanelState, event: HarnessEvent, at: number): Si
         agents: state.agents.map((a) => (a.status === "running" ? { ...a, status: "done", endedAt: at } : a)),
       };
     case "history":
-      return fromHistory(state.cwd, event.entries);
+      return fromHistory(state.cwd, state.root, event.entries);
     default:
       return state;
   }
@@ -275,9 +278,9 @@ export function reduceSide(state: SidePanelState, action: SideAction): SidePanel
     case "plan":
       return { ...state, plan: action.text };
     case "reset":
-      return initialSideState(state.cwd);
+      return initialSideState(state.cwd, state.root);
     case "cwd":
-      return { ...state, cwd: action.cwd };
+      return { ...state, cwd: action.cwd, root: action.root };
   }
 }
 

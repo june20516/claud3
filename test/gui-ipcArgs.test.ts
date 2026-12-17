@@ -15,7 +15,7 @@ import {
   parseSendArgs,
   parseStringArg,
 } from "../src/gui/main/ipcArgs.js";
-import { defaultPanels } from "../src/gui/shared/ipc.js";
+import { CREDIT_MAX_USD, defaultPanels } from "../src/gui/shared/ipc.js";
 
 describe("IPC 인자 좁히기", () => {
   it("parseSendArgs", () => {
@@ -104,6 +104,10 @@ describe("IPC 인자 좁히기", () => {
     expect(parseUsdArg([-1])).toBeUndefined();
     expect(parseUsdArg([Number.POSITIVE_INFINITY])).toBeUndefined();
     expect(parseUsdArg(["1"])).toBeUndefined();
+    // 화면 시트와 같은 상한(CREDIT_MAX_USD)을 main도 지킨다
+    expect(CREDIT_MAX_USD).toBe(1_000_000);
+    expect(parseUsdArg([CREDIT_MAX_USD])).toBe(CREDIT_MAX_USD);
+    expect(parseUsdArg([CREDIT_MAX_USD + 0.01])).toBeUndefined();
   });
 
   it("parseFindArgs", () => {

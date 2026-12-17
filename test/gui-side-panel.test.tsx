@@ -296,6 +296,16 @@ describe("ChatWindow 보조 패널", () => {
     expect(api.listDir).toHaveBeenCalledWith("/p");
   });
 
+  it("window:state의 projectRoot가 cwd와 다르면 파일 탭은 projectRoot를 읽고, diff 경로도 그 기준이다", async () => {
+    const api = setup({ ...defaultPanels(), sideTab: "files" });
+    api.emit({ channel: "window:state", state: { ...baseState, cwd: "/p/sub", projectRoot: "/p" } });
+    await act(async () => {});
+    expect(api.listDir).toHaveBeenLastCalledWith("/p");
+    event(api, { type: "tool_start", toolUseId: "t1", name: "Edit", summary: "a.ts", input: { file_path: "a.ts", old_string: "a", new_string: "b" } });
+    fireEvent.click(screen.getByRole("button", { name: t("toolOpenDiff") }));
+    expect(within(screen.getByTestId("side-panel")).getByTestId("diff-file-path").textContent).toBe("sub/a.ts");
+  });
+
   it("수정 도구가 아니면 diff 보기가 없다", () => {
     const api = setup();
     event(api, { type: "tool_start", toolUseId: "t1", name: "Bash", summary: "ls", input: { command: "ls" } });

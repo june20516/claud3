@@ -136,7 +136,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const [sideRequest, setSideRequest] = useState<SideOpenRequest | undefined>(undefined);
   /** main이 보낸 비용 요약(상태 줄·요약 탭) */
   const [costBrief, setCostBrief] = useState<CostBrief | undefined>(undefined);
-  /** turn_result마다 늘려 열린 비용 탭이 집계를 다시 부르게 한다 */
+  /** cost:summary(main이 기록을 마친 뒤 보냄)·reset마다 늘려 열린 비용 탭이 집계를 다시 부르게 한다 */
   const [costTick, setCostTick] = useState(0);
 
   // 메시지가 같은 틱에 이어 와도 최신 값을 보게 바로 바꾸는 사본
@@ -144,7 +144,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const queuedRef = useRef<Queued | undefined>(undefined);
   const panelsRef = useRef<PanelsState>(DEFAULT_PANELS);
   const dragging = useRef(false);
-  const sideCwd = useRef("");
+  /** 보조 상태에 마지막으로 넘긴 cwd·루트(바뀔 때만 넘긴다) */
+  const sideCwd = useRef({ cwd: "", root: "" });
   const inputArea = useRef<HTMLDivElement>(null);
   const chatMain = useRef<HTMLDivElement>(null);
 
@@ -355,7 +356,6 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "session:event": {
         dispatchChat({ type: "event", event: message.event });
         dispatchSide({ type: "event", event: message.event, at: Date.now() });
-        if (message.event.type === "turn_result") setCostTick((tick) => tick + 1);
         const waiting = queuedRef.current;
         if (message.event.type === "turn_result" && waiting !== undefined) {
           commitQueued(undefined);
@@ -385,13 +385,16 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "command:print":
         dispatchChat({ type: "print", text: message.text });
         return;
-      case "window:state":
+      case "window:state": {
         setWindowState(message.state);
-        if (message.state.cwd !== sideCwd.current) {
-          sideCwd.current = message.state.cwd;
-          dispatchSide({ type: "cwd", cwd: message.state.cwd });
+        // 루트를 아직 모르면 cwd로 대체한다
+        const next = { cwd: message.state.cwd, root: message.state.projectRoot ?? message.state.cwd };
+        if (next.cwd !== sideCwd.current.cwd || next.root !== sideCwd.current.root) {
+          sideCwd.current = next;
+          dispatchSide({ type: "cwd", ...next });
         }
         return;
+      }
       case "tool:created":
         dispatchSide({ type: "created", toolUseId: message.toolUseId });
         return;
@@ -421,6 +424,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
         return;
       case "cost:summary":
         setCostBrief(message.cost);
+        // 상태 줄과 같은 때 다시 읽어 비용 탭이 같은 기록을 본다
+        setCostTick((tick) => tick + 1);
         return;
       case "conversation:resent":
         // 교체 중 보낸 말은 새 대화에 남는다

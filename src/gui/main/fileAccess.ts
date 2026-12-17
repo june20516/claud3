@@ -24,7 +24,7 @@ const IMAGE_TYPES: Record<string, string> = {
 const EXECUTABLE_EXTENSIONS = new Set([
   "app", "command", "terminal", "tool", "sh", "bash", "zsh", "csh", "ksh",
   "pkg", "mpkg", "dmg", "scpt", "scptd", "applescript", "workflow", "action", "jar",
-  "webloc", "inetloc", "fileloc",
+  "webloc", "inetloc", "fileloc", "py", "pyw",
 ]);
 
 export interface FileShell {

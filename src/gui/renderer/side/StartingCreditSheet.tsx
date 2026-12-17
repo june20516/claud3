@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { CREDIT_MAX_USD } from "../../shared/ipc.js";
 import { t } from "../messages.js";
 import { isComposing } from "../sheets/keys.js";
 
@@ -12,9 +13,6 @@ export interface StartingCreditSheetProps {
   onSaved(): void;
   onCancel(): void;
 }
-
-/** 시작 잔액 상한(달러) */
-export const CREDIT_MAX_USD = 1_000_000;
 
 /** 받는 모양: 0 이상의 십진수, 소수 둘째 자리까지(지수·16진수·부호·쉼표는 받지 않는다) */
 const CREDIT_PATTERN = /^\d+(\.\d{1,2})?$/;

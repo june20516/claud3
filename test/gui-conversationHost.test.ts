@@ -192,6 +192,8 @@ async function setup(options: FakeOptions = {}) {
       return { ok: true, conversation: fake.conversation };
     },
     readWorkspace: async () => ({ directory: "~/proj", branch: "main" }),
+    // 파일 접근과 같은 findProjectRoot 결과(시험은 cwd 위 폴더)
+    projectRoot: async () => "/work",
     showThinking: () => true,
     actions,
     cost,
@@ -235,6 +237,18 @@ describe("createConversationHost", () => {
     const state = ctx.of("window:state").at(-1)?.state;
     expect(state).toMatchObject({ windowId: 7, cwd: "/work/proj", cwdLabel: "~/proj", branch: "main", model: "claude-test" });
     expect(state?.persona.name).toBe("rapi");
+  });
+
+  it("window:state에 프로젝트 루트(projectRoot)를 싣고, 읽지 못하면 싣지 않는다(화면은 cwd로 대체)", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    expect(ctx.of("window:state").at(-1)?.state.projectRoot).toBe("/work");
+    const failing = createConversationHost({ ...ctx.deps, projectRoot: async () => { throw new Error("x"); } });
+    const before = ctx.of("window:state").length;
+    await failing.start();
+    const states = ctx.of("window:state").slice(before);
+    expect(states.length).toBeGreaterThan(0);
+    expect(states.every((message) => message.state.projectRoot === undefined)).toBe(true);
   });
 
   it("성장 질문 창을 묶는다(source ask_user)", async () => {
@@ -792,6 +806,17 @@ describe("생성물 판정", () => {
 describe("비용 요약 알림", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("새 호스트가 start(resume)로 세션을 열면 그 세션 합계로 cost:summary를 보낸다(reset 뒤 상태 줄을 채움)", async () => {
+    const ctx = await setup();
+    await ctx.host.start("abc");
+    await vi.waitFor(() => expect(ctx.of("cost:summary").length).toBeGreaterThan(0));
+    const resetAt = ctx.messages.findIndex((message) => message.channel === "conversation:reset");
+    const summaryAt = ctx.messages.findIndex((message) => message.channel === "cost:summary");
+    expect(summaryAt).toBeGreaterThan(resetAt);
+    expect(ctx.cost.brief).toHaveBeenLastCalledWith("s1");
+    expect(ctx.of("cost:summary").at(-1)?.cost.sessionUsd).toBe(0.42);
   });
 
   it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {

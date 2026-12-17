@@ -169,7 +169,19 @@ describe("FilesTab", () => {
     expect(listDir).toHaveBeenCalledTimes(3);
   });
 
-  it("cwd가 바뀐 뒤 늦게 온 옛 목록은 버린다", async () => {
+  it("루트가 cwd 위 프로젝트 루트면 그 루트를 읽고, 본 파일만 트리도 루트 기준(루트 밖만 뺌)", async () => {
+    const api = fakeApi();
+    const state = { ...initialSideState("/p/sub", "/p"), read: ["/p/top.ts", "/p/sub/a.ts", "/other/x.ts"] };
+    render(<FilesTab state={state} api={api} />);
+    await act(async () => {});
+    expect(api.listDir).toHaveBeenCalledWith("/p");
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByText("top.ts")).toBeTruthy();
+    expect(screen.getByText("sub")).toBeTruthy();
+    expect(screen.queryByText("x.ts")).toBeNull();
+  });
+
+  it("루트가 바뀐 뒤 늦게 온 옛 목록은 버린다", async () => {
     let resolveOld: (value: DirListing) => void = () => undefined;
     let first = true;
     const listDir = vi.fn((path: string): Promise<DirListing> => {
@@ -181,7 +193,7 @@ describe("FilesTab", () => {
     });
     const api = fakeApi({ listDir });
     const { rerender } = render(<FilesTab state={stateWith({})} api={api} />);
-    rerender(<FilesTab state={{ ...stateWith({}), cwd: "/q" }} api={api} />);
+    rerender(<FilesTab state={{ ...stateWith({}), root: "/q" }} api={api} />);
     rerender(<FilesTab state={stateWith({})} api={api} />);
     await screen.findByText("new.ts");
     await act(async () => { resolveOld(listing([{ name: "old.ts", isDir: false }], "/p")); });

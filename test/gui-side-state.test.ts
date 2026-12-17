@@ -170,14 +170,21 @@ describe("sidePanelState", () => {
     expect(s.todos).toEqual([{ text: "b", status: "done" }]);
   });
 
-  it("reset은 cwd만 두고 비우고, cwd는 cwd만 바꾼다", () => {
+  it("reset은 cwd·root만 두고 비우고, cwd는 cwd·root만 바꾼다", () => {
     const s = run([
       ev(toolStart("a", "Read", { file_path: "/p/a.ts" })),
-      { type: "cwd", cwd: "/q" },
+      { type: "cwd", cwd: "/q/sub", root: "/q" },
     ]);
-    expect(s.cwd).toBe("/q");
+    expect(s.cwd).toBe("/q/sub");
+    expect(s.root).toBe("/q");
     expect(s.read).toHaveLength(1);
-    expect(reduceSide(s, { type: "reset" })).toEqual(initialSideState("/q"));
+    expect(reduceSide(s, { type: "reset" })).toEqual(initialSideState("/q/sub", "/q"));
+  });
+
+  it("root를 주지 않으면 cwd를 루트로 쓴다. 도구의 상대 경로는 루트가 아니라 cwd 기준이다", () => {
+    expect(initialSideState("/p").root).toBe("/p");
+    const s = run([ev(toolStart("a", "Write", { file_path: "x.ts", content: "x" }))], initialSideState("/p/sub", "/p"));
+    expect(s.edits[0]?.path).toBe("/p/sub/x.ts");
   });
 
   it("실패한 Write는 같은 경로의 앞선 성공 생성물을 지우지 않는다", () => {

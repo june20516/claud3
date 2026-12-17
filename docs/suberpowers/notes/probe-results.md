@@ -211,11 +211,13 @@ GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratc
 ### Write의 `tool_start`가 도구 실행 전에 화면까지 오는지 (spec 13절)
 
 - 한 일: 실제 API를 부르지 않고(크레딧을 쓰는 확인이라) 코드와 앞 probe의 기록을 근거로 확인했다.
-- 근거 1: `src/runner/claudeSdk/events.ts`는 SDK `assistant` 메시지의 `tool_use` 블록을 `tool_start`로(249행), `user` 메시지의 `tool_result` 블록을 `tool_end`로 바꾼다(275행). 도구 호출은 모델이 `tool_use`를 담은 `assistant` 메시지를 다 낸 뒤에야 SDK가 실행하므로, `tool_start`는 그 도구가 실행되기 전에 만들어진다. 같은 도구의 `tool_result`는 실행이 끝난 뒤의 `user` 메시지로만 온다.
-- 근거 2: 경계 probe Step 3에서 `assistant`(`tool_use`)와 `user`(`tool_result`)가 따로 오는 것을 봤다.
-- 화면까지의 순서: GUI 호스트(`conversationHost.ts`의 `handleEvent`)는 이벤트를 받으면 `noteCreated`가 먼저 파일 유무를 동기로 확인해 `tool:created`를 보내고 그 다음에 `session:event`를 보낸다. 같은 이벤트 안에서 일어나는 일이라 파일 확인은 그 도구가 실행되기 전이다.
-- 결론: 성공으로 본다. D3(Write의 `tool_start` 때 파일이 없던 것이 생성물)를 그대로 쓴다. `PreToolUse` 훅 지점으로 바꿀 필요는 없다.
-- 남은 확인: 실제 앱에서 새 파일을 만든 Write가 생성물 탭에 보이는지는 아래 사용자 확인 목록에 있다. 실제로 `tool_start`가 실행 전에 오는지는 이 확인이 간접으로 보여 준다(순서가 틀리면 파일이 이미 있어 생성물로 잡히지 않는다).
+- 근거 1: `src/runner/claudeSdk/events.ts`는 SDK `assistant` 메시지의 `tool_use` 블록을 `tool_start`로(249행), `user` 메시지의 `tool_result` 블록을 `tool_end`로 바꾼다(275행). 도구 호출은 모델이 `tool_use`를 담은 `assistant` 메시지를 다 낸 뒤에야 SDK 하위 프로세스가 실행한다.
+- 하지만 이것만으로는 순서가 보장되지 않는다. 하위 프로세스는 `assistant` 메시지를 내보낸 뒤 Node 쪽을 기다리지 않고 도구를 실행할 수 있고, Node가 그 메시지를 언제 꺼내 처리하는지(`runner.ts` 361행의 `for await`)도 보장되지 않는다. 그래서 "도구 실행 전에 처리된다"를 이 근거로 성공이라 말할 수는 없다.
+- 근거 2: 순서를 지켜 주는 것은 하네스가 거는 `PreToolUse` 훅 왕복이다. SDK 실행기는 연결마다 `createSdkHooks`(`src/runner/claudeSdk/hooks.ts` 197행, `HOOK_POINTS`에 `PreToolUse` 포함)로 만든 훅을 SDK 옵션 `hooks`에 넣는다(`src/runner/claudeSdk/runner.ts` 313·334행). 하위 프로세스는 도구를 실행하기 전에 이 훅을 Node로 보내 답을 기다리므로, 도구 실행 전에 한 번은 Node(하네스 세션의 `callbacks.hook`, `src/harness/session.ts` 561행)로 돌아온다. `assistant` 메시지는 같은 출력 줄에서 훅 요청보다 먼저 오고, 훅 처리는 분배기에서 여러 번 await을 거치므로, 그사이 `for await`가 `assistant` 메시지를 꺼내 `tool_start`를 낼 기회가 있다.
+- 다만 이 왕복도 "훅 답을 보내기 전에 반드시 `tool_start`를 처리한다"를 코드로 묶어 두지는 않았다(훅 처리기가 `tool_start`를 기다리지 않는다). 그래서 실제 앱에서 확인해야 한다.
+- 근거 3: 경계 probe Step 3에서 `assistant`(`tool_use`)와 `user`(`tool_result`)가 따로 오는 것을 봤다.
+- 화면까지의 순서: GUI 호스트(`conversationHost.ts`의 `handleEvent`)는 이벤트를 받으면 `noteCreated`가 먼저 파일 유무를 동기로 확인해 `tool:created`를 보내고 그 다음에 `session:event`를 보낸다. `tool_start`가 도구 실행 전에 처리되기만 하면 파일 확인도 실행 전이다.
+- 결론: 근거만 정리했고, 실제 확인은 기다리는 중이다(아래 사용자 확인 목록의 생성물 항목). 그때까지 D3(Write의 `tool_start` 때 파일이 없던 것이 생성물)를 그대로 쓴다. 실제 앱에서 새 파일을 만든 Write가 생성물로 잡히지 않는 일이 보이면, `PreToolUse` 훅 지점에서 파일 유무를 확인하도록 바꾼다(순서가 틀리면 파일이 이미 있어 생성물로 잡히지 않는다).
 
 ## spec 3b-1 사용자 확인 (보조 패널·비용·SD 작업장·떠 있는 초상화)
 

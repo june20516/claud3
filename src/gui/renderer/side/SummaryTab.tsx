@@ -50,7 +50,7 @@ function blockBody(id: SummaryBlockId, state: SidePanelState, cost: CostBrief | 
           <p className="summary-line">{t("summaryDiffCount", { count: files.length })}</p>
           {files.slice(0, RECENT_COUNT).map((file) => (
             <div key={file.path} className="summary-row" data-testid="summary-row">
-              <span className="side-row-path">{relativePath(state.cwd, file.path)}</span>
+              <span className="side-row-path">{relativePath(state.root, file.path)}</span>
               <span className="side-row-meta">{t("diffAdded", { added: file.added, removed: file.removed })}</span>
             </div>
           ))}
@@ -94,7 +94,7 @@ function blockBody(id: SummaryBlockId, state: SidePanelState, cost: CostBrief | 
           <p className="summary-line">{t("summaryGeneratedCount", { count: state.generated.length })}</p>
           {recent.map((item) => (
             <div key={item.path} className="summary-row" data-testid="summary-row">
-              <span className="side-row-path">{relativePath(state.cwd, item.path)}</span>
+              <span className="side-row-path">{relativePath(state.root, item.path)}</span>
             </div>
           ))}
         </>

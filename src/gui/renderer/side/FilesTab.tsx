@@ -22,7 +22,7 @@ interface FilesTabProps {
 
 /** 파일 탭: 프로젝트 폴더 트리(펼칠 때 읽음), 읽음·고침 점, "이 세션에서 본 파일만", 누르면 읽기 전용 보기 */
 export function FilesTab({ state, api, request }: FilesTabProps) {
-  const root = state.cwd;
+  const root = state.root;
   const [listings, setListings] = useState<Record<string, Listing>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [touchedOnly, setTouchedOnly] = useState(false);
@@ -49,7 +49,7 @@ export function FilesTab({ state, api, request }: FilesTabProps) {
     api.listDir(dir).then(put, () => put({ error: "unreadable" }));
   };
 
-  // 루트는 탭을 열 때(또는 cwd가 바뀌면) 한 번 읽는다
+  // 루트는 탭을 열 때(또는 루트가 바뀌면) 한 번 읽는다
   useEffect(() => {
     generation.current += 1;
     setListings({});

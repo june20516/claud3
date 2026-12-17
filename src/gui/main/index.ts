@@ -317,6 +317,7 @@ function makeHost(window: BrowserWindow, cwd: string, persona: string, appServic
     },
     open: openConversation,
     readWorkspace: () => readWorkspaceInfo({ cwd }),
+    projectRoot: () => projectRootOf(cwd),
     showThinking: () => showThinking,
     nextRequestId: () => ++lastRequestId,
     cost: { brief: (sessionId) => costReader.brief(sessionId), subscribe: onUsageCall },
@@ -396,11 +397,13 @@ async function openChatWindow(params: { cwd: string; persona: string; resume?: s
   startHost(entry, params.resume);
 }
 
+/** 파일 접근과 화면(WindowState.projectRoot)이 함께 쓰는 루트. 찾지 못하면 cwd를 루트로 본다 */
+function projectRootOf(cwd: string): Promise<string> {
+  return findProjectRoot(cwd).catch(() => cwd);
+}
+
 function projectFiles(cwd: string): Promise<FileAccess> {
-  // 루트를 찾지 못하면 cwd를 루트로 본다
-  return findProjectRoot(cwd)
-    .catch(() => cwd)
-    .then((root) => createFileAccess({ root, shell }));
+  return projectRootOf(cwd).then((root) => createFileAccess({ root, shell }));
 }
 
 /** 창 닫기: 호스트를 닫은 뒤 창을 없앤다. 남은 대화 창이 없으면 시작 창 */

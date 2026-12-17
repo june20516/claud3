@@ -28,6 +28,8 @@ export interface ConversationHostDeps {
   /** 테스트 주입 */
   open: typeof openConversation;
   readWorkspace(): Promise<WorkspaceInfo>;
+  /** 파일 접근의 루트와 같은 프로젝트 루트(findProjectRoot). 화면의 파일 트리·상대 경로 기준 */
+  projectRoot(): Promise<string>;
   showThinking(): boolean;
   /** 세션을 바꾸는 명령·시트 동작은 창 쪽이 처리한다 */
   actions: {
@@ -104,6 +106,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let phase: ScreenPhase = "loading";
   let errorMessage: string | undefined;
   let workspace: WorkspaceInfo | undefined;
+  let projectRoot: string | undefined;
   let latestAction: string | undefined;
   let lastModel: string | undefined;
   /** 시작 질문이 끝났는지. 그 전의 입력은 받지 않는다(화면도 입력창을 막는다) */
@@ -154,6 +157,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       windowId: deps.windowId,
       cwd,
       cwdLabel: workspace?.directory ?? cwd,
+      ...(projectRoot === undefined ? {} : { projectRoot }),
       persona: display(),
       mode: session?.currentPermissionMode ?? initialMode,
       phase,
@@ -176,6 +180,15 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   function setPhase(next: ScreenPhase): void {
     phase = next;
     postState();
+  }
+
+  /** 한 번만 읽는다. 읽지 못하면 비워 두고 화면이 cwd로 대체한다 */
+  async function readProjectRoot(): Promise<void> {
+    try {
+      projectRoot = await deps.projectRoot();
+    } catch {
+      projectRoot = undefined;
+    }
   }
 
   async function refreshWorkspace(): Promise<void> {
@@ -423,7 +436,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       void services.migration.done.then(() => {
         if (!closed) postState();
       });
-      await refreshWorkspace();
+      await Promise.all([refreshWorkspace(), readProjectRoot()]);
       if (closed) return;
       postPersona();
       setPhase("startup");
@@ -439,6 +452,8 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         },
       });
       if (closed) return;
+      // conversation:reset으로 화면이 비용 요약을 비웠다. 세션 id가 정해졌으니 그 세션 합계를 다시 보낸다
+      void postCostSummary();
       setPhase(opened.session.hasRecord || sentInput ? "chat" : "empty");
       // 터미널 chooseStartupCommand와 같다: 답할 사람이 있고(GUI는 늘) 대기 제안이 있으면 검토를 띄운다.
       // 터미널의 시작 /resume 고르기에 해당하는 것은 GUI에 없다(resume id로 여는 것은 미루지 않는다).

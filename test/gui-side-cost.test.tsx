@@ -76,10 +76,10 @@ describe("CostTab", () => {
 
   it("기록을 읽지 못했으면 위에 알린다", async () => {
     await renderTab(costApi({ costDetail: vi.fn(async () => detail({ readFailed: true })) }));
-    expect(screen.getByText("기록을 읽지 못했어요 — 이 세션 합계만 보여요")).toBeTruthy();
+    expect(screen.getByText("기록을 읽지 못했어요 — 금액이 실제보다 적게 보일 수 있어요")).toBeTruthy();
     cleanup();
     await renderTab(costApi());
-    expect(screen.queryByText("기록을 읽지 못했어요 — 이 세션 합계만 보여요")).toBeNull();
+    expect(screen.queryByText("기록을 읽지 못했어요 — 금액이 실제보다 적게 보일 수 있어요")).toBeNull();
   });
 
   it("턴이 없으면 목록 자리에 아직 없어요", async () => {
@@ -299,7 +299,7 @@ describe("StartingCreditSheet", () => {
   });
 });
 
-// ChatWindow에 이은 경로: 상태 줄 → 비용 탭, cost:summary, turn_result 때 다시 부르기
+// ChatWindow에 이은 경로: 상태 줄 → 비용 탭, cost:summary 때 다시 부르기
 
 const baseState: WindowState = {
   windowId: 1, cwd: "/p", cwdLabel: "~/p",
@@ -384,24 +384,36 @@ describe("ChatWindow 비용", () => {
     const api = await setupWindow("cost");
     expect(api.costDetail).toHaveBeenCalledTimes(1);
     api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } });
+    await act(async () => {});
+    // 열린 탭은 cost:summary로 한 번 다시 읽었다
+    expect(api.costDetail).toHaveBeenCalledTimes(2);
     api.emit({ channel: "conversation:reset" });
     await act(async () => {});
     const status = screen.getByTestId("status-cost");
     expect(status.textContent).toBe("≈ $0.00 ▸");
     expect(status.getAttribute("title")).toBeNull();
-    expect(api.costDetail).toHaveBeenCalledTimes(2);
+    expect(api.costDetail).toHaveBeenCalledTimes(3);
   });
 
-  it("비용 탭이 열려 있을 때만 turn_result 뒤 costDetail을 다시 부른다", async () => {
+  it("비용 탭이 열려 있을 때만 cost:summary 뒤 costDetail을 다시 부른다", async () => {
+    const summary = { channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } } as const;
     const closed = await setupWindow("summary");
-    closed.emit({ channel: "session:event", event: turnResult });
+    closed.emit(summary);
     await act(async () => {});
     expect(closed.costDetail).not.toHaveBeenCalled();
     cleanup();
     const open = await setupWindow("cost");
     expect(open.costDetail).toHaveBeenCalledTimes(1);
-    open.emit({ channel: "session:event", event: turnResult });
+    open.emit(summary);
     await act(async () => {});
     expect(open.costDetail).toHaveBeenCalledTimes(2);
+  });
+
+  it("turn_result만으로는 열린 비용 탭이 다시 읽지 않는다(기록이 끝난 뒤 오는 cost:summary를 기다림)", async () => {
+    const api = await setupWindow("cost");
+    expect(api.costDetail).toHaveBeenCalledTimes(1);
+    api.emit({ channel: "session:event", event: turnResult });
+    await act(async () => {});
+    expect(api.costDetail).toHaveBeenCalledTimes(1);
   });
 });

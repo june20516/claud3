@@ -48,7 +48,7 @@ export function DiffTab({ state, request }: { state: SidePanelState; request?: S
           <li key={file.path}>
             <button type="button" className="side-row" data-testid="diff-file" aria-current={file.path === path}
               onClick={() => setSelection({ path: file.path })}>
-              <span className="side-row-path" data-testid="diff-file-path">{relativePath(state.cwd, file.path)}</span>
+              <span className="side-row-path" data-testid="diff-file-path">{relativePath(state.root, file.path)}</span>
               <span className="side-row-meta">{t("diffEditCount", { count: file.count })}</span>
               <span className="side-row-meta">{t("diffAdded", { added: file.added, removed: file.removed })}</span>
             </button>

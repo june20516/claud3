@@ -164,7 +164,7 @@ export const M = {
   costToday: "오늘 {amount}",
   costMonth: "이번 달 {amount}",
   costConfirmLater: "확정 금액 맞추기는 다음 단계에서 설정과 함께 열려요",
-  costReadFailed: "기록을 읽지 못했어요 — 이 세션 합계만 보여요",
+  costReadFailed: "기록을 읽지 못했어요 — 금액이 실제보다 적게 보일 수 있어요",
   costLoadFailed: "비용 기록을 불러오지 못했어요",
   costLoading: "비용 기록을 불러오는 중이에요",
   costBalanceTitle: "잔액",

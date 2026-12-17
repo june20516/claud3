@@ -4,7 +4,7 @@ import { isRecord } from "../../harness/guards.js";
 import type { PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
 import { parsePermissionMode } from "../../permissionModes.js";
-import { SIDE_TABS, isPositiveNumber, isRatio, mergeSummaryBlocks, type PanelsState } from "../shared/ipc.js";
+import { CREDIT_MAX_USD, SIDE_TABS, isPositiveNumber, isRatio, mergeSummaryBlocks, type PanelsState } from "../shared/ipc.js";
 
 const DECISIONS: readonly PermissionDecision[] = ["allow", "deny", "always", "allowAcceptEdits"];
 
@@ -121,7 +121,8 @@ export function parsePathsArg(args: unknown[]): string[] | undefined {
 /** 금액: 유한한 0 이상 */
 export function parseUsdArg(args: unknown[]): number | undefined {
   const [usd] = args;
-  return typeof usd === "number" && Number.isFinite(usd) && usd >= 0 ? usd : undefined;
+  // 화면 시트와 같은 상한을 main에서도 지킨다
+  return typeof usd === "number" && Number.isFinite(usd) && usd >= 0 && usd <= CREDIT_MAX_USD ? usd : undefined;
 }
 
 export function parseFindArgs(args: unknown[]): { text: string; forward: boolean } | undefined {

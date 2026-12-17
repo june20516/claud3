@@ -8,7 +8,7 @@ import { relativePath } from "./fileTree.js";
 
 export interface FileViewerProps {
   api: SideFileApi;
-  /** 상대 경로를 보일 기준(세션 cwd) */
+  /** 상대 경로를 보일 기준(프로젝트 루트) */
   root: string;
   path: string;
   /** 머리의 기본 앱 열기 문구. 생성물 탭은 "열기" */

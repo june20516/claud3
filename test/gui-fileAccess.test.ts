@@ -108,6 +108,18 @@ describe("createFileAccess", () => {
     expect(shell.openPath).toHaveBeenCalledWith(join(realRoot, "plain"));
   });
 
+  it("실행 비트가 없어도 .py·.pyw(Python Launcher로 실행됨)는 열지 않고 Finder에서 보인다", async () => {
+    writeFileSync(join(root, "a.py"), "print(1)\n");
+    writeFileSync(join(root, "b.PYW"), "print(1)\n");
+    const shell = fakeShell();
+    const files = createFileAccess({ root, checkIgnored: noIgnore, shell });
+    const realRoot = realpathSync(root);
+    expect(await files.openPath(join(root, "a.py"))).toBe(true);
+    expect(await files.openPath(join(root, "b.PYW"))).toBe(true);
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(shell.showItemInFolder.mock.calls.map(([path]) => path)).toEqual([join(realRoot, "a.py"), join(realRoot, "b.PYW")]);
+  });
+
   it("FIFO는 열기 전에 걸러 멈추지 않는다", async () => {
     const fifo = join(root, "pipe");
     execFileSync("mkfifo", [fifo]);
