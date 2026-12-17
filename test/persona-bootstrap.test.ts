@@ -50,7 +50,6 @@ function clientAnswering(answer: (request: StructuredRequest) => unknown): Model
 function deps(dir: string) {
   return {
     modelClient: unusedClient,
-    onCost: () => {},
     onWarning: () => {},
     dir,
     readEntries: async () => [],

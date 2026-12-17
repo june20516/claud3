@@ -1,4 +1,3 @@
-import { ModelCallError } from "../harness/model/client.js";
 import type { ModelClient } from "../harness/model/client.js";
 import type { LearnedReaction, MoodEvent, MoodState } from "./mood.js";
 import { DIRECTIONS } from "./profile.js";
@@ -189,38 +188,26 @@ function parseJudgeOutput(output: unknown): { stress: number; dopamine: number; 
   return { stress: clampReaction(stress), dopamine: clampReaction(dopamine), note: typeof note === "string" ? note : "" };
 }
 
-/**
- * Haiku 한 번으로 묻고 구조화 출력을 돌려준다.
- * 실패해도 쓴 비용은 기록한다. 실패한 판단은 기억하지 않아 다음에 다시 판단하므로 빠뜨리면 계속 샌다.
- */
+/** Haiku 한 번으로 묻고 구조화 출력을 돌려준다. 비용은 모델 호출 기록 래퍼가 성공·실패 모두 기록한다. */
 async function askHaiku(
   modelClient: ModelClient,
-  onCost: (usd: number) => void,
   request: { prompt: string; schema: Record<string, unknown>; signal: AbortSignal; purpose: "toneJudge" | "reactionJudge" },
 ): Promise<unknown> {
-  try {
-    const result = await modelClient.structured({
-      model: JUDGE_MODEL,
-      prompt: request.prompt,
-      schema: request.schema,
-      maxTokens: JUDGE_MAX_TOKENS,
-      purpose: request.purpose,
-      signal: request.signal,
-    });
-    onCost(result.costUsd);
-    return result.value;
-  } catch (error) {
-    if (error instanceof ModelCallError) {
-      onCost(error.costUsd);
-    }
-    throw error;
-  }
+  const result = await modelClient.structured({
+    model: JUDGE_MODEL,
+    prompt: request.prompt,
+    schema: request.schema,
+    maxTokens: JUDGE_MAX_TOKENS,
+    purpose: request.purpose,
+    signal: request.signal,
+  });
+  return result.value;
 }
 
 /** Haiku 한 번으로 반응을 판단한다. */
-export function createReactionJudge(modelClient: ModelClient, onCost: (usd: number) => void): ReactionJudge {
+export function createReactionJudge(modelClient: ModelClient): ReactionJudge {
   return async ({ profile, state, action, signal }) => {
-    const output = await askHaiku(modelClient, onCost, {
+    const output = await askHaiku(modelClient, {
       prompt: buildJudgePrompt(profile, state, action),
       schema: REACTION_SCHEMA,
       signal,
@@ -330,9 +317,9 @@ function parseToneOutput(output: unknown, candidates: ToneCandidates): ToneVerdi
 }
 
 /** Haiku 한 번으로 칭찬·욕의 대상을 판단한다. */
-export function createToneJudge(modelClient: ModelClient, onCost: (usd: number) => void): ToneJudge {
+export function createToneJudge(modelClient: ModelClient): ToneJudge {
   return async ({ profile, prompt, recentPrompts, candidates, signal }) => {
-    const output = await askHaiku(modelClient, onCost, {
+    const output = await askHaiku(modelClient, {
       prompt: buildTonePrompt(profile, prompt, recentPrompts, candidates),
       schema: toneSchema(candidates),
       signal,

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ModelCallError } from "../harness/model/client.js";
 import type { ModelClient } from "../harness/model/client.js";
 import { WEB_SEARCH_USD_PER_REQUEST, estimateCostUsd } from "../harness/pricing.js";
-import type { RunnerEvent, TokenUsage } from "../harness/events.js";
+import type { RunnerEvent, TokenUsage, UsageByModel } from "../harness/events.js";
 import type { Runner, ToolPermissionDecision } from "../harness/runner.js";
 import { createSubmitResearchTool } from "../harness/tools.js";
 import type { UserQuestion, UserQuestionAnswers, UserQuestionPrompter } from "../harness/prompts.js";
@@ -25,7 +25,8 @@ export interface PersonaCreateDeps {
   runner: Runner;
   /** 도구 없는 구조화 호출(생성 단계) */
   modelClient: ModelClient;
-  onCost: (usd: number) => void;
+  /** 조사 세션 사용량 보고: 끝난 턴마다 한 번, 끝날 때 아직 보고하지 않은 진행 중 사용량이 있으면 한 번 */
+  onResearchCost: (models: UsageByModel, usd: number) => void;
   clock: () => Date;
   /** 인격 디렉터리. 기본값은 personasDir(). */
   dir?: string;
@@ -359,8 +360,28 @@ export async function researchPersona(
   let settledUsd = 0;
   /** 진행 중인 턴의 마지막 토큰 사용량 */
   let liveUsage: TokenUsage | undefined;
+  /** 마지막으로 본 턴의 모델. 진행 중 턴의 가격 어림에 쓴다(아직 하나도 없으면 Opus 5.5) */
+  let lastModel = "claude-opus-5-5";
+  /** 이미 보고한 웹 검색 요청 수 */
+  let reportedSearches = 0;
   const estimatedUsd = (): number =>
-    settledUsd + (liveUsage === undefined ? 0 : estimateCostUsd("claude-opus-5-5", liveUsage)) + searches * WEB_SEARCH_USD_PER_REQUEST;
+    settledUsd + (liveUsage === undefined ? 0 : estimateCostUsd(lastModel, liveUsage)) + searches * WEB_SEARCH_USD_PER_REQUEST;
+  /** 보고하지 않은 웹 검색과 함께 `usage`(없으면 토큰 0)를 한 번 보고한다 */
+  const report = (model: string, usage: TokenUsage | undefined): void => {
+    const newSearches = searches - reportedSearches;
+    if (usage === undefined && newSearches === 0) {
+      return;
+    }
+    reportedSearches = searches;
+    const tokens: TokenUsage = {
+      input: usage?.input ?? 0,
+      cacheRead: usage?.cacheRead ?? 0,
+      cacheWrite: usage?.cacheWrite ?? 0,
+      output: usage?.output ?? 0,
+    };
+    const usd = (usage === undefined ? 0 : estimateCostUsd(model, tokens)) + newSearches * WEB_SEARCH_USD_PER_REQUEST;
+    deps.onResearchCost({ [model]: { ...tokens, webSearchRequests: newSearches } }, usd);
+  };
   const checkBudget = (): void => {
     if (estimatedUsd() > RESEARCH_MAX_COST_USD) {
       stop(RESEARCH_REASONS.budget);
@@ -400,7 +421,10 @@ export async function researchPersona(
         liveUsage = event;
         checkBudget();
       } else if (event.type === "turn_end") {
-        settledUsd += estimateCostUsd(event.model, event.usage);
+        const model = event.model === "" ? lastModel : event.model;
+        settledUsd += estimateCostUsd(model, event.usage);
+        lastModel = model;
+        report(model, event.usage);
         liveUsage = undefined;
         turnEnded = true;
         if (event.disconnected === true) {
@@ -413,7 +437,7 @@ export async function researchPersona(
       }
     }
   } catch (error) {
-    deps.onCost(estimatedUsd());
+    report(lastModel, liveUsage);
     throw error;
   } finally {
     signal.removeEventListener("abort", interrupt);
@@ -423,7 +447,7 @@ export async function researchPersona(
     await session.close();
   }
   const costUsd = estimatedUsd();
-  deps.onCost(costUsd);
+  report(lastModel, liveUsage);
   if (draft !== undefined) {
     return draft;
   }
@@ -450,30 +474,22 @@ function clampReactionValues(reactions: unknown): unknown {
   );
 }
 
-/** 생성 호출 한 번. 성공·실패 모두 쓴 비용을 기록한다. */
+/** 생성 호출 한 번. 비용은 모델 호출 기록 래퍼가 기록한다. */
 async function generatePart(
   draft: PersonaDraft,
   part: keyof typeof GENERATION_PARTS,
   deps: PersonaCreateDeps,
   signal: AbortSignal,
 ): Promise<unknown> {
-  try {
-    const { value, costUsd } = await deps.modelClient.structured({
-      model: GENERATION_MODEL,
-      prompt: generationPrompt(draft, part),
-      schema: GENERATION_PARTS[part].schema,
-      maxTokens: GENERATION_MAX_TOKENS,
-      purpose: "personaGenerate",
-      signal,
-    });
-    deps.onCost(costUsd);
-    return isRecord(value) ? value[part] : undefined;
-  } catch (error) {
-    if (error instanceof ModelCallError) {
-      deps.onCost(error.costUsd);
-    }
-    throw error;
-  }
+  const { value } = await deps.modelClient.structured({
+    model: GENERATION_MODEL,
+    prompt: generationPrompt(draft, part),
+    schema: GENERATION_PARTS[part].schema,
+    maxTokens: GENERATION_MAX_TOKENS,
+    purpose: "personaGenerate",
+    signal,
+  });
+  return isRecord(value) ? value[part] : undefined;
 }
 
 /** 도구 없이 설문 결과로 방향별 성향과 반응을 만든다(두 번 나눠 묻는다). 형식이 틀리면 던진다. */
@@ -486,7 +502,7 @@ export async function generateDirections(
   const reactionsValue = await generatePart(draft, "reactions", deps, signal);
   const { directions, reactions } = parseDraft({ directions: directionsValue, reactions: clampReactionValues(reactionsValue) });
   if (directions === undefined || reactions === undefined) {
-    // 비용은 호출마다 이미 기록했다.
+    // 비용은 호출마다 래퍼가 이미 기록했다.
     throw new ModelCallError("invalid_output", 0);
   }
   return { directions, reactions };

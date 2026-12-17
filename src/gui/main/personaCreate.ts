@@ -7,7 +7,6 @@ import type { AppServices } from "../../app/services.js";
 import { parseInput } from "../../commands.js";
 import type { UserQuestionAnswers } from "../../harness/prompts.js";
 import type { PersonaCreateIo } from "../../persona/create.js";
-import { recordUsageInBackground } from "../../usageStore.js";
 import type { MainToRenderer } from "../shared/ipc.js";
 import { createRequestBridge } from "./requestBridge.js";
 
@@ -43,8 +42,9 @@ export function standalonePersonaCreator(services: AppServices, warn: (message: 
   return (name, io) =>
     personaCreator({
       runner: services.researchRunner(),
-      modelClient: services.modelClient,
-      onCost: (usd) => void recordUsageInBackground(usd, warn, services.configDir),
+      modelClient: services.modelClientFor(() => undefined),
+      recordResearch: (models, usd) =>
+        services.recordCall({ at: new Date().toISOString(), kind: "personaResearch", models, usd }),
       personasDir: join(services.configDir, "personas"),
     })(name, io);
 }

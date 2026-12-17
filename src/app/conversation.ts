@@ -18,7 +18,7 @@ import type { PersonaRuntime } from "../persona/runtime.js";
 import { loadSessionList } from "../sessionList.js";
 import { countGlobalRules, runStartupFlow } from "../startupFlow.js";
 import type { StartupIo } from "../ui/runOptions.js";
-import { readUsage, recordUsageInBackground } from "../usageStore.js";
+import { readUsage } from "../usageStore.js";
 import { personaCreator } from "./personaCreator.js";
 import type { AppServices } from "./services.js";
 
@@ -111,16 +111,17 @@ export async function openConversation(
   params: OpenConversationParams,
 ): Promise<OpenConversationResult> {
   const { cwd } = params;
-  const { harnessStore, records, modelClient, notices, migration, configDir, homeDir, userConfig } = services;
+  const { harnessStore, records, notices, migration, configDir, homeDir, userConfig } = services;
   const warn = services.onWarning;
   const personasDir = join(configDir, "personas");
-  const recordCost = (usd: number): void => void recordUsageInBackground(usd, warn, configDir);
+  // 인격을 세션보다 먼저 열므로 세션 id는 호출 때 늦게 읽는다.
+  let chatSession: HarnessSession | undefined;
+  const modelClient = services.modelClientFor(() => chatSession?.sessionId);
 
   let opened: Extract<Awaited<ReturnType<typeof openPersona>>, { ok: true }> | undefined;
   if (params.persona !== undefined) {
     const result = await openPersona(params.persona, {
       modelClient,
-      onCost: recordCost,
       onWarning: warn,
       dir: personasDir,
       globalRulesPath: globalRelationshipRulesPath(configDir),
@@ -158,6 +159,7 @@ export async function openConversation(
     configWarning: services.configWarning,
     ...(params.thinkingSummary === undefined ? {} : { thinkingSummary: params.thinkingSummary }),
   });
+  chatSession = session;
   // /import와 첫 실행 가져오기가 같은 의존성을 쓴다.
   const importDeps = services.importDeps(cwd);
   const researchRunner = services.researchRunner();
@@ -177,7 +179,6 @@ export async function openConversation(
     createConditionSheet: (name, io) =>
       createConditionSheet(name, io, {
         modelClient,
-        onCost: recordCost,
         clock: () => new Date(),
         dir: personasDir,
         onSaved: async (sheet) => {
@@ -186,7 +187,19 @@ export async function openConversation(
           }
         },
       }),
-    createPersona: personaCreator({ runner: researchRunner, modelClient, onCost: recordCost, personasDir }),
+    createPersona: personaCreator({
+      runner: researchRunner,
+      modelClient,
+      recordResearch: (models, usd) =>
+        services.recordCall({
+          at: new Date().toISOString(),
+          sessionId: session.sessionId,
+          kind: "personaResearch",
+          models,
+          usd,
+        }),
+      personasDir,
+    }),
   };
 
   return {

@@ -1,12 +1,14 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openConversation } from "../src/app/conversation.js";
 import { createAppServices, type AppServices } from "../src/app/services.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "../src/harness/prompts.js";
 import type { Runner, RunnerOpenParams } from "../src/harness/runner.js";
+import type { RunnerEvent } from "../src/harness/events.js";
 import { openPersona } from "../src/persona/bootstrap.js";
+import { onUsageCall, type UsageCall } from "../src/usageLog.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
 /** openConversation은 세션을 시작하지 않으므로 실행기를 열지 않는다. 열면 시험이 실패한다. */
@@ -142,7 +144,6 @@ describe("openConversation", () => {
     });
     const expected = await openPersona("nobody", {
       modelClient: fakeModelClient().client,
-      onCost: () => undefined,
       onWarning: () => undefined,
       dir: join(configDir, "personas"),
     });
@@ -202,6 +203,100 @@ describe("openConversation", () => {
   });
 });
 
+describe("사용량 기록", () => {
+  it("인격 호출은 이 대화의 세션 id로 기록된다", async () => {
+    const { services } = makeServices({ persona: "rapi" });
+    const calls: UsageCall[] = [];
+    const off = onUsageCall((call) => calls.push(call));
+    try {
+      const result = await openConversation(services, {
+        cwd: tempDir("app-cwd-"),
+        persona: "rapi",
+        prompter,
+        asker,
+        initialMode: "default",
+        interactive: false,
+      });
+      if (!result.ok) throw new Error(result.message);
+      const { conversation } = result;
+      await conversation.commandContext.createConditionSheet?.("rapi", {
+        ask: async () => undefined,
+        print: () => undefined,
+        signal: new AbortController().signal,
+      });
+      await vi.waitFor(() => expect(calls.some((call) => call.purpose === "conditionSheet")).toBe(true));
+      const call = calls.find((item) => item.purpose === "conditionSheet");
+      expect(call).toMatchObject({ kind: "persona", sessionId: conversation.session.sessionId });
+      await conversation.close();
+    } finally {
+      off();
+    }
+  });
+
+  it("인격 만들기 조사는 턴마다 personaResearch 한 줄로 기록된다", async () => {
+    const researchRunner = (): Runner => ({
+      id: "fake",
+      limits: [],
+      open: () => ({
+        events: (async function* (): AsyncGenerator<RunnerEvent> {
+          yield {
+            type: "turn_end",
+            usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 25000 },
+            model: "claude-opus-5-5",
+            isError: false,
+          };
+        })(),
+        send: () => undefined,
+        interrupt: async () => undefined,
+        permissionModeChanged: () => undefined,
+        compact: async () => undefined,
+        setModel: async () => undefined,
+        listModels: async () => [],
+        state: () => undefined,
+        transcriptPath: () => undefined,
+        close: async () => undefined,
+      }),
+    });
+    const research = createAppServices({
+      apiKey: "sk-test",
+      userConfig: {},
+      onWarning: () => undefined,
+      homeDir: tempDir("app-home-"),
+      configDir: tempDir("app-config-"),
+      runners: { chat: fakeRunner, research: researchRunner },
+      modelClient: fakeModelClient({ failure: "부르지 않음" }).client,
+    });
+    openedServices.push(research);
+    const calls: UsageCall[] = [];
+    const off = onUsageCall((call) => calls.push(call));
+    try {
+      const result = await openConversation(research, {
+        cwd: tempDir("app-cwd-"),
+        prompter,
+        asker,
+        initialMode: "default",
+        interactive: false,
+      });
+      if (!result.ok) throw new Error(result.message);
+      const { conversation } = result;
+      await conversation.commandContext.createPersona?.("naruto", {
+        ask: async ({ questions }) =>
+          questions[0]?.header === "참고 자료" ? { [questions[0].question]: "나루토" } : undefined,
+        print: () => undefined,
+        signal: new AbortController().signal,
+      });
+      await vi.waitFor(() => expect(calls.filter((call) => call.kind === "personaResearch")).toHaveLength(1));
+      const call = calls.find((item) => item.kind === "personaResearch");
+      expect(call?.sessionId).toBe(conversation.session.sessionId);
+      expect(call?.models["claude-opus-5-5"]).toMatchObject({ output: 25000, webSearchRequests: 0 });
+      expect(call?.usd).toBeCloseTo(0.5);
+      await conversation.close();
+    } finally {
+      off();
+    }
+  });
+});
+
 describe("createAppServices", () => {
   it("importDeps·resolveConfig는 받은 cwd와 공용 저장소를 쓴다", async () => {
     const { services, configDir } = makeServices();
@@ -210,7 +305,7 @@ describe("createAppServices", () => {
     expect(deps.cwd).toBe(cwd);
     expect(deps.store).toBe(services.harnessStore);
     expect(deps.records).toBe(services.records);
-    expect(deps.model).toBe(services.modelClient);
+    expect(deps.model).toBeDefined();
     expect(deps.configDir).toBe(configDir);
     const resolved = await services.resolveConfig(cwd)(() => undefined);
     expect(resolved.projectRoot).toBe(cwd);

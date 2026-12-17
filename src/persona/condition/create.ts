@@ -1,5 +1,4 @@
 import { access } from "node:fs/promises";
-import { ModelCallError } from "../../harness/model/client.js";
 import type { ModelClient } from "../../harness/model/client.js";
 import { askOne, errorReason, linkedAbortController } from "../create.js";
 import type { PersonaCreateIo } from "../create.js";
@@ -15,7 +14,6 @@ import { conditionSheetPath, deleteConditionState, saveConditionSheet } from "./
 
 export interface ConditionCreateDeps {
   modelClient: ModelClient;
-  onCost: (usd: number) => void;
   clock: () => Date;
   /** 인격 디렉터리. 기본값은 personasDir(). */
   dir?: string;
@@ -107,7 +105,7 @@ async function askPart(
     abortController.abort();
   }, SHEET_TIMEOUT_MS);
   try {
-    const { value, costUsd } = await deps.modelClient.structured({
+    const { value } = await deps.modelClient.structured({
       model: SHEET_MODEL,
       prompt: `${base}\n이번에는 ${part.label} 만든다.`,
       schema: part.schema,
@@ -115,7 +113,6 @@ async function askPart(
       purpose: "conditionSheet",
       signal: abortController.signal,
     });
-    deps.onCost(costUsd);
     return value;
   } catch (error) {
     throw timedOut ? new SheetTimeoutError() : error;
@@ -124,7 +121,7 @@ async function askPart(
   }
 }
 
-/** Haiku로 초안을 만든다. 검증에 실패하면 한 번 더 요청한다. 비용은 호출마다 기록한다. */
+/** Haiku로 초안을 만든다. 검증에 실패하면 한 번 더 요청한다. 비용은 모델 호출 기록 래퍼가 호출마다 기록한다. */
 async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: AbortSignal): Promise<DraftResult> {
   let reason = "";
   for (let attempt = 0; attempt < GENERATION_ATTEMPTS; attempt += 1) {
@@ -142,9 +139,6 @@ async function generateDraft(prompt: string, deps: ConditionCreateDeps, signal: 
       }
       reason = validation.issues[0] ?? "형식이 올바르지 않습니다";
     } catch (error) {
-      if (error instanceof ModelCallError) {
-        deps.onCost(error.costUsd);
-      }
       return { ok: false, reason: error instanceof SheetTimeoutError ? TIMEOUT_REASON : errorReason(error) };
     }
   }

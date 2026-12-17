@@ -1,5 +1,4 @@
 import type { RecordEntry } from "../../harness/record/types.js";
-import { ModelCallError } from "../../harness/model/client.js";
 import type { ModelClient } from "../../harness/model/client.js";
 import type { MoodReason } from "../mood.js";
 import type { PersonaProfile } from "../profile.js";
@@ -52,7 +51,6 @@ export interface MemoryRecorderDeps {
   reload: () => Promise<MemoryFile | undefined>;
   moodContext: () => { reasons: readonly MoodReason[]; markers: readonly MoodMarker[] };
   clock: () => Date;
-  onCost: (usd: number) => void;
   onWarning: (message: string) => void;
   onChange: (file: MemoryFile) => void;
   /** 기억 저장이 성공했을 때 이번에 만든 경험만 넘긴다. */
@@ -231,15 +229,11 @@ export function createMemoryRecorder(deps: MemoryRecorderDeps): MemoryRecorder {
     let items: RecordedItem[] | undefined;
     try {
       const result = await deps.model(prompt);
-      deps.onCost(result.costUsd);
       items = parseRecordOutput(result.output);
       if (items === undefined) {
         warn(new Error("기록 결과 형식이 맞지 않습니다"));
       }
     } catch (error) {
-      if (error instanceof ModelCallError) {
-        deps.onCost(error.costUsd);
-      }
       warn(error);
     }
     if (items === undefined) {

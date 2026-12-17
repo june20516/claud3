@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { MigrationProgress } from "../commands.js";
 import { resolveHarnessConfig, type ResolvedHarnessConfig } from "../harness/config/resolve.js";
 import { allSources } from "../harness/import/sources/index.js";
+import { createRecordingModelClient } from "./recordingModelClient.js";
 import type { ModelClient } from "../harness/model/client.js";
 import { createAnthropicModelClient } from "../harness/model/anthropic.js";
 import { MIGRATE_FAILED_PREFIX, migrateSdkSessions, type MigrateResult } from "../harness/record/migrate.js";
@@ -15,6 +16,7 @@ import { findPersonaBySession } from "../persona/memory/memoryStore.js";
 import { createChatSdkRunner, createResearchSdkRunner } from "../runner/claudeSdk/factory.js";
 import { createNoticeChannel, type NoticeChannel } from "../ui/notices.js";
 import { configDir as defaultConfigDir } from "../usageStore.js";
+import { recordCall, type UsageCall } from "../usageLog.js";
 import { userConfigAppSettings, type UserConfig } from "../userConfig.js";
 
 export interface MigrationStatus extends MigrationProgress {
@@ -79,7 +81,10 @@ export interface AppServices {
   userConfig: UserConfig;
   harnessStore: HarnessStore;
   records: RecordStore;
-  modelClient: ModelClient;
+  /** 호출마다 사용량을 기록하는 모델 클라이언트. 세션 id는 늦게 읽는다(인격이 세션보다 먼저 열린다) */
+  modelClientFor(sessionId: () => string | undefined): ModelClient;
+  /** 사용량 한 줄을 기록한다(기다리지 않음) */
+  recordCall(call: UsageCall): void;
   notices: NoticeChannel;
   migration: MigrationStatus;
   /** 구성 경고 거르기. 세션 연결과 /permissions가 같은 거르기를 써서 같은 문구를 한 번만 낸다 */
@@ -104,7 +109,10 @@ export function createAppServices(options: AppServicesOptions): AppServices {
   // 하네스 공통 저장소. 연결마다 구성을 다시 읽고(캐시하지 않음), "항상 허용" 규칙을 저장한다.
   const harnessStore = createHarnessStore({ configDir, onWarning });
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
-  const modelClient = options.modelClient ?? createAnthropicModelClient({ apiKey });
+  const innerModelClient = options.modelClient ?? createAnthropicModelClient({ apiKey });
+  const recordUsage = (call: UsageCall): void => void recordCall(call, configDir, onWarning);
+  const modelClientFor = (sessionId: () => string | undefined): ModelClient =>
+    createRecordingModelClient(innerModelClient, { sessionId, record: recordUsage });
   const records = createRecordStore({ configDir, onWarning });
   // 옮기기 경고는 끝난 뒤 한 줄로 화면에 보낸다. 화면이 닫힌 뒤면 종료 때 터미널에 낸다.
   const notices = createNoticeChannel();
@@ -134,7 +142,8 @@ export function createAppServices(options: AppServicesOptions): AppServices {
     userConfig,
     harnessStore,
     records,
-    modelClient,
+    modelClientFor,
+    recordCall: recordUsage,
     notices,
     migration,
     configWarning,
@@ -148,7 +157,7 @@ export function createAppServices(options: AppServicesOptions): AppServices {
       sources: allSources({ homeDir, env: process.env, onWarning: publishNotice }),
       appSettings: userConfigAppSettings(configDir),
       homeDir,
-      model: modelClient,
+      model: modelClientFor(() => undefined),
       records,
       configDir,
       cwd,

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { addUsage, readUsage, recordUsageInBackground, remainingCreditUsd, resetStartingCredit } from "../src/usageStore.js";
+import { addUsage, readUsage, remainingCreditUsd, resetStartingCredit } from "../src/usageStore.js";
 
 const DEFAULT_SNAPSHOT = { startingCreditUsd: 100, spentUsd: 0 };
 
@@ -66,14 +66,6 @@ describe("usageStore", () => {
     expect((await readUsage(dir)).spentUsd).toBeCloseTo(0.6);
   });
 
-  it("백그라운드 기록이 실패하면 오류를 알리고 거부된 promise를 남기지 않는다", async () => {
-    const blocked = join(dir, "file");
-    await writeFile(blocked, "x", "utf8");
-    const errors: string[] = [];
-    await recordUsageInBackground(0.1, (message) => errors.push(message), join(blocked, "sub"));
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toMatch(/^사용량을 기록하지 못했습니다: /);
-  });
   it("startedOn을 읽고 addUsage가 보존한다", async () => {
     await writeFile(
       join(dir, "usage.json"),

@@ -57,7 +57,6 @@ function defaultReadEntries(onWarning: (message: string) => void): (sessionId: s
 export interface OpenPersonaDeps {
   /** 인격 기능의 짧은 구조화 호출(대상 판단, 기억 기록 등) */
   modelClient: ModelClient;
-  onCost: (usd: number) => void;
   onWarning: (message: string) => void;
   clock?: () => Date;
   /** 인격 디렉터리. 기본값은 personasDir(). */
@@ -173,7 +172,7 @@ async function openRelationship(
       initialFile: file,
       rules,
       update: (mutate) => updateRelationship(name, rules, mutate, dir),
-      model: createStageProposalModel(deps.modelClient, deps.onCost),
+      model: createStageProposalModel(deps.modelClient),
       experiences,
       clock: deps.clock ?? (() => new Date()),
       onWarning: deps.onWarning,
@@ -247,7 +246,7 @@ async function openGrowth(
     rules,
     update: (mutate) => updateGrowth(name, mutate, dir),
     syncCurrent: (plan) => syncCurrentProfile(name, plan, dir),
-    model: createGrowthDraftModel(deps.modelClient, deps.onCost),
+    model: createGrowthDraftModel(deps.modelClient),
     experiences,
     stageText,
     clock: deps.clock ?? (() => new Date()),
@@ -324,8 +323,8 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
     initialState: state,
     saveMood: (next: MoodState) => saveMood(name, next, dir),
     signalSources: createSystemSignalSources,
-    judge: createReactionJudge(deps.modelClient, deps.onCost),
-    toneJudge: createToneJudge(deps.modelClient, deps.onCost),
+    judge: createReactionJudge(deps.modelClient),
+    toneJudge: createToneJudge(deps.modelClient),
     clock,
     onWarning: deps.onWarning,
     condition,
@@ -377,7 +376,6 @@ export async function openPersona(name: string, deps: OpenPersonaDeps): Promise<
     reload: () => readMemories(name, dir),
     moodContext: () => runtime?.moodContext() ?? { reasons: [], markers: [] },
     clock,
-    onCost: deps.onCost,
     onWarning: deps.onWarning,
     onChange: (file) => {
       experiences = file.experiences;
