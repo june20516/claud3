@@ -162,7 +162,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 
 ### 6.5 집계
 
-- main의 `costSummary(sessionId)`가 이번 달 파일(그리고 세션 줄을 찾을 때는 지난달 파일까지)을 읽어 낸다: 이 세션·오늘·이번 달 합계, 잔액, 이 세션의 턴별 목록.
+- main의 비용 읽기(`createCostReader`의 `detail`·`brief`)가 이번 달 파일(그리고 세션 줄을 찾을 때는 지난달 파일까지)을 읽어 낸다: 이 세션·오늘·이번 달 합계, 잔액, 이 세션의 턴별 목록.
 - 파일마다 크기와 마지막으로 읽은 위치를 기억해, 늘어난 부분만 읽는다. 크기가 줄었으면 처음부터 다시 읽는다.
 - 턴별 목록: `kind: "turn"` 줄마다 시각, 모델(여럿이면 "모델 2개"), 보낸 토큰(입력+캐시 읽기+캐시 쓰기), 받은 토큰, 금액. 모델이 여럿이면 펼쳐 모델별로. 그 사이에 생긴 `kind: "persona"` 줄은 다음 턴 줄 아래 "인격 호출 N건 ≈ $" 한 줄로 묶고, 펼치면 세부 종류별 건수와 금액.
 - 세션 밖 줄(`sessionId` 없음)은 오늘·이번 달 합계에만 넣는다.
@@ -216,7 +216,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 | `readFile(path)` | 텍스트(1MB 이하, 이진 아님) 또는 이미지 data URL 또는 "보이지 않음"과 이유 |
 | `openPath(path)`·`revealPath(path)` | 기본 앱으로 열기, Finder에서 보기(`shell.openPath`·`shell.showItemInFolder`) |
 | `pathsExist(paths)` | 생성물 탭의 있음·없음 |
-| `costSummary()` | 이 창 세션의 전체 집계(6.5) |
+| `costDetail()` | 이 창 세션의 전체 집계(6.5) |
 | `setStartingCredit(usd)` | 잔액 바꾸기 |
 | `setPanels(partial)` | 패널·요약 블록·초상화 위치 저장(3a의 패널 저장을 넓힘) |
 
