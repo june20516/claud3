@@ -37,7 +37,6 @@
 - 하네스는 앱 설정 폴더의 `harness/`(룰북·스킬·MCP·훅·권한 규칙)를 구성 해석(`src/harness/config/resolve.ts`)으로 합쳐 실행기에 넘긴다. 권한 규칙 판단(`src/harness/permissionRules/`)과 사용자 훅 실행(`src/harness/userHooks/`)은 하네스가 직접 한다.
 - 다른 CLI의 설정은 바뀜을 알리고 가져오기(`/import`)로만 받는다.
 
-
 ## GUI 화면 경계와 IPC 계약 (spec 3a 구현, 2026-12-17)
 
 - GUI도 하네스 위에만 짓는다. Electron main(`src/gui/main/`)이 창마다 대화 호스트(`conversationHost.ts`)를 두고, 대화는 터미널과 같은 조립 코드(`src/app/`의 `createAppServices`·`openConversation`)로 연다. 화면(`src/gui/renderer/`)은 SDK·실행기·모델을 모른다.

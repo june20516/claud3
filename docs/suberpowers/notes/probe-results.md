@@ -151,10 +151,11 @@ GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratc
 
 **probe와 실행 환경**
 
-- [ ] probe 1(생각 요약): `claude-haiku-5-5`에서 `thinking: { type: "adaptive", display: "summarized" }`와 `includePartialMessages`로 `thinking_delta`가 오는지(글 길이·언어·비용), `display`를 빼면 글이 비는지. 실행기는 이 옵션을 늘 넘기고, 요약이 오지 않으면 화면은 빈 생각을 그리지 않아 혼잣말만 안 보인다. 크레딧을 쓰는 확인이라 계획의 Task 0을 실행하지 않고 여기로 넘겼다
+- [ ] probe 1(생각 요약): `claude-haiku-5-5`에서 `thinking: { type: "adaptive", display: "summarized" }`와 `includePartialMessages`로 `thinking_delta`가 오는지(글 길이·언어·비용), `display`를 빼면 글이 비는지. 실행기는 이 옵션을 GUI 대화에서만 넘기고(터미널은 넘기지 않음, `RunnerConfig.thinkingSummary`), 요약이 오지 않으면 화면은 빈 생각을 그리지 않아 혼잣말만 안 보인다. 크레딧을 쓰는 확인이라 계획의 Task 0을 실행하지 않고 여기로 넘겼다
 - [ ] probe 2: 패키징한 `.app`에서 SDK가 연결됨(asar 밖에 푼 실행 파일 경로 `claudeExecutablePath`)
 - [ ] Dock·Finder에서 연 앱이 로그인 셸의 PATH를 가짐(Bash 도구·훅·MCP 서버가 평소 터미널처럼 명령을 찾음)
-- [ ] `npm run promote` 뒤 `~/Applications`의 `.app`이 바뀌고, `.app` 만들기가 실패해도 터미널 안정판은 승격됨
+- [ ] `npm run promote` 뒤 `~/Applications`의 `.app`이 바뀌고, `.app` 만들기가 실패해도 터미널 안정판은 승격됨(실패 안내 끝에 "터미널 안정판은 승격됐습니다", 되돌리기면 "되돌렸습니다")
+- [ ] rc 파일이 글을 찍는 셸(예: `echo` 있는 `.zshrc`)에서도 Dock으로 연 앱의 PATH 첫 변수가 깨지지 않음
 
 **시작 창**
 
@@ -177,6 +178,10 @@ GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratc
 - [ ] 혼잣말: 응답 중 생각 요약이 말풍선과 흐린 줄로 보이고, "보기 > 혼잣말 보이기"를 끄면 사라지고 다시 켜면 보임(앱을 다시 열어도 유지)
 - [ ] 권한 카드(자세히 보기, 묻는 이유, 항상 허용), 계획 승인 카드, 질문 카드(선택·복수 선택·직접 답)가 뜨고 답이 전달됨. 터미널과 달리 세션이 화면보다 먼저 만들어지므로 카드가 빠짐없이 뜨는지도 본다
 - [ ] 권한·계획 카드가 떠 있을 때 입력창에 쓰고 Enter하면 거절 뒤 지시로 가고, 질문 카드가 떠 있을 때는 그 질문의 직접 답이 됨. 카드 중 입력창 Esc는 중단하지 않음
+- [ ] 응답 중 입력창에 쓰는 동안 권한·계획·질문 카드가 떠도 포커스가 입력창에 남고 치던 숫자가 카드를 고르지 않음. 입력창 밖(포커스 없음)이면 카드가 포커스를 받음
+- [ ] 같은 창에서 다른 인격으로 바꾸면(카드가 떠 있던 중이어도) 옛 대화·카드가 사라지고 새 대화의 첫 권한 카드가 뜸. 같은 인격 새 대화(⌘N)·`/clear`도 빈 대화 화면, 이전 세션 열기는 그 기록이 보임
+- [ ] 대기 중인 관계 단계 제안이 있는 인격으로 열면 시작 질문 뒤 `/relationship review` 질문 카드가 뜸
+- [ ] 인격을 열지 못한 창(오류 화면)이 떠 있어도 다른 창에서 그 인격을 열 수 있음
 - [ ] 응답 중 입력하면 "대기 중" 칩이 뜨고 응답이 끝나면 자동으로 보내짐
 - [ ] ⇧Tab 모드 순환(default → acceptEdits → plan → auto), Esc 중단, 모델 메뉴(목록 실패 문구 포함)
 - [ ] 위로 스크롤한 채 응답이 오면 "새 응답 ↓", 바닥 근처면 따라감. 찾기 줄(Enter·⇧Enter·개수·Esc)
@@ -186,7 +191,7 @@ GUI 하네스 PRD(`docs/gui/screens/manage-harness.md`)의 전제 확인. scratc
 
 - [ ] 입력창: 조합 중 Enter가 전송하지 않고, 조합 중 Esc·⇧Tab이 중단·모드 변경을 일으키지 않으며, 조합을 끝낸 뒤 Enter는 전송됨. Shift+Enter 줄바꿈
 - [ ] 이전 세션 시트 검색창과 인격 시트: 조합 중 Enter가 세션을 열거나 선택하지 않음
-- [ ] 질문 카드(시트 모양)의 직접 입력칸: 조합 중 Enter 무시, 한글 답 입력
+- [ ] 질문 카드(시트 모양)의 직접 입력칸: 조합 중 Enter 무시, 조합 중 Esc가 카드를 닫지 않음, 한글 답 입력
 
 **인격 패널**
 
