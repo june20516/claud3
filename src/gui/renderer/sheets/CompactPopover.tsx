@@ -16,7 +16,7 @@ export function CompactPopover({ busy, onCompact, onClose }: CompactPopoverProps
     <div className="popover" role="dialog" tabIndex={-1} ref={ref} aria-label={t("compactTitle")} onKeyDown={(e) => { if (!isComposing(e) && e.key === "Escape") onClose(); }}>
       <input type="text" placeholder={t("compactInstruction")} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
       {busy && <p className="sheet-note">{t("compactBusy")}</p>}
-      <button type="button" disabled={busy} onClick={run}>{t("compactRun")}</button>
+      <button type="button" className="primary" disabled={busy} onClick={run}>{t("compactRun")}</button>
     </div>
   );
 }

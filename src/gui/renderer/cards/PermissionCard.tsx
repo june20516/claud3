@@ -55,7 +55,7 @@ export function PermissionCard({ request, position, onDecide }: PermissionCardPr
       {request.askReason !== undefined && <div className="card-reason">{request.askReason}</div>}
       <div className="card-actions">
         {choices.map((choice) => (
-          <button key={choice.decision} type="button" onClick={() => onDecide(choice.decision)}>
+          <button key={choice.decision} type="button" className={choice.decision === "allow" ? "primary" : undefined} onClick={() => onDecide(choice.decision)}>
             <span className="card-key">{choice.key}</span>
             <span className="card-label">{choice.label}</span>
             {choice.decision === "always" && request.alwaysAllow !== undefined && <span className="card-desc">{request.alwaysAllow.label}</span>}

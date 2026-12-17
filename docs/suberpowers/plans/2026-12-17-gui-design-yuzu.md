@@ -57,10 +57,10 @@
 **Interfaces:**
 - Produces: 변수 이름 묶음 `--c-bg`, `--c-surface`, `--c-surface-2`, `--c-surface-3`, `--c-line`, `--c-line-strong`, `--c-text`, `--c-text-2`, `--c-text-3`, `--c-brand`, `--c-on-brand`, `--c-brand-tint`, `--c-warn`, `--c-danger`, `--c-danger-tint`, `--c-add-bg`, `--c-add-fg`, `--c-del-bg`, `--c-del-fg`, `--c-overlay`, `--c-action`(행동 줄), `--c-monologue`. 다른 팔레트도 이 이름을 모두 정의해야 한다.
 
-- [ ] 실패하는 시험 `styleColors.test.ts`: (1) `styles.css`에서 `@import` 줄을 뺀 나머지에 색 리터럴(hex·rgb/rgba·hsl·`Canvas`·`Highlight`)이 0건, (2) `yuzu.css`의 밝은 블록과 어두운 블록이 위 변수 이름을 모두 정의하고 서로 같은 이름 집합, (3) `styles.css`가 쓰는 `var(--c-…)` 이름이 모두 팔레트에 있다, (4) `src/gui/renderer/**/*.tsx`의 `style={{…}}`에 색 리터럴이 없다.
-- [ ] 실패 확인 → 팔레트·스타일 작성 → 통과 확인, `npm run gui:build`.
+- [x] 실패하는 시험 `styleColors.test.ts`: (1) `styles.css`에서 `@import` 줄을 뺀 나머지에 색 리터럴(hex·rgb/rgba·hsl·`Canvas`·`Highlight`)이 0건, (2) `yuzu.css`의 밝은 블록과 어두운 블록이 위 변수 이름을 모두 정의하고 서로 같은 이름 집합, (3) `styles.css`가 쓰는 `var(--c-…)` 이름이 모두 팔레트에 있다, (4) `src/gui/renderer/**/*.tsx`의 `style={{…}}`에 색 리터럴이 없다.
+- [x] 실패 확인 → 팔레트·스타일 작성 → 통과 확인, `npm run gui:build`.
 - [ ] 화면별 확인(시험이 아닌 렌더링 확인은 사용자가 함): 대화 창 메뉴 줄(제목 가운데, 오른쪽 글자 버튼), 왼쪽 인격 패널(면 한 단계, 이모지 얼굴을 테두리 있는 큰 틀에, 이름 굵게, 행동 줄 `--c-action`, 음량 표시), 응답(말풍선 없음, 머리 얼굴·이름, 진행 줄 유자, 혼잣말 `--c-monologue`), 사용자 말 오른쪽 면 블록, diff(머리 줄 경로, 줄 번호, add/del 면), 권한 카드(한 줄, 주 버튼 유자), 입력창(헤어라인 틀), 상태 줄(창 전체 폭, 위 헤어라인, 고정폭 글꼴), 시트·팝오버·오버레이, 시작 창.
-- [ ] Commit.
+- [x] Commit.
 
 ### Task 3: 남은 Minor 4건 (시험 먼저)
 

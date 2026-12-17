@@ -117,7 +117,7 @@ export function QuestionCard({ request, position, variant, onAnswer, typedAnswer
       )}
       <div className="card-actions">
         {step > 0 && <button type="button" onClick={() => { setChecked([]); setStep(step - 1); }}>{t("cardBack")}</button>}
-        {current.multiSelect && <button type="button" disabled={checked.length === 0} onClick={confirm}>{t("cardConfirm")}</button>}
+        {current.multiSelect && <button type="button" className="primary" disabled={checked.length === 0} onClick={confirm}>{t("cardConfirm")}</button>}
       </div>
     </div>
   );

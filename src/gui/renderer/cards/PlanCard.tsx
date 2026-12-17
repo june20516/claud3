@@ -49,7 +49,7 @@ export function PlanCard({ request, onDecide }: PlanCardProps) {
       {long && <button type="button" onClick={() => setExpanded(!expanded)}>{t(expanded ? "planCollapse" : "planExpand")}</button>}
       <div className="card-actions">
         {CHOICES.map((choice) => (
-          <button key={choice.decision} type="button" onClick={() => onDecide(choice.decision)}>
+          <button key={choice.decision} type="button" className={choice.decision === "allow" ? "primary" : undefined} onClick={() => onDecide(choice.decision)}>
             <span className="card-key">{choice.key}</span>
             <span className="card-label">{t(choice.label)}</span>
           </button>
