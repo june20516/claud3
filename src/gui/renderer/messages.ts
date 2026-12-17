@@ -86,6 +86,7 @@ export const M = {
   findPrev: "이전",
   findNext: "다음",
   findCount: "{active}/{matches}",
+  questionTypeAnswer: "직접 답 쓰기",
 } as const;
 
 /** 문구 키로 글을 찾고 `{이름}` 자리를 값으로 바꾼다. */

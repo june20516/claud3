@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   RECENT_PROJECT_LIMIT,
   createAppStateStore,
+  panelsStateMessage,
   parseAppState,
   touchRecentProject,
   type AppState,
@@ -132,5 +133,16 @@ describe("touchRecentProject", () => {
     expect(state.recentProjects).toHaveLength(RECENT_PROJECT_LIMIT);
     expect(state.recentProjects[0]?.path).toBe(`/p${RECENT_PROJECT_LIMIT}`);
     expect(state.recentProjects.some((p) => p.path === "/p0")).toBe(false);
+  });
+});
+
+describe("panelsStateMessage", () => {
+  it("앱 상태의 패널 값을 panels:state 메시지로 만든다(ready 때 main이 보냄)", async () => {
+    const store = open();
+    await store.update((state) => ({ ...state, panels: { personaWidth: 333, personaCollapsed: true } }));
+    expect(await panelsStateMessage(store)).toEqual({ channel: "panels:state", panels: { personaWidth: 333, personaCollapsed: true } });
+  });
+  it("파일이 없으면 기본값", async () => {
+    expect(await panelsStateMessage(open())).toEqual({ channel: "panels:state", panels: DEFAULT.panels });
   });
 });

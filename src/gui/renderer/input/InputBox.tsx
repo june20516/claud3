@@ -14,6 +14,8 @@ export interface InputBoxProps {
   /** undefined = 대기 취소 */
   onEditQueued(text: string | undefined): void;
   onInterrupt(): void;
+  /** 거짓이면 Esc로 중단하지 않는다(카드가 떠 있을 때. ■ 버튼은 그대로 중단) */
+  interruptOnEscape?: boolean;
   /** 최근 것부터(history[0]이 가장 최근) — 터미널 입력 기록과 같은 순서 */
   history: string[];
   commands: { name: string; description: string }[];
@@ -33,7 +35,7 @@ function baseName(path: string): string {
 }
 
 export function InputBox(props: InputBoxProps) {
-  const { busy, locked, hint, queued, history, commands } = props;
+  const { busy, locked, hint, queued, history, commands, interruptOnEscape = true } = props;
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [selected, setSelected] = useState(0);
@@ -97,7 +99,7 @@ export function InputBox(props: InputBoxProps) {
         return;
       }
     }
-    if (e.key === "Escape" && busy) {
+    if (e.key === "Escape" && busy && interruptOnEscape) {
       e.preventDefault();
       props.onInterrupt();
       return;

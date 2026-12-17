@@ -8,10 +8,10 @@ function nearBottom(el: HTMLElement): boolean {
 }
 
 /**
- * 대화 영역 자동 스크롤. 맨 아래(40px 안)에 있으면 `content`가 바뀔 때 따라가고,
+ * 대화 영역 자동 스크롤. 맨 아래(40px 안)에 있으면 `deps` 값 중 하나가 바뀔 때 따라가고,
  * 위로 올려 읽는 중이면 따라가지 않고 `hasNew`를 켠다.
  */
-export function useAutoScroll(ref: RefObject<HTMLElement | null>, content: unknown): {
+export function useAutoScroll(ref: RefObject<HTMLElement | null>, deps: readonly unknown[]): {
   hasNew: boolean;
   scrollToBottom(): void;
 } {
@@ -35,7 +35,8 @@ export function useAutoScroll(ref: RefObject<HTMLElement | null>, content: unkno
     if (el === null) return;
     if (stick.current) el.scrollTop = el.scrollHeight;
     else setHasNew(true);
-  }, [ref, content]);
+    // deps는 호출하는 쪽이 늘 같은 길이로 준다
+  }, [ref, ...deps]);
 
   const scrollToBottom = useCallback((): void => {
     const el = ref.current;

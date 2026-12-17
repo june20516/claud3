@@ -5,9 +5,7 @@ import type {
   AppApi,
   MainToRenderer,
   PanelsState,
-  PermissionCardRequest,
   PersonaCard,
-  QuestionCardRequest,
   SessionCard,
   UiOpenTarget,
   WindowState,
@@ -405,26 +403,25 @@ export function ChatWindow({ api }: { api: AppApi }) {
     if (current === undefined) return null;
     const position = { index: 0, total: requests.length };
     if (current.kind === "question") {
-      const request = current.request as QuestionCardRequest;
-      const variant = phase === "startup" || request.source === "startup" ? "sheet" : "card";
+      const variant = phase === "startup" || current.request.source === "startup" ? "sheet" : "card";
       return (
-        <QuestionCard key={current.id} request={request} position={position} variant={variant}
+        <QuestionCard key={current.id} request={current.request} position={position} variant={variant}
           onAnswer={(answers) => answerQuestion(current.id, answers)}
           {...(typed?.id === current.id ? { typedAnswer: typed.text } : {})} />
       );
     }
-    const request = current.request as PermissionCardRequest;
     if (current.kind === "plan") {
-      return <PlanCard key={current.id} request={request} onDecide={(decision) => decide(current.id, decision)} />;
+      return <PlanCard key={current.id} request={current.request} onDecide={(decision) => decide(current.id, decision)} />;
     }
-    return <PermissionCard key={current.id} request={request} position={position} onDecide={(decision) => decide(current.id, decision)} />;
+    return <PermissionCard key={current.id} request={current.request} position={position} onDecide={(decision) => decide(current.id, decision)} />;
   };
 
+  const line = monologueLine(chat.items);
   const leading = (
     <>
       {persona !== undefined && panels.personaCollapsed && (
         <PersonaPanel display={persona} showThinking={showThinking} collapsed width={panels.personaWidth}
-          onResize={resizePanel} onToggle={togglePanel} />
+          onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
       )}
       {phase === "loading" && <p className="chat-loading">{t("opening")}</p>}
       {phase === "error" && (
@@ -446,7 +443,6 @@ export function ChatWindow({ api }: { api: AppApi }) {
     </>
   );
 
-  const line = monologueLine(chat.items);
   const hint = current === undefined ? undefined : current.kind;
 
   return (
@@ -474,7 +470,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
             {renderCard()}
             <InputBox
               busy={busy}
-              locked={phase === "loading" || phase === "startup" || phase === "error"}
+              locked={phase === "startup"}
+              interruptOnEscape={current === undefined}
               {...(hint === undefined ? {} : { hint })}
               {...(queued === undefined ? {} : { queued: queued.text })}
               onSubmit={submit}

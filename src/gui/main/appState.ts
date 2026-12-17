@@ -1,5 +1,6 @@
 import { isRecord } from "../../harness/guards.js";
 import { readJsonFile, writeFileAtomic } from "../../harness/store/jsonFile.js";
+import type { MainToRenderer } from "../shared/ipc.js";
 
 /** GUI만 쓰는 상태. 앱 설정 폴더의 `gui/state.json`에 저장한다(Electron을 모른다). */
 export interface AppState {
@@ -105,6 +106,12 @@ export function createAppStateStore(params: { file: string; onWarning: (message:
   }
 
   return { read, update };
+}
+
+/** 대화 창이 ready()를 부르면 보낼 패널 폭·접힘 메시지 */
+export async function panelsStateMessage(store: { read(): Promise<AppState> }): Promise<MainToRenderer> {
+  const { panels } = await store.read();
+  return { channel: "panels:state", panels };
 }
 
 /** 프로젝트를 최근 목록 맨 앞으로 옮기고 인격·시각을 갱신한다(앱 전체 `lastPersona`도). 순수 함수. */

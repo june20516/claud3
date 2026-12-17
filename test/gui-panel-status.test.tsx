@@ -71,6 +71,16 @@ const state = (over: Partial<WindowState> = {}): WindowState => ({
   phase: "chat", migrating: false, busy: false, ...over,
 });
 
+describe("PersonaPanel 접힌 초상화 말풍선", () => {
+  it("접혀 있어도 showThinking이고 monologueLine이 있으면 말풍선을 보인다", () => {
+    render(<PersonaPanel display={display} collapsed width={300} showThinking monologueLine="음…" onResize={vi.fn()} onToggle={vi.fn()} />);
+    expect(screen.getByTestId("monologue-bubble").textContent).toBe("음…");
+    cleanup();
+    render(<PersonaPanel display={display} collapsed width={300} showThinking={false} monologueLine="음…" onResize={vi.fn()} onToggle={vi.fn()} />);
+    expect(screen.queryByTestId("monologue-bubble")).toBeNull();
+  });
+});
+
 describe("StatusBar", () => {
   const setup = (over: Partial<WindowState> = {}) => {
     const onSetMode = vi.fn();

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { UserQuestionAnswers } from "../../../harness/prompts.js";
 import type { QuestionCardRequest } from "../../shared/ipc.js";
 import { t } from "../messages.js";
+import { isComposing } from "../sheets/keys.js";
 
 /** 복수 선택한 label을 잇는 구분자(`src/userQuestions.ts`의 joinLabels와 같다. 시험이 비교) */
 const LABEL_SEPARATOR = ", ";
@@ -20,6 +21,8 @@ export function QuestionCard({ request, position, variant, onAnswer, typedAnswer
   const [step, setStep] = useState(0);
   const [answers, setAnswers] = useState<UserQuestionAnswers>({});
   const [checked, setChecked] = useState<number[]>([]);
+  /** 시트 모양의 카드 안 입력칸(입력창이 잠긴 시작 질문용) */
+  const [draft, setDraft] = useState("");
   const ref = useRef<HTMLDivElement>(null);
   const current = questions[step];
 
@@ -72,10 +75,20 @@ export function QuestionCard({ request, position, variant, onAnswer, typedAnswer
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    // 입력칸에 쓰는 숫자는 선택지 키가 아니다
+    if (event.target instanceof HTMLInputElement) return;
     if (/^[1-9]$/.test(event.key)) {
       event.preventDefault();
       pick(Number(event.key) - 1);
     }
+  };
+
+  const onDraftKeyDown = (event: React.KeyboardEvent): void => {
+    if (isComposing(event) || event.key !== "Enter") return;
+    event.preventDefault();
+    if (draft.trim() === "") return;
+    record(draft);
+    setDraft("");
   };
 
   if (current === undefined) return null;
@@ -96,6 +109,10 @@ export function QuestionCard({ request, position, variant, onAnswer, typedAnswer
           </li>
         ))}
       </ul>
+      {variant === "sheet" && (
+        <input type="text" className="card-input" placeholder={t("questionTypeAnswer")} value={draft}
+          onChange={(event) => setDraft(event.target.value)} onKeyDown={onDraftKeyDown} />
+      )}
       <div className="card-actions">
         {step > 0 && <button type="button" onClick={() => { setChecked([]); setStep(step - 1); }}>{t("cardBack")}</button>}
         {current.multiSelect && <button type="button" disabled={checked.length === 0} onClick={confirm}>{t("cardConfirm")}</button>}

@@ -26,7 +26,7 @@ import {
   type WindowState,
 } from "../shared/ipc.js";
 import { productName } from "../shared/product.js";
-import { createAppStateStore, touchRecentProject, type AppState } from "./appState.js";
+import { createAppStateStore, panelsStateMessage, touchRecentProject, type AppState } from "./appState.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";
 import { CONTENT_SECURITY_POLICY } from "./csp.js";
 import {
@@ -568,7 +568,7 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     entry.host.ready();
     markReady(entry);
     // 패널 폭·접힘은 앱 상태에 있어 대화 호스트가 아니라 여기서 보낸다
-    return appStateStore.read().then(({ panels }) => post(entry.window, { channel: "panels:state", panels }));
+    return panelsStateMessage(appStateStore).then((message) => post(entry.window, message));
   },
   send: (entry, args) => {
     const { text, files } = required(parseSendArgs(args), "send");

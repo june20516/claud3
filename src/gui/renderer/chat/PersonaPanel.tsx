@@ -37,6 +37,9 @@ export function PersonaPanel(props: PersonaPanelProps) {
       >
         <span className="persona-face">{display.face}</span>
         <span className="persona-initial">{Array.from(display.displayName)[0] ?? ""}</span>
+        {showThinking && monologueLine !== undefined && (
+          <span className="persona-bubble" data-testid="monologue-bubble">{monologueLine}</span>
+        )}
       </div>
     );
   }

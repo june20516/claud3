@@ -1,10 +1,9 @@
 import type { PermissionCardRequest, QuestionCardRequest } from "../../shared/ipc.js";
 
-export interface PendingRequest {
-  id: number;
-  kind: "permission" | "plan" | "question";
-  request: PermissionCardRequest | QuestionCardRequest;
-}
+/** 기다리는 요청. kind로 request 모양이 정해진다 */
+export type PendingRequest =
+  | { id: number; kind: "permission" | "plan"; request: PermissionCardRequest }
+  | { id: number; kind: "question"; request: QuestionCardRequest };
 
 export type RequestAction = { type: "add"; item: PendingRequest } | { type: "remove"; id: number };
 

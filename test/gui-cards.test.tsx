@@ -93,6 +93,36 @@ describe("QuestionCard", () => {
 
 const pRequest = (over: Partial<PermissionCardRequest> = {}): PermissionCardRequest => ({ toolName: "Bash", summary: "ls", ...over });
 
+describe("QuestionCard 시트 모양 직접 입력칸", () => {
+  const sheet = (request = qRequest([question(1), question(2)])) => {
+    const onAnswer = vi.fn();
+    render(<QuestionCard request={request} position={{ index: 0, total: 1 }} variant="sheet" onAnswer={onAnswer} />);
+    return onAnswer;
+  };
+  it("시트 모양이면 카드 안 입력칸의 글이 지금 질문의 답이 된다", () => {
+    const onAnswer = sheet();
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "직접 1" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "직접 2" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(onAnswer).toHaveBeenCalledWith({ [question(1).question]: "직접 1", [question(2).question]: "직접 2" });
+  });
+  it("조합 중 Enter·빈 글은 답으로 보내지 않는다", () => {
+    const onAnswer = sheet(qRequest([question(1)]));
+    const input = screen.getByRole("textbox");
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.change(input, { target: { value: "한" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+  it("카드 모양에는 입력칸이 없다", () => {
+    render(<QuestionCard request={qRequest()} position={{ index: 0, total: 1 }} variant="card" onAnswer={vi.fn()} />);
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+});
+
 describe("PermissionCard", () => {
   const setup = (request: PermissionCardRequest) => {
     const onDecide = vi.fn();

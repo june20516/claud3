@@ -387,6 +387,47 @@ describe("ChatWindow", () => {
     expect(api.send).toHaveBeenLastCalledWith("해 줘", []);
   });
 
+  it("오류 화면에서도 입력창은 열려 있고 질문 카드가 있으면 입력이 그 질문의 답이 된다", async () => {
+    const api = setup({ phase: "error", errorMessage: "열지 못함" });
+    expect(textarea().disabled).toBe(false);
+    api.emit({
+      channel: "question:request",
+      id: 11,
+      request: { source: "command", questions: [{ question: "이름은?", header: "", options: [], multiSelect: false }] },
+    });
+    type("유리");
+    await waitFor(() => expect(api.answerQuestion).toHaveBeenCalledWith(11, { "이름은?": "유리" }));
+  });
+
+  it("카드가 떠 있으면 입력창 Esc는 턴을 끊지 않고 ■ 버튼은 끊는다", () => {
+    const api = setup({ busy: true });
+    api.emit({ channel: "permission:request", id: 12, request: { toolName: "Bash", summary: "ls" } });
+    fireEvent.keyDown(textarea(), { key: "Escape" });
+    expect(api.interrupt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("중단"));
+    expect(api.interrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it("접힌 초상화에도 혼잣말 말풍선을 보인다", () => {
+    const api = setup();
+    api.emit({ channel: "persona:display", display: baseState.persona });
+    api.emit({ channel: "panels:state", panels: { personaWidth: 280, personaCollapsed: true } });
+    event(api, { type: "thinking_delta", text: "고민 중" });
+    expect(screen.getByTestId("monologue-bubble").textContent).toBe("고민 중");
+  });
+
+  it("진행 줄이 처음 생길 때도 바닥이면 따라간다", () => {
+    const api = setup();
+    const scroller = screen.getByTestId("chat-scroll");
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+    scroller.scrollTop = 700;
+    fireEvent.scroll(scroller);
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1200 });
+    event(api, { type: "compact_start" });
+    expect(scroller.scrollTop).toBe(1200);
+  });
+
   it("command:print와 notice를 대화에 그린다", () => {
     const api = setup();
     api.emit({ channel: "command:print", text: "비용 $0.10" });

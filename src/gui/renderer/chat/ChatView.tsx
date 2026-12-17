@@ -100,7 +100,8 @@ function itemKey(item: ChatItem, index: number): string {
 /** 가운데 대화 영역. 맨 아래면 새 응답을 따라가고, 위로 올려 읽는 중이면 "새 응답 ↓"을 보인다 */
 export function ChatView({ items, progress, showThinking, persona, leading, onRetry }: ChatViewProps) {
   const scroller = useRef<HTMLDivElement>(null);
-  const { hasNew, scrollToBottom } = useAutoScroll(scroller, items);
+  // 진행 줄이 생기거나 없어질 때도 바닥이면 따라간다
+  const { hasNew, scrollToBottom } = useAutoScroll(scroller, [items, progress !== undefined]);
   return (
     <div className="chat-view">
       <div className="chat-scroll" data-testid="chat-scroll" ref={scroller}>
