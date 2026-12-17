@@ -5,27 +5,34 @@ import type { RecordEntry } from "../src/harness/record/types.js";
 
 const base = { id: "e1", at: "2026-01-01T00:00:00.000Z" };
 
+function userEntry(source: "human" | "injected"): RecordEntry {
+  return { ...base, type: "user", text: "안녕", source };
+}
+
+function assistantEntry(agentId?: string): RecordEntry {
+  return { ...base, type: "assistant", text: "응", agentId };
+}
+
+function compactEntry(): RecordEntry {
+  return { ...base, type: "compact", trigger: "manual", preTokens: 10 };
+}
+
 describe("isVisibleEntry", () => {
-  it("사람이 보낸 입력과 본 대화 assistant·tool_call은 보인다", () => {
-    const user = { ...base, type: "user", text: "안녕", source: "human" } as RecordEntry;
-    const assistant = { ...base, type: "assistant", text: "응" } as RecordEntry;
-    expect(isVisibleEntry(user)).toBe(true);
-    expect(isVisibleEntry(assistant)).toBe(true);
+  it("사람이 보낸 입력과 본 대화 assistant는 보인다", () => {
+    expect(isVisibleEntry(userEntry("human"))).toBe(true);
+    expect(isVisibleEntry(assistantEntry())).toBe(true);
   });
 
   it("agentId가 있는 항목은 숨긴다", () => {
-    const entry = { ...base, type: "assistant", text: "응", agentId: "a1" } as RecordEntry;
-    expect(isVisibleEntry(entry)).toBe(false);
+    expect(isVisibleEntry(assistantEntry("a1"))).toBe(false);
   });
 
   it("injected 입력은 숨긴다", () => {
-    const entry = { ...base, type: "user", text: "x", source: "injected" } as RecordEntry;
-    expect(isVisibleEntry(entry)).toBe(false);
+    expect(isVisibleEntry(userEntry("injected"))).toBe(false);
   });
 
   it("compact 항목은 숨긴다", () => {
-    const entry = { ...base, type: "compact", trigger: "manual", preTokens: 10 } as RecordEntry;
-    expect(isVisibleEntry(entry)).toBe(false);
+    expect(isVisibleEntry(compactEntry())).toBe(false);
   });
 });
 
