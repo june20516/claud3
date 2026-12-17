@@ -79,9 +79,8 @@ export function StartWindow({ api }: { api: AppApi }) {
   };
   const warn = (error: unknown): void => addLine(errorText(error), true);
 
-  const loadProjects = (): void => {
-    api.listRecentProjects().then(setProjects, warn);
-  };
+  /** 올리면 최근 목록을 다시 읽는다(목록에서 뺀 뒤) */
+  const [projectsVersion, setProjectsVersion] = useState(0);
 
   const onMessage = (message: MainToRenderer): void => {
     switch (message.channel) {
@@ -109,6 +108,8 @@ export function StartWindow({ api }: { api: AppApi }) {
   // 구독은 한 번만 걸고, 그 안에서는 매 렌더의 최신 처리기를 부른다
   const latest = useRef(onMessage);
   latest.current = onMessage;
+  const latestWarn = useRef(warn);
+  latestWarn.current = warn;
 
   useEffect(() => {
     const unsubscribe = api.on((message) => latest.current(message));
@@ -116,10 +117,16 @@ export function StartWindow({ api }: { api: AppApi }) {
     return unsubscribe;
   }, [api]);
 
-  // 목록 화면이 될 때마다(인격을 다 만들고 돌아온 때 포함) 최근 목록을 다시 읽는다
+  // 목록 화면이 될 때마다(인격을 다 만들고 돌아온 때 포함)와 목록에서 뺀 뒤 최근 목록을 다시 읽는다
   useEffect(() => {
-    if (phase === "startup") loadProjects();
-  }, [api, phase]);
+    if (phase !== "startup") return;
+    let live = true;
+    api.listRecentProjects().then(
+      (list) => { if (live) setProjects(list); },
+      (error: unknown) => { if (live) latestWarn.current(error); },
+    );
+    return () => { live = false; };
+  }, [api, phase, projectsVersion]);
 
   const openRecent = (project: RecentProject): void => {
     if (project.missing) {
@@ -131,7 +138,7 @@ export function StartWindow({ api }: { api: AppApi }) {
   };
 
   const removeRecent = (project: RecentProject): void => {
-    api.removeRecentProject(project.path).then(loadProjects, warn);
+    api.removeRecentProject(project.path).then(() => setProjectsVersion((version) => version + 1), warn);
   };
 
   const answer = (id: number, answers: UserQuestionAnswers | undefined): void => {
@@ -175,10 +182,14 @@ export function StartWindow({ api }: { api: AppApi }) {
       {phase === "error" && (
         <section className="start-section error-screen">
           {state?.errorMessage !== undefined && <p>{firstLine(state.errorMessage)}</p>}
-          <h2>{t("keyGuideTitle")}</h2>
-          <p>{t("keyGuideStep")}</p>
-          <pre className="key-command"><code>{t("keyGuideCommand")}</code></pre>
-          <p>{t("keyGuideAfter")}</p>
+          {state?.errorKind === "apiKey" && (
+            <>
+              <h2>{t("keyGuideTitle")}</h2>
+              <p>{t("keyGuideStep")}</p>
+              <pre className="key-command"><code>{t("keyGuideCommand")}</code></pre>
+              <p>{t("keyGuideAfter")}</p>
+            </>
+          )}
           <div className="sheet-actions">
             <button type="button" onClick={() => { api.retryApiKey().catch(warn); }}>{t("retryKey")}</button>
           </div>

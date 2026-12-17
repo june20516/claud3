@@ -53,6 +53,8 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "window:state", state })).toBe(true);
     expect(isMainToRenderer({ channel: "x" })).toBe(false);
     expect(isMainToRenderer({ channel: "window:state" })).toBe(false);
+    expect(isMainToRenderer({ channel: "window:state", state: { ...state, phase: "error", errorKind: "apiKey" } })).toBe(true);
+    expect(isMainToRenderer({ channel: "window:state", state: { ...state, phase: "error", errorKind: "other" } })).toBe(false);
     expect(isMainToRenderer({ channel: "find:result", matches: "3", active: 1 })).toBe(false);
     expect(isMainToRenderer({ channel: "notice", text: "x", level: "error" })).toBe(false);
     expect(isMainToRenderer({ channel: "ui:open", target: "nowhere" })).toBe(false);

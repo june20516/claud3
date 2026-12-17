@@ -416,6 +416,18 @@ describe("createConversationHost", () => {
     expect(done).toBe(true);
   });
 
+  it("인격 만들기 흐름이 던져도 상태(window:state)를 보낸다", async () => {
+    const ctx = await setup();
+    ctx.deps.createPersona = async () => {
+      throw new Error("만들기 실패");
+    };
+    const host = createConversationHost(ctx.deps);
+    await host.start();
+    const before = ctx.of("window:state").length;
+    await expect(host.runCommand("/persona-create mio")).rejects.toThrow("만들기 실패");
+    expect(ctx.of("window:state").length).toBe(before + 1);
+  });
+
   it("대화가 열린 창의 /persona-create는 응답 중이면 만들지 않고, 아니면 같은 처리로 만든다", async () => {
     const ctx = await setup();
     const created: string[] = [];

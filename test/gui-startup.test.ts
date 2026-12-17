@@ -22,7 +22,7 @@ describe("loadAppServicesSteps", () => {
       readUserConfig: async () => ({ config: {}, warnings: [] }),
       create,
     });
-    expect(result).toEqual({ ok: false, message: new MissingApiKeyError().message });
+    expect(result).toEqual({ ok: false, message: new MissingApiKeyError().message, kind: "apiKey" });
     expect(create).not.toHaveBeenCalled();
   });
 

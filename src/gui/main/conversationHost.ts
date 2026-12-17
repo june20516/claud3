@@ -304,8 +304,12 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     }
     const create =
       conversation?.commandContext.createPersona ?? deps.createPersona ?? standalonePersonaCreator(services, warn);
-    await runPersonaCreate(argument, { ask: askerFor("command"), print, signal: closing.signal }, create);
-    if (!closed) postState();
+    try {
+      await runPersonaCreate(argument, { ask: askerFor("command"), print, signal: closing.signal }, create);
+    } finally {
+      // 흐름이 던져도 상태를 다시 보낸다
+      if (!closed) postState();
+    }
   }
 
   return {

@@ -22,6 +22,7 @@ import {
   MAIN_CHANNEL,
   type MainToRenderer,
   type PersonaCard,
+  type ScreenErrorKind,
   type ScreenPhase,
   type WindowState,
 } from "../shared/ipc.js";
@@ -105,6 +106,7 @@ let quitting = false;
 let readyToQuit = false;
 let startPhase: ScreenPhase = "loading";
 let startError: string | undefined;
+let startErrorKind: ScreenErrorKind | undefined;
 /** 열린 창이 없을 때 난 알림. 다음에 여는 창이 넘겨받는다 */
 const orphanNotices: MainToRenderer[] = [];
 /** 여는 중인 세션 id. 같은 세션을 거의 동시에 두 번 열지 않게 한다 */
@@ -213,6 +215,7 @@ function startWindowState(windowId: number): WindowState {
     busy: false,
   };
   if (startError !== undefined) state.errorMessage = startError;
+  if (startErrorKind !== undefined) state.errorKind = startErrorKind;
   return state;
 }
 
@@ -718,9 +721,10 @@ function rebuildMenu(): void {
 // ---- 시작·종료 ----
 
 /** 시작 창을 오류 화면으로. 다시 확인(retryApiKey)으로 처음부터 다시 돈다 */
-function showStartError(message: string): void {
+function showStartError(message: string, kind?: ScreenErrorKind): void {
   startPhase = "error";
   startError = message;
+  startErrorKind = kind;
   postStartStates();
 }
 
@@ -732,6 +736,7 @@ function loadServices(): Promise<void> {
   loadingServices ??= (async () => {
     startPhase = "loading";
     startError = undefined;
+    startErrorKind = undefined;
     postStartStates();
     const result = await loadAppServicesSteps({
       readApiKey: () => readApiKey(),
@@ -746,7 +751,7 @@ function loadServices(): Promise<void> {
         }),
     });
     if (!result.ok) {
-      showStartError(result.message);
+      showStartError(result.message, result.kind);
       return;
     }
     services = result.services;
@@ -773,6 +778,7 @@ async function prepareServices(appServices: AppServices): Promise<void> {
     broadcast({ channel: "settings:changed", settings: { showThinking } });
     rebuildMenu();
     startError = undefined;
+    startErrorKind = undefined;
     await refreshStartPhase();
   } catch (error) {
     showStartError(`${START_FAILED_PREFIX}: ${errorText(error)}`);
@@ -786,6 +792,7 @@ async function retryStartup(): Promise<void> {
   else if (action === "prepare" && services !== undefined) {
     startPhase = "loading";
     startError = undefined;
+    startErrorKind = undefined;
     postStartStates();
     await prepareServices(services);
   }

@@ -11,7 +11,6 @@ import type { Runner } from "../harness/runner.js";
 import { HarnessSession } from "../harness/session.js";
 import { openPersona } from "../persona/bootstrap.js";
 import { createConditionSheet } from "../persona/condition/create.js";
-import { createPersona } from "../persona/create.js";
 import { globalGrowthRulesPath } from "../persona/growth/store.js";
 import type { GrowthTools } from "../persona/growth/tools.js";
 import { globalRelationshipRulesPath } from "../persona/relationship/store.js";
@@ -20,6 +19,7 @@ import { loadSessionList } from "../sessionList.js";
 import { countGlobalRules, runStartupFlow } from "../startupFlow.js";
 import type { StartupIo } from "../ui/runOptions.js";
 import { readUsage, recordUsageInBackground } from "../usageStore.js";
+import { personaCreator } from "./personaCreator.js";
 import type { AppServices } from "./services.js";
 
 export interface ChatSessionParams {
@@ -180,14 +180,7 @@ export async function openConversation(
           }
         },
       }),
-    createPersona: (name, io) =>
-      createPersona(name, io, {
-        runner: researchRunner,
-        modelClient,
-        onCost: recordCost,
-        clock: () => new Date(),
-        dir: personasDir,
-      }),
+    createPersona: personaCreator({ runner: researchRunner, modelClient, onCost: recordCost, personasDir }),
   };
 
   return {

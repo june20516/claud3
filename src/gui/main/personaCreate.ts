@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { AppServices } from "../../app/services.js";
 import { parseInput } from "../../commands.js";
 import type { UserQuestionAnswers } from "../../harness/prompts.js";
-import { createPersona, type PersonaCreateIo } from "../../persona/create.js";
+import { personaCreator } from "../../app/personaCreator.js";
+import type { PersonaCreateIo } from "../../persona/create.js";
 import { recordUsageInBackground } from "../../usageStore.js";
 import type { MainToRenderer } from "../shared/ipc.js";
 import { createRequestBridge } from "./requestBridge.js";
@@ -38,14 +39,14 @@ export async function runPersonaCreate(argument: string, io: PersonaCreateIo, cr
 
 /** 대화 없이 공용 기능만으로 만드는 인격 만들기(조사 실행기·ModelClient는 공용 기능의 것) */
 export function standalonePersonaCreator(services: AppServices, warn: (message: string) => void): PersonaCreator {
+  // 조사 실행기는 만들 때마다 새로 연다(대화가 없으니 묶어 둘 대화가 없다)
   return (name, io) =>
-    createPersona(name, io, {
+    personaCreator({
       runner: services.researchRunner(),
       modelClient: services.modelClient,
       onCost: (usd) => void recordUsageInBackground(usd, warn, services.configDir),
-      clock: () => new Date(),
-      dir: join(services.configDir, "personas"),
-    });
+      personasDir: join(services.configDir, "personas"),
+    })(name, io);
 }
 
 export interface StartCommandsDeps {

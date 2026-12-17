@@ -9,6 +9,8 @@ export type PermissionCardRequest = Omit<PermissionRequest, "signal">;
 export type QuestionSource = "ask_user" | "command" | "startup";
 export type QuestionCardRequest = Omit<UserQuestionRequest, "signal"> & { source: QuestionSource };
 export type ScreenPhase = "loading" | "startup" | "empty" | "chat" | "error";
+/** 오류 화면의 종류. "apiKey"면 키체인에 키가 없어 시작 창이 등록 안내를 보인다 */
+export type ScreenErrorKind = "apiKey";
 
 export interface WindowState {
   windowId: number;
@@ -22,6 +24,7 @@ export interface WindowState {
   totalCostUsd: number;
   phase: ScreenPhase;
   errorMessage?: string;
+  errorKind?: ScreenErrorKind;
   migrating: boolean;
   busy: boolean;
 }
@@ -152,7 +155,7 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
     case "command:print":
       return typeof value.text === "string";
     case "window:state":
-      return isRecord(value.state);
+      return isRecord(value.state) && (value.state.errorKind === undefined || value.state.errorKind === "apiKey");
     case "settings:changed":
       return isRecord(value.settings) && typeof value.settings.showThinking === "boolean";
     case "ui:open":

@@ -155,6 +155,7 @@ describe("StartWindow", () => {
   it("API 키가 없으면 키체인 등록 안내와 다시 확인(retryApiKey)을 보이고, 키처럼 보이는 값은 없다", async () => {
     const { api, view } = setup({
       phase: "error",
+      errorKind: "apiKey",
       errorMessage: "macOS 키체인에서 API 키(서비스 이름 'anthropic-api')를 찾을 수 없습니다.\n다음 명령으로 등록한 뒤 다시 실행해 주세요:",
     });
     expect(screen.getByText("macOS 키체인에서 API 키(서비스 이름 'anthropic-api')를 찾을 수 없습니다.")).toBeTruthy();
@@ -164,6 +165,16 @@ describe("StartWindow", () => {
     expect(text).toContain("<키>");
     expect(text).not.toContain("sk-ant-");
     expect(screen.queryByText("alpha")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "다시 확인" }));
+    await waitFor(() => expect(api.retryApiKey).toHaveBeenCalledTimes(1));
+  });
+
+  it("키와 무관한 시작 실패면 키체인 안내 없이 이유만 보이고, 다시 확인은 retryApiKey를 부른다", async () => {
+    const { api, view } = setup({ phase: "error", errorMessage: "앱을 시작하지 못했습니다: EACCES" });
+    expect(screen.getByText("앱을 시작하지 못했습니다: EACCES")).toBeTruthy();
+    const text = view.container.textContent ?? "";
+    expect(text).not.toContain("security add-generic-password");
+    expect(text).not.toContain("키체인");
     fireEvent.click(screen.getByRole("button", { name: "다시 확인" }));
     await waitFor(() => expect(api.retryApiKey).toHaveBeenCalledTimes(1));
   });
