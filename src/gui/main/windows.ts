@@ -2,6 +2,7 @@
 import { BrowserWindow, shell } from "electron";
 import { join } from "node:path";
 import type { AppState } from "./appState.js";
+import { createReloadLimiter } from "./windowPolicy.js";
 
 export type AppWindowKind = "start" | "chat";
 
@@ -11,6 +12,8 @@ export const isDev = devServerUrl !== undefined;
 
 const DEFAULT_CHAT_SIZE = { width: 1100, height: 760 };
 const START_SIZE = { width: 720, height: 560 };
+/** 화면이 1분에 3번 넘게 죽으면 다시 불러오지 않는다 */
+const RELOAD_LIMIT = { max: 3, windowMs: 60_000 };
 
 function isExternalUrl(url: string): boolean {
   return /^https?:\/\//.test(url);
@@ -27,6 +30,8 @@ export interface AppWindowOptions {
   bounds?: AppState["windowBounds"];
   /** 대화 창의 크기·위치가 바뀌었다(움직임·크기 조절을 마쳤을 때, 닫기 직전) */
   onBoundsChanged?: (bounds: NonNullable<AppState["windowBounds"]>) => void;
+  /** 화면이 짧은 시간에 너무 자주 죽어 다시 불러오기를 멈췄다 */
+  onReloadGaveUp?: () => void;
 }
 
 export function createAppWindow(options: AppWindowOptions): BrowserWindow {
@@ -55,9 +60,13 @@ export function createAppWindow(options: AppWindowOptions): BrowserWindow {
     return { action: "deny" };
   });
 
-  // 화면 프로세스가 죽으면 다시 불러온다. 화면이 ready()를 부르면 호스트가 상태를 다시 보낸다
+  // 화면 프로세스가 죽으면 다시 불러온다. 화면이 ready()를 부르면 호스트가 상태를 다시 보낸다.
+  // 계속 죽으면 다시 불러오기를 멈추고 알린다(무한 반복 방지)
+  const reloads = createReloadLimiter(RELOAD_LIMIT);
   window.webContents.on("render-process-gone", () => {
-    if (!window.isDestroyed()) window.webContents.reload();
+    if (window.isDestroyed()) return;
+    if (reloads.allow()) window.webContents.reload();
+    else options.onReloadGaveUp?.();
   });
 
   const { onBoundsChanged } = options;
