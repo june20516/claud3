@@ -22,6 +22,15 @@ describe("runHostStart", () => {
     expect(p.notifyError).toHaveBeenCalledTimes(1);
     expect(p.notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: "열기 실패" }));
     expect(p.sync).toHaveBeenCalledTimes(1);
+    // 오류를 알린 뒤 세션을 맞춘다
+    const order: string[] = [];
+    const q = params({
+      start: vi.fn(async () => { throw new Error("x"); }),
+      notifyError: vi.fn(() => { order.push("notify"); }),
+      sync: vi.fn(() => { order.push("sync"); }),
+    });
+    await runHostStart(q);
+    expect(order).toEqual(["notify", "sync"]);
   });
 
   it("인격을 열지 못했으면 잠금을 푼다", async () => {
@@ -63,5 +72,12 @@ describe("runHostStart", () => {
     await runHostStart(p);
     expect(p.notifyError).toHaveBeenCalledWith(boom);
     expect(p.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it("sync가 던져도 처리되지 않은 reject가 되지 않고 notifyError로 넘어간다", async () => {
+    const boom = new Error("sync 실패");
+    const p = params({ sync: vi.fn(() => { throw boom; }) });
+    await expect(runHostStart(p)).resolves.toBeUndefined();
+    expect(p.notifyError).toHaveBeenCalledWith(boom);
   });
 });

@@ -30,6 +30,11 @@ export async function runHostStart(params: HostStartParams): Promise<void> {
       // 잠금을 못 풀어도 세션 맞추기는 한다
       params.notifyError(error);
     }
-    params.sync();
+    try {
+      params.sync();
+    } catch (error) {
+      // void로 부르는 쪽에서 처리되지 않은 reject가 되지 않게 알림으로 넘긴다
+      params.notifyError(error);
+    }
   }
 }

@@ -109,6 +109,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let closed = false;
   /** 교체가 진행되는 동안 사용자가 보낸 말. 교체가 끝나 reset을 보낼 때 새 대화에 남도록 함께 싣는다 */
   let sentWhileReplacing: string[] | undefined;
+  let replacing = 0;
 
   const prompter = requests.prompter;
   const askerFor = requests.askerFor;
@@ -469,20 +470,23 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     async replaceSession(resume) {
       const session = conversation?.session;
       if (session === undefined || closed) return false;
-      // 교체가 시작되는 순간부터 보낸 말을 모은다(옮기기를 기다리는 동안도 포함)
-      const sent: string[] = [];
+      // 옮기는 중인 기록을 열지 않게 옮기기가 끝난 뒤 연다. 기다리는 동안은 옛 세션이 말을 받으므로 모으지 않는다.
+      if (resume !== undefined) await services.migration.done;
+      if (closed) return false;
+      // 겹친 교체가 이미 모으는 말이 있으면 이어받는다(같은 배열 공유)
+      const sent = sentWhileReplacing ?? [];
       sentWhileReplacing = sent;
+      replacing += 1;
       let replaced: boolean;
       try {
-        // 옮기는 중인 기록을 열지 않게 옮기기가 끝난 뒤 연다.
-        if (resume !== undefined) await services.migration.done;
         replaced = await session.replace(resume);
       } catch (error) {
         warn(errorText(error));
         return false;
       } finally {
-        // 겹친 다음 교체가 이미 자기 배열을 걸었으면 지우지 않는다
-        if (sentWhileReplacing === sent) sentWhileReplacing = undefined;
+        // 겹친 교체가 모두 끝났을 때만 모으기를 끝낸다
+        replacing -= 1;
+        if (replacing === 0) sentWhileReplacing = undefined;
       }
       if (replaced) {
         resumeTarget = resume;

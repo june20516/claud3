@@ -368,15 +368,41 @@ describe("createConversationHost", () => {
     expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["두 번째 교체 중"]);
   });
 
-  it("옮기기를 기다리는 동안, 그리고 기록 있는 세션 교체에서도 보낸 말이 history 뒤에 다시 그려진다", async () => {
+  it("교체 A 중에 보낸 말은 교체 B가 성공한 뒤에도 남는다", async () => {
     const ctx = await setup();
     await ctx.host.start();
+    const finishers: Array<(value: boolean) => void> = [];
+    ctx.fake.session.replace.mockImplementation(() => new Promise<boolean>((resolve) => finishers.push(resolve)));
+    const first = ctx.host.replaceSession();
+    ctx.host.send("A 중에 보낸 말", []);
+    const second = ctx.host.replaceSession();
+    ctx.host.send("B 중에 보낸 말", []);
+    finishers[0]?.(false);
+    await first;
+    finishers[1]?.(true);
+    await second;
+    expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["A 중에 보낸 말", "B 중에 보낸 말"]);
+  });
+
+  it("기록 있는 세션 교체에서도 replace 중 보낸 말은 다시 그리고, 옮기기를 기다리는 동안 보낸 말은 다시 그리지 않는다", async () => {
+    const ctx = await setup();
+    let finishMigration: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => (finishMigration = resolve));
+    ctx.deps.services = { ...ctx.deps.services, migration: { ...ctx.deps.services.migration, done } };
+    const host = createConversationHost(ctx.deps);
+    await host.start();
     ctx.fake.state.hasRecord = true;
-    const replacing = ctx.host.replaceSession("old");
-    ctx.host.send("옮기는 중 보낸 말", []);
+    let finish: (value: boolean) => void = () => undefined;
+    ctx.fake.session.replace.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    const replacing = host.replaceSession("old");
+    host.send("옮기는 중 보낸 말", []);
+    finishMigration();
+    await vi.waitFor(() => expect(ctx.fake.session.replace).toHaveBeenCalled());
+    host.send("replace 중 보낸 말", []);
+    finish(true);
     await replacing;
-    expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["옮기는 중 보낸 말"]);
-    // reset은 보내지 않는다(history가 갈아 끼운다)
+    expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["replace 중 보낸 말"]);
+    // reset은 start의 한 번뿐(history가 갈아 끼운다)
     expect(ctx.of("conversation:reset")).toHaveLength(1);
   });
 
