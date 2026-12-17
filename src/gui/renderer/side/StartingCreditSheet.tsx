@@ -13,12 +13,21 @@ export interface StartingCreditSheetProps {
   onCancel(): void;
 }
 
-/** 입력 글을 금액으로. 비었거나 숫자가 아니거나 0 미만이면 undefined */
-function parseCredit(text: string): number | undefined {
+/** 시작 잔액 상한(달러) */
+export const CREDIT_MAX_USD = 1_000_000;
+
+/** 받는 모양: 0 이상의 십진수, 소수 둘째 자리까지(지수·16진수·부호·쉼표는 받지 않는다) */
+const CREDIT_PATTERN = /^\d+(\.\d{1,2})?$/;
+
+type ParsedCredit = { kind: "empty" } | { kind: "invalid" } | { kind: "tooLarge" } | { kind: "ok"; usd: number };
+
+/** 입력 글을 금액으로 읽는다. 앞뒤 공백은 무시한다 */
+function parseCredit(text: string): ParsedCredit {
   const trimmed = text.trim();
-  if (trimmed === "") return undefined;
-  const value = Number(trimmed);
-  return Number.isFinite(value) && value >= 0 ? value : undefined;
+  if (trimmed === "") return { kind: "empty" };
+  if (!CREDIT_PATTERN.test(trimmed)) return { kind: "invalid" };
+  const usd = Number(trimmed);
+  return usd > CREDIT_MAX_USD ? { kind: "tooLarge" } : { kind: "ok", usd };
 }
 
 function errorText(error: unknown): string {
@@ -33,8 +42,9 @@ export function StartingCreditSheet({ onSave, onSaved, onCancel }: StartingCredi
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
 
-  const amount = parseCredit(text);
-  const invalid = text.trim() !== "" && amount === undefined;
+  const parsed = parseCredit(text);
+  const amount = parsed.kind === "ok" ? parsed.usd : undefined;
+  const invalid = parsed.kind === "invalid" || parsed.kind === "tooLarge";
 
   const save = async (): Promise<void> => {
     if (amount === undefined || saving) return;
@@ -63,7 +73,8 @@ export function StartingCreditSheet({ onSave, onSaved, onCancel }: StartingCredi
           onKeyDown={(event) => { if (!isComposing(event) && event.key === "Enter") void save(); }} />
       </label>
       <p className="sheet-note">{t("creditRestart")}</p>
-      {invalid && <p className="side-notice">{t("creditInvalid")}</p>}
+      {parsed.kind === "invalid" && <p className="side-notice">{t("creditInvalid")}</p>}
+      {parsed.kind === "tooLarge" && <p className="side-notice">{t("creditTooLarge")}</p>}
       {failure !== undefined && <p className="side-notice">{t("creditSaveFailed", { reason: failure })}</p>}
       <div className="sheet-actions">
         <button type="button" className="primary" disabled={amount === undefined || saving} onClick={() => void save()}>{t("creditSave")}</button>

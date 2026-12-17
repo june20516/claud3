@@ -74,7 +74,9 @@ function TurnRow({ row }: { row: CostRow }) {
     <li>
       <div className="side-row cost-turn" data-testid="cost-turn" {...approxTitle(row.approx)}>
         <span className="side-row-meta">{timeLabel(row.at)}</span>
-        {single !== undefined ? (
+        {row.models.length === 0 ? (
+          <span className="cost-model">-</span>
+        ) : single !== undefined ? (
           <span className="cost-model">{single.model}</span>
         ) : (
           <button type="button" className="cost-toggle" aria-expanded={modelsOpen} onClick={() => setModelsOpen((open) => !open)}>
@@ -86,7 +88,7 @@ function TurnRow({ row }: { row: CostRow }) {
         <span className="side-row-meta">{t("costReceived", { count: formatTokens(received) })}</span>
         <span className="cost-usd">{formatApproxUsd(row.usd)}</span>
       </div>
-      {single === undefined && modelsOpen && row.models.map((m) => (
+      {row.models.length > 1 && modelsOpen && row.models.map((m) => (
         <div key={m.model} className="side-row cost-sub" {...approxTitle(m.approx)}>
           <span className="cost-model">{m.model}</span>
           <span className="side-row-meta">{t("costSent", { count: formatTokens(m.sent) })}</span>

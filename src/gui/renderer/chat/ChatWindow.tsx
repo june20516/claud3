@@ -403,6 +403,9 @@ export function ChatWindow({ api }: { api: AppApi }) {
         // 빈 새 대화: 옛 대화·카드·대기 메시지·직접 쓴 답을 비운다
         dispatchChat({ type: "reset" });
         dispatchSide({ type: "reset" });
+        // 옛 세션 금액이 남지 않게 받기 전 모양으로 두고, 열린 비용 탭은 다시 읽는다
+        setCostBrief(undefined);
+        setCostTick((tick) => tick + 1);
         setSideRequest(undefined);
         commitRequests([]);
         commitQueued(undefined);

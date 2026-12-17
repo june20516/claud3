@@ -111,6 +111,8 @@ describe("StatusBar", () => {
     expect(formatApproxUsd(0.4249)).toBe("≈ $0.42");
     expect(formatApproxUsd(3.1)).toBe("≈ $3.10");
     expect(formatApproxUsd(0)).toBe("≈ $0.00");
+    expect(formatApproxUsd(-1)).toBe("≈ -$1.00");
+    expect(formatApproxUsd(-0.004)).toBe("≈ $0.00");
   });
 
   it("비용 요약을 받기 전에는 ≈ $0.00 ▸", () => {

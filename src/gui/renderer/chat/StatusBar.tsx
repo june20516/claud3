@@ -24,9 +24,11 @@ export function nextCycleMode(mode: PermissionMode): PermissionMode {
 
 const SELECTABLE_MODES = PERMISSION_MODES.filter((mode) => mode !== "bypass");
 
-/** 추정 금액 문구: "≈ $0.42". 금액은 늘 추정이라 ≈를 붙인다 */
+/** 추정 금액 문구: "≈ $0.42", 음수면 "≈ -$1.00". 금액은 늘 추정이라 ≈를 붙인다 */
 export function formatApproxUsd(usd: number): string {
-  return `≈ $${usd.toFixed(2)}`;
+  const amount = Math.abs(usd).toFixed(2);
+  const sign = usd < 0 && amount !== "0.00" ? "-" : "";
+  return `≈ ${sign}$${amount}`;
 }
 
 type Menu = "mode" | "model" | undefined;

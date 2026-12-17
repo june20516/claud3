@@ -103,6 +103,14 @@ describe("CostTab", () => {
     expect(row.getAttribute("title")).toBeNull();
   });
 
+  it("모델이 비면 토글 대신 -", async () => {
+    const rows: CostDetail["rows"] = [{ at: AT, models: [], usd: 0 }];
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({ rows })) }));
+    const row = screen.getByTestId("cost-turn");
+    expect(within(row).getByText("-")).toBeTruthy();
+    expect(within(row).queryByRole("button")).toBeNull();
+  });
+
   it("모델이 여럿이면 모델 N개, 펼치면 모델별 줄", async () => {
     const rows: CostDetail["rows"] = [{
       at: AT,
@@ -251,6 +259,35 @@ describe("StartingCreditSheet", () => {
     expect(props.onSaved).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["0", true, undefined],
+    ["12", true, undefined],
+    ["12.5", true, undefined],
+    ["12.50", true, undefined],
+    [" 7.25 ", true, undefined],
+    ["1000000", true, undefined],
+    ["1000000.01", false, "creditTooLarge"],
+    ["1e308", false, "creditInvalid"],
+    ["1e3", false, "creditInvalid"],
+    ["0x10", false, "creditInvalid"],
+    ["-0", false, "creditInvalid"],
+    ["-1", false, "creditInvalid"],
+    ["1,000", false, "creditInvalid"],
+    ["1.234", false, "creditInvalid"],
+    [".5", false, "creditInvalid"],
+    ["abc", false, "creditInvalid"],
+    ["", false, undefined],
+    ["   ", false, undefined],
+  ] as const)("입력 %j → 저장 가능 %s, 안내 %s", (value, enabled, notice) => {
+    sheet();
+    fireEvent.change(input(), { target: { value } });
+    expect(save().disabled).toBe(!enabled);
+    for (const key of ["creditInvalid", "creditTooLarge"] as const) {
+      if (key === notice) expect(screen.getByText(t(key))).toBeTruthy();
+      else expect(screen.queryByText(t(key))).toBeNull();
+    }
+  });
+
   it("성공하면 onSaved, 취소·Esc는 onCancel", async () => {
     const props = sheet();
     fireEvent.change(input(), { target: { value: "5" } });
@@ -341,6 +378,18 @@ describe("ChatWindow 비용", () => {
     expect(screen.getByTestId("status-cost").textContent).toBe("≈ $0.42 ▸");
     expect(screen.getByTestId("status-cost").getAttribute("title")).toBe("오늘 ≈ $3.10 · 잔액 ≈ $81.20");
     expect(within(screen.getByTestId("summary-block-cost")).getByText("오늘 ≈ $3.10")).toBeTruthy();
+  });
+
+  it("conversation:reset이면 상태 줄 금액을 받기 전 모양으로 비우고, 열린 비용 탭은 다시 읽는다", async () => {
+    const api = await setupWindow("cost");
+    expect(api.costDetail).toHaveBeenCalledTimes(1);
+    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } });
+    api.emit({ channel: "conversation:reset" });
+    await act(async () => {});
+    const status = screen.getByTestId("status-cost");
+    expect(status.textContent).toBe("≈ $0.00 ▸");
+    expect(status.getAttribute("title")).toBeNull();
+    expect(api.costDetail).toHaveBeenCalledTimes(2);
   });
 
   it("비용 탭이 열려 있을 때만 turn_result 뒤 costDetail을 다시 부른다", async () => {
