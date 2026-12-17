@@ -1,6 +1,7 @@
 // 프로젝트 열기·목록 카드에 쓰는 순수 도우미. Electron·파일을 모른다(있는지 확인은 주입).
 import { basename } from "node:path";
 import type { RecordSummary } from "../../harness/record/store.js";
+import { shortenDirectory } from "../../workspaceInfo.js";
 import type { RecentProject, SessionCard } from "../shared/ipc.js";
 import type { AppState } from "./appState.js";
 
@@ -33,12 +34,13 @@ export function orderPersonaNames(names: string[], state: AppState): string[] {
   return ordered;
 }
 
-/** 최근 프로젝트 카드. label은 폴더 이름, 폴더가 없으면 missing */
-export function recentProjectCards(state: AppState, exists: (path: string) => boolean): RecentProject[] {
+/** 최근 프로젝트 카드. label은 폴더 이름, pathLabel은 홈을 ~로 줄인 경로, 폴더가 없으면 missing */
+export function recentProjectCards(state: AppState, exists: (path: string) => boolean, homeDir: string): RecentProject[] {
   return state.recentProjects.map((project) => {
     const card: RecentProject = {
       path: project.path,
       label: basename(project.path) || project.path,
+      pathLabel: shortenDirectory(project.path, homeDir),
       lastUsedAt: project.lastUsedAt,
       missing: !exists(project.path),
     };

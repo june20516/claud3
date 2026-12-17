@@ -102,3 +102,21 @@ html, body, #root { height: 100%; margin: 0; }
 .overlay > .sheet, .overlay > .popover { width: min(560px, 90vw); max-height: 70vh; overflow-y: auto; }
 .error-screen { display: flex; flex-direction: column; gap: 12px; padding: 24px; max-width: 560px; margin: 0 auto; }
 .card-input { font: inherit; padding: 3px 6px; }
+
+/* 시작 창(시각 디자인은 나중에. 배치만) */
+.start-window { display: flex; flex-direction: column; gap: 12px; min-height: 100vh; padding: 24px; box-sizing: border-box; }
+.start-section { display: flex; flex-direction: column; gap: 8px; }
+.start-section h2 { margin: 0; font-size: 1.1em; }
+.start-note { margin: 0; font-size: 0.85em; opacity: 0.7; }
+.start-note.warn, .start-output .warn { color: #b9770e; opacity: 1; }
+.recent-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.recent-item { position: relative; display: flex; align-items: center; gap: 4px; }
+.recent-item.missing { opacity: 0.45; }
+.recent-open { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 10px; font: inherit; text-align: left; cursor: pointer; }
+.recent-label { font-weight: 600; }
+.recent-path, .recent-meta { font-size: 0.8em; opacity: 0.7; }
+.recent-meta { display: flex; gap: 0.75em; }
+.recent-popover { position: absolute; right: 0; top: 100%; z-index: 1; }
+.key-command { margin: 0; padding: 8px 10px; border-radius: 6px; background: rgba(127, 127, 127, 0.15); white-space: pre-wrap; user-select: all; }
+.start-output { display: flex; flex-direction: column; gap: 4px; }
+.start-output p { margin: 0; white-space: pre-wrap; }

@@ -2,14 +2,9 @@
 // 화면으로는 post로 메시지를 보내고, 화면의 호출은 메서드로 받는다(IPC 핸들러는 창 쪽이 건다).
 import type { Conversation, openConversation } from "../../app/conversation.js";
 import type { AppServices } from "../../app/services.js";
-import { parseInput, runCommand, startSession } from "../../commands.js";
+import { BUSY_MESSAGE, parseInput, runCommand, startSession } from "../../commands.js";
 import type { HarnessEvent, PermissionMode } from "../../harness/events.js";
-import type {
-  PermissionDecision,
-  PermissionPrompter,
-  UserQuestionAnswers,
-  UserQuestionPrompter,
-} from "../../harness/prompts.js";
+import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
 import type { ModelOption } from "../../harness/runner.js";
 import { createActionLineTracker } from "../../persona/actions.js";
 import { personaColor, personaDisplay, type PersonaDisplay } from "../../persona/display.js";
@@ -18,14 +13,9 @@ import { readMood } from "../../persona/mood.js";
 import { addUsage } from "../../usageStore.js";
 import { resolvePermissionMode } from "../../userConfig.js";
 import type { WorkspaceInfo } from "../../workspaceInfo.js";
-import type {
-  MainToRenderer,
-  PermissionCardRequest,
-  QuestionCardRequest,
-  QuestionSource,
-  ScreenPhase,
-  WindowState,
-} from "../shared/ipc.js";
+import type { MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
+import { runPersonaCreate, standalonePersonaCreator, type PersonaCreator } from "./personaCreate.js";
+import { createRequestBridge } from "./requestBridge.js";
 
 export interface ConversationHostDeps {
   windowId: number;
@@ -43,6 +33,8 @@ export interface ConversationHostDeps {
     openSession(id: string, inNewWindow: boolean): Promise<void>;
     openSessionSheet(): void;
   };
+  /** 테스트 주입. 대화가 없을 때(열지 못함) `/persona-create`가 쓰는 생성 흐름. 없으면 공용 기능으로 만든다 */
+  createPersona?: PersonaCreator;
 }
 
 export interface ConversationHost {
@@ -79,11 +71,6 @@ export const RECONNECT_FAILED_MESSAGE = "연결하지 못했어요. 메시지를
 export const USAGE_RECORD_FAILED_MESSAGE = "사용량을 기록하지 못했습니다";
 export const HISTORY_RELOAD_FAILED_MESSAGE = "이전 대화를 다시 읽지 못했어요";
 
-interface PendingRequest<Card, Answer> {
-  card: Card;
-  settle(answer: Answer): void;
-}
-
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -93,11 +80,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   const initialMode: PermissionMode = resolvePermissionMode(undefined, services.userConfig);
   // 창을 닫으면 시작 질문·명령의 중단 신호가 abort된다.
   const closing = new AbortController();
-  const permissions = new Map<number, PendingRequest<PermissionCardRequest, PermissionDecision>>();
-  const questions = new Map<number, PendingRequest<QuestionCardRequest, UserQuestionAnswers | undefined>>();
+  const requests = createRequestBridge(post);
   let tracker = createActionLineTracker();
 
-  let nextRequestId = 0;
   let conversation: Conversation | undefined;
   let phase: ScreenPhase = "loading";
   let errorMessage: string | undefined;
@@ -117,49 +102,8 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let unsubscribePersona: (() => void) | undefined;
   let closed = false;
 
-  /** 요청에 창 안 id를 붙여 보내고 답을 기다린다. signal이 abort되면 취소를 알리고 fallback으로 끝낸다 */
-  function waitForAnswer<Card, Answer>(
-    pending: Map<number, PendingRequest<Card, Answer>>,
-    card: Card,
-    signal: AbortSignal | undefined,
-    fallback: Answer,
-    send: (id: number, card: Card) => void,
-  ): Promise<Answer> {
-    if (closed || signal?.aborted === true) return Promise.resolve(fallback);
-    const id = ++nextRequestId;
-    return new Promise((resolve) => {
-      const onAbort = (): void => {
-        if (!pending.has(id)) return;
-        pending.delete(id);
-        post({ channel: "request:cancel", id });
-        resolve(fallback);
-      };
-      pending.set(id, {
-        card,
-        settle: (answer) => {
-          signal?.removeEventListener("abort", onAbort);
-          pending.delete(id);
-          resolve(answer);
-        },
-      });
-      signal?.addEventListener("abort", onAbort, { once: true });
-      send(id, card);
-    });
-  }
-
-  const postPermission = (id: number, request: PermissionCardRequest): void =>
-    post({ channel: "permission:request", id, request });
-  const postQuestion = (id: number, request: QuestionCardRequest): void =>
-    post({ channel: "question:request", id, request });
-
-  // signal은 IPC로 복제할 수 없으므로 카드에서 뺀다.
-  const prompter: PermissionPrompter = ({ signal, ...card }) =>
-    waitForAnswer(permissions, card, signal, "deny", postPermission);
-
-  const askerFor =
-    (source: QuestionSource): UserQuestionPrompter =>
-    ({ signal, ...rest }) =>
-      waitForAnswer(questions, { ...rest, source }, signal, undefined, postQuestion);
+  const prompter = requests.prompter;
+  const askerFor = requests.askerFor;
 
   const print = (text: string): void => post({ channel: "command:print", text });
   const warn = (text: string): void => post({ channel: "notice", text, level: "warn" });
@@ -334,13 +278,33 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       else await deps.actions.openSession(parsed.argument, false);
       return;
     }
-    if (conversation === undefined || closed) return;
+    if (closed) return;
+    if (parsed.name === "persona-create") {
+      await createPersonaCommand(parsed.argument);
+      return;
+    }
+    if (conversation === undefined) return;
     await runCommand(parsed, {
       ...conversation.commandContext,
       print,
       askQuestions: askerFor("command"),
       commandSignal: closing.signal,
     });
+    if (!closed) postState();
+  }
+
+  /**
+   * 대화가 열렸든 못 열렸든(오류 화면) 같은 처리로 인격을 만든다. 이름이 없으면 질문으로 묻고,
+   * 흐름이 다 끝난 뒤에 끝난다(화면이 그 뒤 인격 목록을 다시 읽는다)
+   */
+  async function createPersonaCommand(argument: string): Promise<void> {
+    if (conversation?.session.isBusy === true) {
+      print(BUSY_MESSAGE);
+      return;
+    }
+    const create =
+      conversation?.commandContext.createPersona ?? deps.createPersona ?? standalonePersonaCreator(services, warn);
+    await runPersonaCreate(argument, { ask: askerFor("command"), print, signal: closing.signal }, create);
     if (!closed) postState();
   }
 
@@ -417,11 +381,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       postPersona();
       post({ channel: "settings:changed", settings: { showThinking: deps.showThinking() } });
       // 기다리던 요청을 id 순서대로 다시 보낸다.
-      const resend: [number, () => void][] = [
-        ...[...permissions].map(([id, { card }]): [number, () => void] => [id, () => postPermission(id, card)]),
-        ...[...questions].map(([id, { card }]): [number, () => void] => [id, () => postQuestion(id, card)]),
-      ];
-      for (const [, send] of resend.sort(([a], [b]) => a - b)) send();
+      requests.resend();
       void resendHistory();
     },
 
@@ -465,12 +425,12 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       return session.listModels();
     },
 
-    answerPermission(id, decision) {
-      permissions.get(id)?.settle(decision);
+    answerPermission(id: number, decision: PermissionDecision) {
+      requests.answerPermission(id, decision);
     },
 
-    answerQuestion(id, answers) {
-      questions.get(id)?.settle(answers);
+    answerQuestion(id: number, answers: UserQuestionAnswers | undefined) {
+      requests.answerQuestion(id, answers);
     },
 
     async replaceSession(resume) {
@@ -503,8 +463,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       closed = true;
       closing.abort();
       unsubscribePersona?.();
-      for (const { settle } of [...permissions.values()]) settle("deny");
-      for (const { settle } of [...questions.values()]) settle(undefined);
+      requests.close();
       await conversation?.close();
     },
   };

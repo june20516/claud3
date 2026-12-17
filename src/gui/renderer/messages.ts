@@ -87,6 +87,21 @@ export const M = {
   findNext: "다음",
   findCount: "{active}/{matches}",
   questionTypeAnswer: "직접 답 쓰기",
+  startLoading: "시작하는 중이에요",
+  recentProjects: "최근 프로젝트",
+  recentNone: "최근에 연 프로젝트가 없어요",
+  openFolder: "폴더 열기…",
+  dropFolderHint: "폴더를 여기에 끌어 놓아도 열려요",
+  itemMenu: "항목 메뉴",
+  removeRecent: "목록에서 빼기",
+  folderMissing: "폴더를 찾을 수 없어요",
+  needPersona: "함께할 인격을 먼저 만들어요",
+  createPersonaStart: "만들기",
+  keyGuideTitle: "macOS 키체인에 API 키를 등록해 주세요",
+  keyGuideStep: "터미널에서 아래 명령을 실행하세요. <키> 자리에 API 키를 넣습니다.",
+  keyGuideCommand: "security add-generic-password -a \"$USER\" -s anthropic-api -w <키>",
+  keyGuideAfter: "등록한 뒤 다시 확인을 누르세요.",
+  retryKey: "다시 확인",
 } as const;
 
 /** 문구 키로 글을 찾고 `{이름}` 자리를 값으로 바꾼다. */

@@ -40,16 +40,18 @@ describe("orderPersonaNames", () => {
 });
 
 describe("recentProjectCards", () => {
-  it("폴더 이름을 label로, 없는 폴더는 missing", () => {
+  it("폴더 이름을 label로, 홈 아래 경로는 ~로 줄인 pathLabel, 없는 폴더는 missing", () => {
     const appState = state({
       recentProjects: [
         { path: "/w/proj", lastUsedAt: "t1", lastPersona: "mio" },
         { path: "/w/gone", lastUsedAt: "t2" },
+        { path: "/other/x", lastUsedAt: "t3" },
       ],
     });
-    expect(recentProjectCards(appState, (path) => path !== "/w/gone")).toEqual([
-      { path: "/w/proj", label: "proj", lastUsedAt: "t1", lastPersona: "mio", missing: false },
-      { path: "/w/gone", label: "gone", lastUsedAt: "t2", missing: true },
+    expect(recentProjectCards(appState, (path) => path !== "/w/gone", "/w")).toEqual([
+      { path: "/w/proj", label: "proj", pathLabel: "~/proj", lastUsedAt: "t1", lastPersona: "mio", missing: false },
+      { path: "/w/gone", label: "gone", pathLabel: "~/gone", lastUsedAt: "t2", missing: true },
+      { path: "/other/x", label: "x", pathLabel: "/other/x", lastUsedAt: "t3", missing: false },
     ]);
   });
 });

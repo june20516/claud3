@@ -386,6 +386,53 @@ describe("createConversationHost", () => {
     expect(host.sessionId).toBeUndefined();
   });
 
+  it("대화를 열지 못한 창에서도 /persona-create는 이름을 묻고 만들며, 흐름이 끝난 뒤에 resolve한다", async () => {
+    const ctx = await setup();
+    let finish = (): void => undefined;
+    const created: string[] = [];
+    ctx.deps.open = async () => ({ ok: false, message: "인격을 찾지 못했습니다" });
+    ctx.deps.createPersona = async (name, io) => {
+      created.push(name);
+      io.print("만드는 중");
+      await new Promise<void>((resolve) => (finish = resolve));
+    };
+    const host = createConversationHost(ctx.deps);
+    await host.start();
+    let done = false;
+    const running = host.runCommand("/persona-create").then(() => {
+      done = true;
+    });
+    await vi.waitFor(() => expect(ctx.of("question:request")).toHaveLength(1));
+    const card = ctx.of("question:request")[0];
+    expect(card?.request.source).toBe("command");
+    const question = card?.request.questions[0]?.question ?? "";
+    host.answerQuestion(card?.id ?? -1, { [question]: "mio" });
+    await vi.waitFor(() => expect(created).toEqual(["mio"]));
+    expect(ctx.of("command:print").map((message) => message.text)).toContain("만드는 중");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(done).toBe(false);
+    finish();
+    await running;
+    expect(done).toBe(true);
+  });
+
+  it("대화가 열린 창의 /persona-create는 응답 중이면 만들지 않고, 아니면 같은 처리로 만든다", async () => {
+    const ctx = await setup();
+    const created: string[] = [];
+    ctx.deps.createPersona = async (name) => {
+      created.push(name);
+    };
+    const host = createConversationHost(ctx.deps);
+    await host.start();
+    ctx.fake.state.busy = true;
+    await host.runCommand("/persona-create mio");
+    expect(created).toEqual([]);
+    expect(ctx.of("command:print").at(-1)?.text).toBe("턴이 끝난 뒤 다시 입력해 주세요");
+    ctx.fake.state.busy = false;
+    await host.runCommand("/persona-create mio");
+    expect(created).toEqual(["mio"]);
+  });
+
   it("answerPermission의 결정 타입을 그대로 넘긴다", async () => {
     const ctx = await setup();
     await ctx.host.start();

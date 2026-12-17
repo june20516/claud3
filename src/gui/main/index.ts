@@ -43,6 +43,7 @@ import {
   parseStringArg,
 } from "./ipcArgs.js";
 import { buildMenuTemplate, menuActionToMessage, type UiMenuAction } from "./menu.js";
+import { createStartCommands, START_NOT_READY_MESSAGE, type StartCommands } from "./personaCreate.js";
 import { choosePersona, orderPersonaNames, recentProjectCards, sessionCards } from "./projectOpen.js";
 import { applyShellEnv, loadLoginShellEnv } from "./shellEnv.js";
 import { loadAppServicesSteps, retryAction, START_FAILED_PREFIX } from "./startup.js";
@@ -56,7 +57,6 @@ const ZOOM_STEP = 0.5;
 
 const ALL_PERSONAS_BUSY_MESSAGE = "모든 인격이 다른 창에서 대화 중이에요";
 const FOLDER_NOT_FOUND_MESSAGE = "폴더를 찾을 수 없어요";
-const NOT_READY_MESSAGE = "아직 시작하는 중이에요. 잠시 뒤 다시 해 주세요";
 const SETTINGS_WRITE_FAILED_MESSAGE = "설정을 저장하지 못했습니다";
 const APP_STATE_WRITE_FAILED_MESSAGE = "앱 상태를 저장하지 못했습니다";
 const RELOAD_GAVE_UP_MESSAGE = "화면이 계속 멈춰 다시 불러오지 않았어요. 창을 닫았다가 다시 열어 주세요";
@@ -83,6 +83,8 @@ interface ChatEntry extends EntryBase {
 
 interface StartEntry extends EntryBase {
   kind: "start";
+  /** 대화 없이 돌리는 명령(/persona-create)과 그 질문 카드 */
+  commands: StartCommands;
 }
 
 type Entry = ChatEntry | StartEntry;
@@ -238,11 +240,18 @@ function showStartWindow(): void {
   }
   const window = createAppWindow({ kind: "start", title: productName(app), onReloadGaveUp: showReloadGaveUp });
   const id = window.id;
-  const entry: StartEntry = { kind: "start", ...entryBase(window) };
+  const commands = createStartCommands({
+    post: (message) => post(window, message),
+    services: () => services,
+    // 다 만들면 인격 유무를 다시 보아 목록(startup)으로 돌아온다
+    onCreated: refreshStartPhase,
+  });
+  const entry: StartEntry = { kind: "start", ...entryBase(window), commands };
   entries.set(id, entry);
   windowManager.add({ id, kind: "start", focus: () => focusWindow(window) });
   watchFind(entry);
   window.on("closed", () => {
+    commands.close();
     entries.delete(id);
     windowManager.remove(id);
   });
@@ -258,6 +267,8 @@ function startReady(entry: StartEntry): void {
   post(entry.window, { channel: "window:state", state: startWindowState(entry.window.id) });
   post(entry.window, { channel: "settings:changed", settings: { showThinking } });
   markReady(entry);
+  // 화면을 다시 불러왔으면 인격 만들기 중 기다리던 질문을 다시 보낸다
+  entry.commands.ready();
 }
 
 // ---- 대화 창 ----
@@ -468,7 +479,7 @@ async function pickFolder(from: BrowserWindow | undefined): Promise<string | und
 async function openProject(from: BrowserWindow | undefined, path: string | undefined): Promise<void> {
   if (quitting) return;
   if (services === undefined) {
-    if (from !== undefined) post(from, { channel: "notice", text: NOT_READY_MESSAGE, level: "info" });
+    if (from !== undefined) post(from, { channel: "notice", text: START_NOT_READY_MESSAGE, level: "info" });
     return;
   }
   const folder = path ?? (await pickFolder(from));
@@ -558,7 +569,10 @@ function hostOf(entry: Entry): ConversationHost | undefined {
   return entry.kind === "chat" && !entry.closing ? entry.host : undefined;
 }
 
-/** 채널마다 처리기. 빠진 채널이 있으면 컴파일 오류. 대화 호스트가 없는 창(시작 창)의 대화 호출은 무시한다 */
+/**
+ * 채널마다 처리기. 빠진 채널이 있으면 컴파일 오류. 대화 호스트가 없는 창(시작 창)의 대화 호출은 무시하되,
+ * 명령(/persona-create)과 그 질문 답은 시작 창 명령 처리로 보낸다
+ */
 const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> = {
   ready: (entry) => {
     if (entry.kind === "start") {
@@ -579,14 +593,19 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   setMode: (entry, args) => hostOf(entry)?.setMode(required(parseModeArgs(args), "setMode")),
   setModel: (entry, args) => hostOf(entry)?.setModel(required(parseStringArg(args), "setModel")),
   listModels: async (entry) => (await hostOf(entry)?.listModels()) ?? [],
-  runCommand: (entry, args) => hostOf(entry)?.runCommand(required(parseStringArg(args), "runCommand")),
+  runCommand: (entry, args) => {
+    const line = required(parseStringArg(args), "runCommand");
+    // 끝까지 기다린 뒤 resolve한다(화면은 끝난 뒤 인격 목록을 다시 읽는다)
+    return entry.kind === "start" ? entry.commands.runCommand(line) : hostOf(entry)?.runCommand(line);
+  },
   answerPermission: (entry, args) => {
     const { id, decision } = required(parseAnswerPermissionArgs(args), "answerPermission");
     hostOf(entry)?.answerPermission(id, decision);
   },
   answerQuestion: (entry, args) => {
     const { id, answers } = required(parseAnswerQuestionArgs(args), "answerQuestion");
-    hostOf(entry)?.answerQuestion(id, answers);
+    if (entry.kind === "start") entry.commands.answerQuestion(id, answers);
+    else hostOf(entry)?.answerQuestion(id, answers);
   },
   listSessions: async (entry) => {
     if (entry.kind !== "chat" || services === undefined) return [];
@@ -608,7 +627,7 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   },
   readHistory: () => loadHistory(historyFile),
   appendHistory: (_entry, args) => appendHistory(required(parseStringArg(args), "appendHistory")),
-  listRecentProjects: async () => recentProjectCards(await appStateStore.read(), isDirectory),
+  listRecentProjects: async () => recentProjectCards(await appStateStore.read(), isDirectory, homedir()),
   openProject: (entry, args) => openProject(entry.window, required(parseOpenProjectArgs(args), "openProject").path),
   removeRecentProject: (_entry, args) => {
     const path = required(parseStringArg(args), "removeRecentProject");

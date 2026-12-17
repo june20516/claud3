@@ -48,6 +48,8 @@ export interface PersonaCard {
 export interface RecentProject {
   path: string;
   label: string;
+  /** 홈 아래면 ~로 줄인 경로(화면은 홈을 모른다) */
+  pathLabel: string;
   lastUsedAt: string;
   lastPersona?: string;
   missing: boolean;

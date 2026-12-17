@@ -77,7 +77,7 @@ export interface MigrationProgress {
   done: Promise<unknown>;
 }
 
-const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
+export const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
 export const MIGRATING_MESSAGE = "이전 대화를 옮기는 중이에요";
 
 /** 옮기기가 돌면 안내 줄을 보이고 끝날 때까지 기다린다. 옮기는 중인 기록을 여는 일을 막는다. */
