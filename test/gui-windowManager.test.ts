@@ -1,0 +1,91 @@
+import { describe, expect, it, vi } from "vitest";
+import { createWindowManager, type ManagedWindow } from "../src/gui/main/windowManager.js";
+
+function win(id: number, extra: Partial<ManagedWindow> = {}): ManagedWindow {
+  return { id, kind: "chat", focus: vi.fn(), ...extra };
+}
+
+describe("창 관리자", () => {
+  it("다른 창이 잡은 인격은 잡을 수 없고 잡은 창을 돌려준다", () => {
+    const m = createWindowManager();
+    const w1 = win(1);
+    m.add(w1);
+    m.add(win(2));
+    expect(m.claimPersona(1, "yuri")).toEqual({ ok: true });
+    expect(m.claimPersona(1, "yuri")).toEqual({ ok: true });
+    const r = m.claimPersona(2, "yuri");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.holder).toBe(w1);
+    expect(m.holderOfPersona("yuri")).toBe(w1);
+  });
+
+  it("인격을 바꾸면 이전 인격이 풀린다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.add(win(2));
+    m.claimPersona(1, "yuri");
+    m.claimPersona(1, "mio");
+    expect(m.get(1)?.persona).toBe("mio");
+    expect(m.holderOfPersona("yuri")).toBeUndefined();
+    expect(m.claimPersona(2, "yuri")).toEqual({ ok: true });
+  });
+
+  it("창을 지우면 잡은 인격을 놓는다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.add(win(2));
+    m.claimPersona(1, "yuri");
+    m.remove(1);
+    expect(m.get(1)).toBeUndefined();
+    expect(m.claimPersona(2, "yuri")).toEqual({ ok: true });
+  });
+
+  it("add는 창의 인격을 잡고, 이미 잡혀 있으면 던진다", () => {
+    const m = createWindowManager();
+    m.add(win(1, { persona: "yuri" }));
+    expect(m.holderOfPersona("yuri")?.id).toBe(1);
+    expect(() => m.add(win(2, { persona: "yuri" }))).toThrow();
+    expect(m.get(2)).toBeUndefined();
+  });
+
+  it("없는 창 id로 잡으면 던진다", () => {
+    expect(() => createWindowManager().claimPersona(9, "yuri")).toThrow();
+  });
+
+  it("인격 없는 창은 여러 개 둘 수 있고 시작 창은 chatWindows에서 빠진다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.add(win(2));
+    m.add(win(3, { kind: "start" }));
+    expect(m.chatWindows().map((w) => w.id)).toEqual([1, 2]);
+  });
+
+  it("세션 창을 찾아 focus하고 exceptId는 제외한다", () => {
+    const m = createWindowManager();
+    const w1 = win(1);
+    m.add(w1);
+    m.add(win(2));
+    m.setSession(1, "s1");
+    expect(m.holderOfSession("s1")).toBe(w1);
+    expect(m.get(1)?.sessionId).toBe("s1");
+    expect(m.focusIfOpen({ sessionId: "s1" })).toBe(true);
+    expect(w1.focus).toHaveBeenCalledTimes(1);
+    expect(m.focusIfOpen({ sessionId: "s1" }, 1)).toBe(false);
+    expect(w1.focus).toHaveBeenCalledTimes(1);
+    m.setSession(1, undefined);
+    expect(m.holderOfSession("s1")).toBeUndefined();
+  });
+
+  it("세션을 못 찾으면 인격 창으로 간다 (⌘K와 새 창 시트)", () => {
+    const m = createWindowManager();
+    const w1 = win(1);
+    m.add(w1);
+    m.add(win(2));
+    m.claimPersona(1, "yuri");
+    expect(m.focusIfOpen({ persona: "yuri", sessionId: "s9" }, 2)).toBe(true);
+    expect(m.focusIfOpen({ persona: "yuri" })).toBe(true);
+    expect(w1.focus).toHaveBeenCalledTimes(2);
+    expect(m.claimPersona(2, "yuri").ok).toBe(false);
+    expect(m.focusIfOpen({ persona: "mio" })).toBe(false);
+  });
+});
