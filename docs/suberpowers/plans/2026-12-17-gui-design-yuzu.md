@@ -41,10 +41,10 @@
 **Interfaces:**
 - Produces: `type GuiTheme = "system" | "light" | "dark"`; `UserConfig.guiTheme?: GuiTheme`; `buildMenuTemplate`의 params에 `theme: GuiTheme`, `MenuActions.setTheme(theme: GuiTheme): void`.
 
-- [ ] 실패하는 시험: `guiTheme: "dark"` → 그대로, `guiTheme: 3`·`"blue"` → 경고 한 줄(값 포함)과 키 없음; 메뉴 템플릿의 "화면 밝기" 하위 세 항목이 `type: "radio"`이고 `theme` 값에 맞는 것만 `checked`, 클릭하면 `setTheme`에 그 값.
-- [ ] 실패 확인 → 구현 → 통과 확인(`npx vitest run <파일>`), `npm run typecheck`.
-- [ ] main: 시작 때 `nativeTheme.themeSource = config.guiTheme ?? "system"`; `setTheme`는 themeSource를 바꾸고 `writeUserConfig({ guiTheme })`(실패는 경고 문구, 이번 실행 값은 유지), 메뉴를 다시 만든다.
-- [ ] Commit.
+- [x] 실패하는 시험: `guiTheme: "dark"` → 그대로, `guiTheme: 3`·`"blue"` → 경고 한 줄(값 포함)과 키 없음; 메뉴 템플릿의 "화면 밝기" 하위 세 항목이 `type: "radio"`이고 `theme` 값에 맞는 것만 `checked`, 클릭하면 `setTheme`에 그 값.
+- [x] 실패 확인 → 구현 → 통과 확인(`npx vitest run <파일>`), `npm run typecheck`.
+- [x] main: 시작 때 `nativeTheme.themeSource = config.guiTheme ?? "system"`; `setTheme`는 themeSource를 바꾸고 `writeUserConfig({ guiTheme })`(실패는 경고 문구, 이번 실행 값은 유지), 메뉴를 다시 만든다.
+- [x] Commit.
 
 ### Task 2: 유자 팔레트와 화면 스타일
 
@@ -66,14 +66,14 @@
 
 **Files:** `src/gui/main/conversationHost.ts`, `src/gui/main/index.ts`, `src/gui/main/shellEnv.ts`(또는 `.zlogout` 출력을 읽는 곳), 각 시험 파일
 
-- [ ] 교체(replace) 중에 보낸 말이 `conversation:reset`에 지워지지 않는다: 교체 중 보낸 말은 새 대화 첫 줄로 남는 시험 → 고침.
-- [ ] 닫힌 호스트의 늦은 `window:state`·warn·print는 창으로 보내지 않는다: `post` 앞에서 closed를 확인하는 시험 → 고침.
-- [ ] `deps.open`이 던지면 잠금이 풀린다: 던진 뒤 같은 동작을 다시 하면 열리는 시험 → 고침(`finally`).
-- [ ] 로그인 셸 환경 읽기에서 `.zlogout`이 찍는 출력이 마지막 변수 값에 붙지 않는다: 구분자 뒤 출력이 섞인 입력 시험 → 고침.
-- [ ] 전체 `npm test`, `npm run typecheck`. Commit.
+- [x] 교체(replace) 중에 보낸 말이 `conversation:reset`에 지워지지 않는다: 교체 중 보낸 말은 새 대화 첫 줄로 남는 시험 → 고침.
+- [x] 닫힌 호스트의 늦은 `window:state`·warn·print는 창으로 보내지 않는다: `post` 앞에서 closed를 확인하는 시험 → 고침.
+- [x] `deps.open`이 던지면 잠금이 풀린다: 던진 뒤 같은 동작을 다시 하면 열리는 시험 → 고침(`finally`).
+- [x] 로그인 셸 환경 읽기에서 `.zlogout`이 찍는 출력이 마지막 변수 값에 붙지 않는다: 구분자 뒤 출력이 섞인 입력 시험 → 고침.
+- [x] 전체 `npm test`, `npm run typecheck`. Commit.
 
 ### Task 4: 문서
 
-- [ ] spec 9절에 "시각 디자인" 단락(유자 팔레트, 하프 틴트 & 헤어라인, 밝기 선택과 저장 위치, 팔레트 바꿔 끼우기 규칙) 추가.
-- [ ] `CLAUDE.md` 구조 표: `src/userConfig.ts` 행에 `guiTheme`, GUI 행에 `theme/yuzu.css`·밝기 메뉴. README의 GUI 설명에 밝기 선택 한 줄.
-- [ ] Commit.
+- [x] spec 9절에 "시각 디자인" 단락(유자 팔레트, 하프 틴트 & 헤어라인, 밝기 선택과 저장 위치, 팔레트 바꿔 끼우기 규칙) 추가.
+- [x] `CLAUDE.md` 구조 표: `src/userConfig.ts` 행에 `guiTheme`, GUI 행에 `theme/yuzu.css`·밝기 메뉴. README의 GUI 설명에 밝기 선택 한 줄.
+- [x] Commit.

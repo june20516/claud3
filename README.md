@@ -251,6 +251,7 @@ SDK가 `~/.claude`나 프로젝트 `.claude` 설정을 직접 읽지 않습니�
   - 인격에 대기 중인 관계 단계 제안이 있으면 시작 질문이 끝난 뒤 `/relationship review`가 터미널처럼 뜹니다.
   - 인격을 열지 못한 창은 오류 화면을 보이고 그 인격의 잠금을 놓습니다(다른 창에서 열 수 있음).
 - **혼잣말**: 모델의 생각 요약을 말풍선과 흐린 줄로 보여 줍니다. 생각 요약은 GUI 대화만 실행기에 요청합니다(터미널은 요청하지 않음). 메뉴 "보기 > 혼잣말 보이기"로 끄고 켜며 앱 설정 폴더의 `config.json`에 `showThinking`으로 저장됩니다(없으면 켜짐).
+- **화면 밝기**: 메뉴 "보기 > 화면 밝기"에서 시스템 설정 따름·밝게·어둡게를 고릅니다. 앱 설정 폴더의 `config.json`에 `guiTheme`(`system`·`light`·`dark`)로 저장되고 없으면 시스템 설정을 따릅니다.
 - **상태 저장**: 최근 프로젝트·마지막 인격·패널 폭·접힘·창 크기는 앱 설정 폴더의 `gui/state.json`에 저장합니다. 입력 기록은 터미널과 같은 `history` 파일을 씁니다.
 - **환경**: Dock에서 연 앱은 셸 설정을 물려받지 않으므로 시작할 때 로그인 셸의 환경(PATH 등, 5초 제한)을 읽어 Bash·훅·MCP에 씁니다. rc 파일이 찍는 글은 건너뛰고 환경만 읽습니다.
 - **패키징과 승격**: `npm run promote`(와 `npm run rollback`)는 안정판 worktree를 갱신한 뒤 `.app`도 만들어 `~/Applications`에 바꿔 둡니다(`scripts/build-app.sh`). `.app` 만들기가 실패해도 터미널 안정판 승격·되돌리기는 그대로 끝나고 안내만 stderr로 나옵니다(승격·되돌리기 중 어느 쪽인지 함께 알림). GUI 이전 태그로 되돌리면 그 안정판에 `gui:package`가 없어 `.app`을 만들지 않았다고 안내합니다. `npm audit`에는 빌드 도구(electron-builder) 하위의 moderate 경고가 남아 있지만 실행되는 앱에는 들어가지 않습니다(`npm audit --omit=dev` 0건). `package.json`의 `overrides`(`tar`·`semver@7`)는 electron-builder 하위 의존성의 알려진 취약점을 고친 버전으로 올린 것입니다. `semver@7`을 빼면 `npm audit`가 11건에서 12건으로 늘어 남겨 둡니다.
