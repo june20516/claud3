@@ -70,6 +70,8 @@ export interface AppServicesOptions {
   /** 테스트·GUI 패키징용. 없으면 createChatSdkRunner/createResearchSdkRunner */
   runners?: { chat: () => Runner; research: () => Runner };
   claudeExecutablePath?: string;
+  /** 테스트용. 없으면 Anthropic API 클라이언트 */
+  modelClient?: ModelClient;
 }
 
 /** 프로세스당 한 번 만드는 공용 기능. 대화(창)마다 `openConversation`이 이것을 함께 쓴다. */
@@ -88,7 +90,7 @@ export interface AppServices {
   configDir: string;
   homeDir: string;
   resolveConfig(cwd: string): (onWarning: (m: string) => void) => Promise<ResolvedHarnessConfig>;
-  importDeps(cwd: string, interactive: boolean): ImportFlowDeps;
+  importDeps(cwd: string): ImportFlowDeps;
   chatRunner(): Runner;
   researchRunner(): Runner;
 }
@@ -102,7 +104,7 @@ export function createAppServices(options: AppServicesOptions): AppServices {
   // 하네스 공통 저장소. 연결마다 구성을 다시 읽고(캐시하지 않음), "항상 허용" 규칙을 저장한다.
   const harnessStore = createHarnessStore({ configDir, onWarning });
   // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
-  const modelClient = createAnthropicModelClient({ apiKey });
+  const modelClient = options.modelClient ?? createAnthropicModelClient({ apiKey });
   const records = createRecordStore({ configDir, onWarning });
   // 옮기기 경고는 끝난 뒤 한 줄로 화면에 보낸다. 화면이 닫힌 뒤면 종료 때 터미널에 낸다.
   const notices = createNoticeChannel();
@@ -141,8 +143,7 @@ export function createAppServices(options: AppServicesOptions): AppServices {
     homeDir,
     resolveConfig: (cwd) => (configOnWarning) =>
       resolveHarnessConfig({ store: harnessStore, cwd, homeDir, userConfig: rulebookConfig, onWarning: configOnWarning }),
-    // interactive는 지금 가져오기 의존성에 쓰이지 않는다(시작 흐름이 따로 받는다). 계약을 맞춰 둔다.
-    importDeps: (cwd, _interactive) => ({
+    importDeps: (cwd) => ({
       store: harnessStore,
       sources: allSources({ homeDir, env: process.env, onWarning: publishNotice }),
       appSettings: userConfigAppSettings(configDir),

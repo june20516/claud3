@@ -148,19 +148,26 @@ export function growthAskerFor(interactive: boolean, asker: UserQuestionPrompter
   return interactive ? asker : undefined;
 }
 
+export const UI_NOT_READY_MESSAGE = "화면이 아직 준비되지 않았습니다";
+
 /**
  * 화면(ChatUi)은 대화를 연 뒤에 만든다(인격을 열지 못하면 화면 없이 끝낸다). 그런데 세션은 열 때 권한·질문 창을 받아야 하므로,
  * 화면이 생기면 그쪽으로 넘기는 늦게 묶는 창을 먼저 넘긴다. 창은 세션이 시작된 뒤에야 불리므로 그때는 화면이 묶여 있다.
  */
-function lateBoundUiPrompts(): { prompter: PermissionPrompter; asker: UserQuestionPrompter; bind(ui: ChatUi): void } {
-  let bound: ChatUi | undefined;
-  const ui = (): ChatUi => {
-    if (bound === undefined) throw new Error("화면이 아직 준비되지 않았습니다");
+export function lateBoundUiPrompts(): {
+  prompter: PermissionPrompter;
+  asker: UserQuestionPrompter;
+  bind(ui: Pick<ChatUi, "prompter" | "asker">): void;
+} {
+  let bound: Pick<ChatUi, "prompter" | "asker"> | undefined;
+  const ui = (): Pick<ChatUi, "prompter" | "asker"> => {
+    if (bound === undefined) throw new Error(UI_NOT_READY_MESSAGE);
     return bound;
   };
   return {
-    prompter: (request) => ui().prompter(request),
-    asker: (request) => ui().asker(request),
+    // 묶기 전 호출은 거절된 promise로 돌려준다
+    prompter: async (request) => ui().prompter(request),
+    asker: async (request) => ui().asker(request),
     bind: (next) => {
       bound = next;
     },

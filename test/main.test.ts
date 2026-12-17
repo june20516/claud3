@@ -6,7 +6,12 @@ import { describe, expect, it, vi } from "vitest";
 import { AsyncQueue } from "../src/asyncQueue.js";
 import type { HarnessEvent, RunnerEvent } from "../src/harness/events.js";
 import type { HookInput } from "../src/harness/hooks.js";
-import type { UserQuestionPrompter } from "../src/harness/prompts.js";
+import type {
+  PermissionPrompter,
+  PermissionRequest,
+  UserQuestionPrompter,
+  UserQuestionRequest,
+} from "../src/harness/prompts.js";
 import { emptyHarnessConfig } from "../src/harness/config/resolve.js";
 import { createRecordStore } from "../src/harness/record/store.js";
 import type { Runner, RunnerOpenParams, RunnerSession, UserInput } from "../src/harness/runner.js";
@@ -16,10 +21,12 @@ import {
   createChatSession,
   growthAskerFor,
   isInteractive,
+  lateBoundUiPrompts,
   parseArgs,
   readVersion,
   shouldUsePlainUi,
   startMigration,
+  UI_NOT_READY_MESSAGE,
   waitForMigrationBeforeExit,
 } from "../src/main.js";
 import { MIGRATE_FAILED_PREFIX } from "../src/harness/record/migrate.js";
@@ -431,5 +438,30 @@ describe("waitForMigrationBeforeExit", () => {
     const printed: string[] = [];
     await waitForMigrationBeforeExit({ inProgress: () => false, done: Promise.resolve() }, (line) => printed.push(line));
     expect(printed).toEqual([]);
+  });
+});
+
+describe("lateBoundUiPrompts", () => {
+  it("묶기 전에 부르면 준비되지 않았다는 문구로 거절한다", async () => {
+    const prompts = lateBoundUiPrompts();
+    await expect(
+      prompts.prompter({ toolName: "Bash", summary: "ls" }),
+    ).rejects.toThrow(UI_NOT_READY_MESSAGE);
+    await expect(prompts.asker({ questions: [] })).rejects.toThrow(
+      UI_NOT_READY_MESSAGE,
+    );
+  });
+
+  it("묶은 뒤에는 묶은 화면의 prompter·asker로 넘긴다", async () => {
+    const prompter = vi.fn<PermissionPrompter>(async () => "allow");
+    const asker = vi.fn<UserQuestionPrompter>(async () => ({ "질문": "답" }));
+    const prompts = lateBoundUiPrompts();
+    prompts.bind({ prompter, asker });
+    const request: PermissionRequest = { toolName: "Bash", summary: "ls" };
+    const question: UserQuestionRequest = { questions: [] };
+    expect(await prompts.prompter(request)).toBe("allow");
+    expect(prompter).toHaveBeenCalledWith(request);
+    expect(await prompts.asker(question)).toEqual({ "질문": "답" });
+    expect(asker).toHaveBeenCalledWith(question);
   });
 });

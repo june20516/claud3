@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -31,10 +31,24 @@ function tempDir(prefix: string): string {
 }
 
 const openedServices: AppServices[] = [];
-function makeServices(): { services: AppServices; configDir: string; warnings: string[] } {
+function makeServices(options: { persona?: string } = {}): {
+  services: AppServices;
+  configDir: string;
+  warnings: string[];
+  model: ReturnType<typeof fakeModelClient>;
+} {
   const configDir = tempDir("app-config-");
   const homeDir = tempDir("app-home-");
   const warnings: string[] = [];
+  if (options.persona !== undefined) {
+    mkdirSync(join(configDir, "personas"), { recursive: true });
+    copyFileSync(
+      new URL(`./fixtures/persona-${options.persona}.json`, import.meta.url),
+      join(configDir, "personas", `${options.persona}.json`),
+    );
+  }
+  // 인격의 백그라운드 판단이 실제 API를 부르지 않게 가짜 클라이언트를 넣는다
+  const model = fakeModelClient({ failure: "시험에서는 부르지 않음" });
   const services = createAppServices({
     apiKey: "sk-test",
     userConfig: {},
@@ -42,9 +56,10 @@ function makeServices(): { services: AppServices; configDir: string; warnings: s
     homeDir,
     configDir,
     runners: { chat: fakeRunner, research: fakeRunner },
+    modelClient: model.client,
   });
   openedServices.push(services);
-  return { services, configDir, warnings };
+  return { services, configDir, warnings, model };
 }
 
 afterEach(async () => {
@@ -108,6 +123,30 @@ describe("openConversation", () => {
     expect(result).toEqual({ ok: false, message: expected.message });
   });
 
+  it("인격을 주면 그 인격 런타임과 인격 명령을 담고, 성장 질문 창을 묶을 수 있다", async () => {
+    const { services } = makeServices({ persona: "rapi" });
+    const cwd = tempDir("app-cwd-");
+    const result = await openConversation(services, {
+      cwd,
+      persona: "rapi",
+      prompter,
+      asker,
+      initialMode: "default",
+      interactive: true,
+    });
+    if (!result.ok) throw new Error(result.message);
+    const { conversation } = result;
+    expect(conversation.persona?.snapshot().profile.name).toBe("rapi");
+    expect(conversation.commandContext.currentPersonaName).toBe("rapi");
+    expect(conversation.commandContext.relationship).toBeDefined();
+    expect(conversation.commandContext.growth).toBeDefined();
+    // 새 인격은 관계 0단계라 대기 제안이 없다
+    expect(conversation.pendingProposal).toBe(false);
+    expect(() => conversation.bindGrowthAsker(asker)).not.toThrow();
+    expect(() => conversation.bindGrowthAsker(undefined)).not.toThrow();
+    await conversation.close();
+  });
+
   it("두 번 열어도 기록·하네스 저장소는 공용이고 세션은 따로다", async () => {
     const { services } = makeServices();
     const first = await openConversation(services, {
@@ -139,7 +178,7 @@ describe("createAppServices", () => {
   it("importDeps·resolveConfig는 받은 cwd와 공용 저장소를 쓴다", async () => {
     const { services, configDir } = makeServices();
     const cwd = tempDir("app-cwd-");
-    const deps = services.importDeps(cwd, false);
+    const deps = services.importDeps(cwd);
     expect(deps.cwd).toBe(cwd);
     expect(deps.store).toBe(services.harnessStore);
     expect(deps.records).toBe(services.records);

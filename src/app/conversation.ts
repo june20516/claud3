@@ -153,7 +153,7 @@ export async function openConversation(
     configWarning: services.configWarning,
   });
   // /import와 첫 실행 가져오기가 같은 의존성을 쓴다.
-  const importDeps = services.importDeps(cwd, params.interactive);
+  const importDeps = services.importDeps(cwd);
   const researchRunner = services.researchRunner();
 
   const commandContext: Conversation["commandContext"] = {
