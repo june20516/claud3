@@ -518,6 +518,8 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 .status-spacer { flex: 1; }
 .status-menu { position: relative; }
 .status-menu > button { padding: 1px 4px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.status-cost { padding: 1px 4px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.status-cost:hover { background: var(--c-surface-2); color: var(--c-text); }
 .status-menu > button:hover:not(:disabled) { background: var(--c-surface-2); color: var(--c-text); }
 .status-list {
   position: absolute;
@@ -645,3 +647,21 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 .summary-row { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
 .summary-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary-plan { margin: 0; white-space: pre-wrap; font-size: 12px; color: var(--c-text-2); }
+
+/* 비용 탭: 합계 세 줄, 흐린 안내, 헤어라인 턴 목록, 펼치는 하위 줄 */
+.side-cost .side-notice { margin-top: 0; }
+.cost-total { margin: 0 0 4px; font-size: 13px; }
+.cost-dim { margin: 6px 0 0; font-size: 12px; color: var(--c-text-3); }
+.cost-change { margin-top: 4px; font-size: 12px; }
+.cost-turn { font-size: 12px; }
+.cost-model { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+.cost-usd { flex: none; font-family: var(--font-mono); font-size: 12px; }
+.cost-toggle, .cost-persona { display: flex; gap: 4px; align-items: baseline; border: 0; background: none; padding: 0; color: var(--c-text-2); cursor: pointer; }
+.cost-toggle { flex: 1; min-width: 0; font-size: 12px; }
+.cost-toggle:hover, .cost-persona:hover { color: var(--c-text); }
+.cost-persona { padding: 2px 4px 4px 18px; font-size: 12px; }
+.cost-sub { padding: 2px 4px 2px 18px; font-size: 12px; color: var(--c-text-2); }
+.credit-sheet { margin-top: 6px; padding: 12px; background: var(--c-surface); }
+.credit-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--c-text-2); }
+.credit-field input { padding: 5px 8px; font-family: var(--font-mono); }
+.credit-sheet .side-notice { margin: 0; }

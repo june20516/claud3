@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PersonaPanel } from "../src/gui/renderer/chat/PersonaPanel.js";
-import { StatusBar, nextCycleMode } from "../src/gui/renderer/chat/StatusBar.js";
+import { StatusBar, formatApproxUsd, nextCycleMode } from "../src/gui/renderer/chat/StatusBar.js";
 import type { WindowState } from "../src/gui/shared/ipc.js";
 import type { PersonaDisplay } from "../src/persona/display.js";
 
@@ -89,7 +89,7 @@ describe("StatusBar", () => {
     const onSetMode = vi.fn();
     const onSetModel = vi.fn();
     const listModels = vi.fn().mockResolvedValue([{ id: "m1", label: "모델1" }]);
-    const view = render(<StatusBar state={state(over)} onSetMode={onSetMode} onSetModel={onSetModel} listModels={listModels} />);
+    const view = render(<StatusBar state={state(over)} onOpenCost={vi.fn()} onSetMode={onSetMode} onSetModel={onSetModel} listModels={listModels} />);
     return { onSetMode, onSetModel, listModels, view };
   };
 
@@ -101,10 +101,32 @@ describe("StatusBar", () => {
     expect(nextCycleMode("bypass")).toBe("default");
   });
 
-  it("디렉터리·브랜치를 보인다(비용은 Task 13에서 다시 그린다)", () => {
+  it("디렉터리·브랜치를 보인다", () => {
     setup();
     expect(screen.getByText("~/b")).toBeTruthy();
     expect(screen.getByText("main")).toBeTruthy();
+  });
+
+  it("formatApproxUsd는 ≈ $와 소수 둘째 자리", () => {
+    expect(formatApproxUsd(0.4249)).toBe("≈ $0.42");
+    expect(formatApproxUsd(3.1)).toBe("≈ $3.10");
+    expect(formatApproxUsd(0)).toBe("≈ $0.00");
+  });
+
+  it("비용 요약을 받기 전에는 ≈ $0.00 ▸", () => {
+    setup();
+    expect(screen.getByTestId("status-cost").textContent).toBe("≈ $0.00 ▸");
+  });
+
+  it("세션 금액과 오늘·잔액 툴팁을 보이고 누르면 비용 탭을 연다", () => {
+    const onOpenCost = vi.fn();
+    render(<StatusBar state={state()} cost={{ sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 }} onOpenCost={onOpenCost}
+      onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={vi.fn().mockResolvedValue([])} />);
+    const button = screen.getByTestId("status-cost");
+    expect(button.textContent).toBe("≈ $0.42 ▸");
+    expect(button.getAttribute("title")).toBe("오늘 ≈ $3.10 · 잔액 ≈ $81.20");
+    fireEvent.click(button);
+    expect(onOpenCost).toHaveBeenCalledTimes(1);
   });
 
   it("모드 목록에 bypass가 없고 고르면 알린다", () => {
@@ -139,7 +161,7 @@ describe("StatusBar", () => {
   it("늦게 온 옛 응답이 새 결과를 덮지 않는다", async () => {
     const resolvers: Array<(models: { id: string; label: string }[]) => void> = [];
     const listModels = vi.fn(() => new Promise<{ id: string; label: string }[]>((resolve) => { resolvers.push(resolve); }));
-    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={listModels} />);
+    render(<StatusBar state={state()} onOpenCost={vi.fn()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={listModels} />);
     const button = screen.getByTestId("model-button");
     fireEvent.click(button); // 열기 (요청 1)
     fireEvent.click(button); // 닫기
@@ -153,12 +175,12 @@ describe("StatusBar", () => {
 
   it("목록을 불러오지 못하면 실패 문구, 비면 빈 목록 문구", async () => {
     const failing = vi.fn().mockRejectedValue(new Error("x"));
-    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={failing} />);
+    render(<StatusBar state={state()} onOpenCost={vi.fn()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={failing} />);
     fireEvent.click(screen.getByTestId("model-button"));
     expect(await screen.findByText("모델 목록을 불러오지 못했어요")).toBeTruthy();
     cleanup();
     const empty = vi.fn().mockResolvedValue([]);
-    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={empty} />);
+    render(<StatusBar state={state()} onOpenCost={vi.fn()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={empty} />);
     fireEvent.click(screen.getByTestId("model-button"));
     expect(await screen.findByText("고를 수 있는 모델이 없어요")).toBeTruthy();
   });

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import type { CostBrief, PanelsState, SideTab, SummaryBlockId, SummaryBlockState } from "../../shared/ipc.js";
+import { formatApproxUsd } from "../chat/StatusBar.js";
 import { t } from "../messages.js";
 import { relativePath } from "./fileTree.js";
 import { OpenSideContext } from "./layout.js";
@@ -37,11 +38,6 @@ const BLOCK_TAB: Record<SummaryBlockId, SideTab> = {
   files: "files",
   plan: "plan",
 };
-
-/** 금액 문구(대략). 비용 탭의 금액 형식 함수가 생기면 그쪽으로 합친다 */
-function approxUsd(usd: number): string {
-  return `$${usd.toFixed(2)}`;
-}
 
 /** 블록 하나의 내용. 비어 있으면 body가 undefined */
 function blockBody(id: SummaryBlockId, state: SidePanelState, cost: CostBrief | undefined): ReactNode | undefined {
@@ -86,8 +82,8 @@ function blockBody(id: SummaryBlockId, state: SidePanelState, cost: CostBrief | 
       if (cost === undefined) return undefined;
       return (
         <>
-          <p className="summary-line">{t("summaryCostSession", { amount: approxUsd(cost.sessionUsd) })}</p>
-          <p className="summary-line">{t("summaryCostToday", { amount: approxUsd(cost.todayUsd) })}</p>
+          <p className="summary-line">{t("summaryCostSession", { amount: formatApproxUsd(cost.sessionUsd) })}</p>
+          <p className="summary-line">{t("summaryCostToday", { amount: formatApproxUsd(cost.todayUsd) })}</p>
         </>
       );
     case "generated": {

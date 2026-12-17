@@ -4,6 +4,7 @@ import type { PersonaDisplay } from "../../../persona/display.js";
 import {
   DEFAULT_PANELS,
   type AppApi,
+  type CostBrief,
   type MainToRenderer,
   type PanelsState,
   type PersonaCard,
@@ -23,6 +24,7 @@ import { ConfirmStop } from "../sheets/ConfirmStop.js";
 import { isComposing } from "../sheets/keys.js";
 import { PersonaSheet } from "../sheets/PersonaSheet.js";
 import { SessionSheet } from "../sheets/SessionSheet.js";
+import { CostTab } from "../side/CostTab.js";
 import { clampSideWidth, OpenSideContext, sideAutoCollapsed, type SideOpenRequest } from "../side/layout.js";
 import { DiffTab } from "../side/DiffTab.js";
 import { FilesTab } from "../side/FilesTab.js";
@@ -130,6 +132,10 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const [autoOverride, setAutoOverride] = useState(false);
   /** 마지막 열기 요청. 열 때마다 새 객체라 같은 요청을 두 번 처리하지 않는다 */
   const [sideRequest, setSideRequest] = useState<SideOpenRequest | undefined>(undefined);
+  /** main이 보낸 비용 요약(상태 줄·요약 탭) */
+  const [costBrief, setCostBrief] = useState<CostBrief | undefined>(undefined);
+  /** turn_result마다 늘려 열린 비용 탭이 집계를 다시 부르게 한다 */
+  const [costTick, setCostTick] = useState(0);
 
   // 메시지가 같은 틱에 이어 와도 최신 값을 보게 바로 바꾸는 사본
   const requestsRef = useRef<PendingRequest[]>([]);
@@ -341,6 +347,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "session:event": {
         dispatchChat({ type: "event", event: message.event });
         dispatchSide({ type: "event", event: message.event, at: Date.now() });
+        if (message.event.type === "turn_result") setCostTick((tick) => tick + 1);
         const waiting = queuedRef.current;
         if (message.event.type === "turn_result" && waiting !== undefined) {
           commitQueued(undefined);
@@ -400,6 +407,9 @@ export function ChatWindow({ api }: { api: AppApi }) {
         commitRequests([]);
         commitQueued(undefined);
         setTyped(undefined);
+        return;
+      case "cost:summary":
+        setCostBrief(message.cost);
         return;
       case "conversation:resent":
         // 교체 중 보낸 말은 새 대화에 남는다
@@ -523,13 +533,14 @@ export function ChatWindow({ api }: { api: AppApi }) {
   );
 
   const hint = current === undefined ? undefined : current.kind;
-  /** 보조 패널 탭 내용. 비용 탭은 아직 없다 */
+  /** 보조 패널 탭 내용. 선택된 탭만 그려지므로 비용 탭은 열려 있을 때만 집계를 부른다 */
   const sideTabs: SidePanelProps["tabs"] = {
-    summary: () => <SummaryTab state={side} panels={panels} onPanels={commitPanels} />,
+    summary: () => <SummaryTab state={side} panels={panels} onPanels={commitPanels} {...(costBrief === undefined ? {} : { cost: costBrief })} />,
     diff: (request) => <DiffTab state={side} {...(request === undefined ? {} : { request })} />,
     files: (request) => <FilesTab state={side} api={api} {...(request === undefined ? {} : { request })} />,
     generated: () => <GeneratedTab state={side} api={api} />,
     work: (request) => <WorkTab state={side} {...(request === undefined ? {} : { request })} />,
+    cost: () => <CostTab api={api} refreshKey={costTick} />,
     plan: () => <PlanTab state={side} />,
   };
   // 대화를 열지 못했거나 여는 중에는 보조 패널을 두지 않는다
@@ -582,6 +593,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
       </OpenSideContext.Provider>
       {windowState !== undefined && (
         <StatusBar state={windowState}
+          {...(costBrief === undefined ? {} : { cost: costBrief })}
+          onOpenCost={() => openSide({ tab: "cost" })}
           onSetMode={(mode) => { api.setMode(mode).catch(warn); }}
           onSetModel={(model) => { api.setModel(model).catch(warn); }}
           listModels={() => api.listModels()} />
