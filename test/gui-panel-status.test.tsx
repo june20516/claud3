@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PersonaPanel } from "../src/gui/renderer/chat/PersonaPanel.js";
@@ -56,7 +56,7 @@ describe("PersonaPanel", () => {
   it("폭 끌기는 200~480으로 자른다", () => {
     const { props } = panel({ width: 300 });
     const handle = screen.getByTestId("panel-resize");
-    fireEvent.mouseDown(handle, { clientX: 300 });
+    expect(fireEvent.mouseDown(handle, { clientX: 300 })).toBe(false); // preventDefault 호출됨
     fireEvent.mouseMove(window, { clientX: 900 });
     expect(props.onResize).toHaveBeenLastCalledWith(480);
     fireEvent.mouseMove(window, { clientX: 0 });
@@ -115,5 +115,52 @@ describe("StatusBar", () => {
     fireEvent.click(await screen.findByText("모델1"));
     expect(listModels).toHaveBeenCalled();
     expect(onSetModel).toHaveBeenCalledWith("m1");
+  });
+
+  it("메뉴를 닫을 때는 listModels를 부르지 않는다", async () => {
+    const { listModels } = setup();
+    fireEvent.click(screen.getByTestId("model-button"));
+    await screen.findByText("모델1");
+    fireEvent.click(screen.getByTestId("model-button"));
+    expect(listModels).toHaveBeenCalledTimes(1);
+  });
+
+  it("늦게 온 옛 응답이 새 결과를 덮지 않는다", async () => {
+    const resolvers: Array<(models: { id: string; label: string }[]) => void> = [];
+    const listModels = vi.fn(() => new Promise<{ id: string; label: string }[]>((resolve) => { resolvers.push(resolve); }));
+    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={listModels} />);
+    const button = screen.getByTestId("model-button");
+    fireEvent.click(button); // 열기 (요청 1)
+    fireEvent.click(button); // 닫기
+    fireEvent.click(button); // 다시 열기 (요청 2)
+    expect(resolvers.length).toBe(2);
+    await act(async () => { resolvers[1]([{ id: "new", label: "새모델" }]); });
+    await act(async () => { resolvers[0]([{ id: "old", label: "옛모델" }]); });
+    expect(screen.getByText("새모델")).toBeTruthy();
+    expect(screen.queryByText("옛모델")).toBeNull();
+  });
+
+  it("목록을 불러오지 못하면 실패 문구, 비면 빈 목록 문구", async () => {
+    const failing = vi.fn().mockRejectedValue(new Error("x"));
+    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={failing} />);
+    fireEvent.click(screen.getByTestId("model-button"));
+    expect(await screen.findByText("모델 목록을 불러오지 못했어요")).toBeTruthy();
+    cleanup();
+    const empty = vi.fn().mockResolvedValue([]);
+    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={empty} />);
+    fireEvent.click(screen.getByTestId("model-button"));
+    expect(await screen.findByText("고를 수 있는 모델이 없어요")).toBeTruthy();
+  });
+
+  it("Esc와 바깥 클릭으로 메뉴가 닫히고 role이 붙는다", async () => {
+    setup();
+    fireEvent.click(screen.getByTestId("mode-button"));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(screen.getAllByRole("menuitem").length).toBe(4);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(screen.getByTestId("mode-button"));
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });

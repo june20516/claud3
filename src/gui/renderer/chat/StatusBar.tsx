@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { PermissionMode } from "../../../harness/events.js";
 import type { ModelOption } from "../../../harness/runner.js";
@@ -28,27 +28,55 @@ type Menu = "mode" | "model" | undefined;
 
 export function StatusBar({ state, onSetMode, onSetModel, listModels }: StatusBarProps) {
   const [menu, setMenu] = useState<Menu>(undefined);
-  const [models, setModels] = useState<ModelOption[] | undefined>(undefined);
+  const [models, setModels] = useState<ModelOption[] | "failed" | undefined>(undefined);
+  const requestId = useRef(0);
+  const root = useRef<HTMLDivElement>(null);
+
+  // Esc와 바깥 클릭으로 메뉴를 닫는다
+  useEffect(() => {
+    if (menu === undefined) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setMenu(undefined); };
+    const onDown = (event: MouseEvent) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setMenu(undefined);
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [menu]);
 
   const toggle = (next: Exclude<Menu, undefined>) => setMenu((current) => (current === next ? undefined : next));
   const openModels = () => {
-    toggle("model");
-    void listModels().then(setModels, () => setModels([]));
+    if (menu === "model") {
+      setMenu(undefined);
+      return;
+    }
+    setMenu("model");
+    setModels(undefined);
+    const id = ++requestId.current;
+    listModels().then(
+      (list) => { if (id === requestId.current) setModels(list); },
+      () => { if (id === requestId.current) setModels("failed"); },
+    );
   };
 
   return (
-    <div className={`status-bar${state.mode === "bypass" ? " warning" : ""}`} data-testid="status-bar">
+    <div ref={root} className={`status-bar${state.mode === "bypass" ? " warning" : ""}`} data-testid="status-bar">
       <span className="status-cwd">{state.cwdLabel}</span>
       {state.branch !== undefined && <span className="status-branch">{state.branch}</span>}
       <span className="status-spacer" />
       <span className="status-menu">
         <button type="button" data-testid="model-button" onClick={openModels}>{state.model ?? t("modelNone")}</button>
         {menu === "model" && (
-          <ul className="status-list">
+          <ul className="status-list" role="menu">
             {models === undefined && <li>{t("modelLoading")}</li>}
-            {models?.map((model) => (
-              <li key={model.id}>
-                <button type="button" onClick={() => { onSetModel(model.id); setMenu(undefined); }}>
+            {models === "failed" && <li>{t("modelsFailed")}</li>}
+            {Array.isArray(models) && models.length === 0 && <li>{t("modelsEmpty")}</li>}
+            {Array.isArray(models) && models.map((model) => (
+              <li key={model.id} role="none">
+                <button type="button" role="menuitem" onClick={() => { onSetModel(model.id); setMenu(undefined); }}>
                   <span className="status-item-name">{model.label}</span>
                   {model.description !== undefined && <span className="status-item-desc">{model.description}</span>}
                 </button>
@@ -60,10 +88,10 @@ export function StatusBar({ state, onSetMode, onSetModel, listModels }: StatusBa
       <span className="status-menu">
         <button type="button" data-testid="mode-button" title={t("modeLabel")} onClick={() => toggle("mode")}>{state.mode}</button>
         {menu === "mode" && (
-          <ul className="status-list">
+          <ul className="status-list" role="menu">
             {SELECTABLE_MODES.map((mode) => (
-              <li key={mode}>
-                <button type="button" onClick={() => { onSetMode(mode); setMenu(undefined); }}>
+              <li key={mode} role="none">
+                <button type="button" role="menuitem" onClick={() => { onSetMode(mode); setMenu(undefined); }}>
                   <span className="status-item-name">{mode}</span>
                   <span className="status-item-desc">{PERMISSION_MODE_DESCRIPTIONS[mode]}</span>
                 </button>

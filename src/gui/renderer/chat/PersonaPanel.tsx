@@ -42,6 +42,7 @@ export function PersonaPanel(props: PersonaPanelProps) {
   }
 
   const startDrag = (event: React.MouseEvent) => {
+    event.preventDefault(); // 끄는 동안 글자가 선택되지 않게
     const startX = event.clientX;
     const startWidth = width;
     const onMove = (move: MouseEvent) => onResize(clampWidth(startWidth + move.clientX - startX));

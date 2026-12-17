@@ -43,6 +43,8 @@ export const M = {
   panelResize: "패널 폭 조절",
   costTitle: "이 대화 {session} · 누적 {total}",
   modelNone: "모델 선택",
+  modelsFailed: "모델 목록을 불러오지 못했어요",
+  modelsEmpty: "고를 수 있는 모델이 없어요",
   modelLoading: "불러오는 중",
   modeLabel: "권한 모드",
   answerToPlan: "거절하고 계획 수정 요청으로 보내집니다",
