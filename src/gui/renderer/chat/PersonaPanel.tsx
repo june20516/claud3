@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 import type { PersonaDisplay } from "../../../persona/display.js";
 import { t } from "../messages.js";
+import { personaColorStyle } from "../personaColor.js";
 
 export const PANEL_MIN_WIDTH = 200;
 export const PANEL_MAX_WIDTH = 480;
@@ -31,7 +32,7 @@ export function PersonaPanel(props: PersonaPanelProps) {
       <div
         className="persona-portrait"
         data-testid="persona-portrait"
-        style={{ borderColor: display.color }}
+        style={personaColorStyle(display.color)}
         onDoubleClick={onToggle}
         title={display.displayName}
       >
@@ -62,7 +63,7 @@ export function PersonaPanel(props: PersonaPanelProps) {
   return (
     <aside className="persona-panel" style={{ width }} onDoubleClick={onToggle}>
       <span className="persona-volume" aria-disabled="true" title={t("voiceNotReady")}>🔇</span>
-      <div className="persona-face-big" style={{ color: display.color }}>{display.face}</div>
+      <div className="persona-face-big" style={personaColorStyle(display.color)}>{display.face}</div>
       <div className="persona-name">{display.displayName}</div>
       {display.latestAction !== undefined && <div className="persona-action">{display.latestAction}</div>}
       {showThinking && monologueLine !== undefined && (

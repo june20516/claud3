@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { PersonaDisplay } from "../../../persona/display.js";
 import { t } from "../messages.js";
+import { personaColorStyle } from "../personaColor.js";
 import { Message } from "./Message.js";
 import type { ChatItem, ChatState } from "./state.js";
 import { useAutoScroll } from "./useAutoScroll.js";
@@ -47,7 +48,7 @@ function Item({ item, showThinking, persona, onRetry }: { item: ChatItem; showTh
         <div className="persona-turn">
           {persona !== undefined && (
             <div className="persona-head">
-              <span className="persona-head-face" style={{ color: persona.color }}>{persona.face}</span>
+              <span className="persona-head-face" style={personaColorStyle(persona.color)}>{persona.face}</span>
               <span className="persona-head-name">{persona.displayName}</span>
             </div>
           )}

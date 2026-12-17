@@ -54,7 +54,9 @@ describe("Markdown", () => {
     const { container } = render(<Markdown text="(고개를 끄덕인다)" personaColor="rgb(1, 2, 3)" />);
     const action = container.querySelector(".action-line");
     expect(action).not.toBeNull();
-    expect((action as HTMLElement).style.color).toBe("rgb(1, 2, 3)");
+    // 인격 색은 변수로만 넘기고 CSS가 팔레트 글자색과 섞는다(밝기마다 읽히게)
+    expect((action as HTMLElement).style.getPropertyValue("--persona-color")).toBe("rgb(1, 2, 3)");
+    expect((action as HTMLElement).style.color).toBe("");
   });
 
   it("빈 줄 없이 이어진 글 중 행동 줄만 인격 색으로 그린다", () => {

@@ -49,6 +49,9 @@ describe("PersonaPanel", () => {
     expect(screen.queryByText("(고개를 끄덕인다)")).toBeNull();
     const portrait = screen.getByTestId("persona-portrait");
     expect(portrait.textContent).toContain("유");
+    // 테두리 인격 색은 변수로 넘기고 CSS가 팔레트와 섞는다
+    expect(portrait.style.getPropertyValue("--persona-color")).toBe("hsl(10 55% 45%)");
+    expect(portrait.style.borderColor).toBe("");
     fireEvent.doubleClick(portrait);
     expect(props.onToggle).toHaveBeenCalledTimes(1);
   });

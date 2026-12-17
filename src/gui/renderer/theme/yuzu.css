@@ -15,7 +15,8 @@
   /* 글: 본문 → 보조 → 흐린 */
   --c-text: #191c18;
   --c-text-2: #464839;
-  --c-text-3: #777867;
+  /* --c-text-3은 --c-surface-2 위에서도 4.5:1 이상(밝게 4.55, 어둡게 4.71) */
+  --c-text-3: #6c6d5c;
   /* 유자: 주 버튼·진행 표시·체크·포커스에만 */
   --c-brand: #5f6e0e;
   --c-on-brand: #ffffff;
@@ -33,7 +34,7 @@
   --c-overlay: rgba(25, 28, 24, 0.24);
   /* 인격의 행동 줄과 혼잣말(혼잣말이 더 옅다) */
   --c-action: #464839;
-  --c-monologue: #777867;
+  --c-monologue: #6c6d5c;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -46,7 +47,7 @@
     --c-line-strong: #5a5d51;
     --c-text: #f0f2ea;
     --c-text-2: #c7c8b4;
-    --c-text-3: #8e907e;
+    --c-text-3: #949684;
     --c-brand: #c6d45a;
     --c-on-brand: #191c18;
     --c-brand-tint: rgba(198, 212, 90, 0.1);
@@ -59,6 +60,6 @@
     --c-del-fg: #ffb4a7;
     --c-overlay: rgba(0, 0, 0, 0.5);
     --c-action: #c7c8b4;
-    --c-monologue: #8e907e;
+    --c-monologue: #949684;
   }
 }

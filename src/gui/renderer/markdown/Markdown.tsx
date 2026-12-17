@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { t } from "../messages.js";
+import { personaColorStyle } from "../personaColor.js";
 import { closeOpenMarkdown } from "./closeOpen.js";
 
 /** 한 줄 전체가 괄호이면 행동 줄. `src/persona/tuning.ts`의 같은 이름 패턴과 같아야 한다(시험이 비교) */
@@ -52,8 +53,8 @@ function CodeBlock({ children }: ComponentPropsWithoutRef<"pre">) {
   );
 }
 
-/** 문단의 글 자식을 줄로 나눠 행동 줄만 인격 색 기울임으로 감싼다 */
-function styleActionLines(children: ReactNode, color: string | undefined): ReactNode {
+/** 문단의 글 자식을 줄로 나눠 행동 줄만 인격 색 기울임으로 감싼다(색은 --persona-color로 넘기고 CSS가 섞는다) */
+function styleActionLines(children: ReactNode, personaColor: string | undefined): ReactNode {
   return Children.map(children, (child, index) => {
     if (typeof child !== "string" || !child.split("\n").some((line) => ACTION_LINE_PATTERN.test(line))) return child;
     const lines = child.split("\n");
@@ -68,7 +69,7 @@ function styleActionLines(children: ReactNode, color: string | undefined): React
             <Fragment key={i}>
               {separator}
               {isAction ? (
-                <span className="action-line" style={color === undefined ? undefined : { color }}>
+                <span className="action-line" style={personaColor === undefined ? undefined : personaColorStyle(personaColor)}>
                   {line}
                 </span>
               ) : (

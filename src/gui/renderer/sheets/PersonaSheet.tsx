@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { PersonaCard } from "../../shared/ipc.js";
 import { t } from "../messages.js";
+import { personaColorStyle } from "../personaColor.js";
 import { isComposing } from "./keys.js";
 
 export interface PersonaSheetProps {
@@ -33,7 +34,7 @@ export function PersonaSheet({ mode, current, personas, onPick, onCreate, onClos
         {personas.map((p) => (
           <li key={p.name}>
             <button type="button" className={`sheet-item${p.name === preselected ? " selected" : ""}`} onClick={() => onPick(p.name)}>
-              <span className="sheet-face" style={{ color: p.color }}>{p.face}</span>
+              <span className="sheet-face" style={personaColorStyle(p.color)}>{p.face}</span>
               <span className="sheet-name">{p.displayName}</span>
               <span className="sheet-summary">{p.summary}</span>
               {p.openInWindow !== undefined && <span className="sheet-badge">{t("busyElsewhere")}</span>}

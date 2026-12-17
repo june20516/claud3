@@ -85,6 +85,6 @@ describe("Message", () => {
         showThinking
       />,
     );
-    expect((container.querySelector(".action-line") as HTMLElement).style.color).toBe("rgb(9, 8, 7)");
+    expect((container.querySelector(".action-line") as HTMLElement).style.getPropertyValue("--persona-color")).toBe("rgb(9, 8, 7)");
   });
 });
