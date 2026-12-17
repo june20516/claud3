@@ -86,22 +86,34 @@ function withoutComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
 }
 
-/** var(…)를 안쪽 괄호까지 통째로 지운다 */
+/**
+ * var(--이름)은 지우고, 대체값이 있으면(var(--이름, 대체값)) 대체값만 남긴다.
+ * 대체값 안의 var()도 같은 규칙으로 풀어서 대체값까지 같은 허용 목록으로 검사한다.
+ */
 function withoutVars(value: string): string {
   let result = "";
   let index = 0;
   while (index < value.length) {
-    if (value.startsWith("var(", index)) {
-      let depth = 0;
-      for (index += 3; index < value.length; index++) {
-        if (value[index] === "(") depth++;
-        if (value[index] === ")" && --depth === 0) break;
-      }
+    if (!value.startsWith("var(", index)) {
+      result += value[index];
       index++;
       continue;
     }
-    result += value[index];
-    index++;
+    // 짝이 맞는 닫는 괄호와, 그 안 맨 바깥의 첫 쉼표(대체값 시작)를 찾는다
+    const open = index + 3;
+    let depth = 0;
+    let comma = -1;
+    let close = value.length;
+    for (let i = open; i < value.length; i++) {
+      if (value[i] === "(") depth++;
+      if (value[i] === ")" && --depth === 0) {
+        close = i;
+        break;
+      }
+      if (value[i] === "," && depth === 1 && comma < 0) comma = i;
+    }
+    if (comma >= 0) result += ` ${withoutVars(value.slice(comma + 1, close))} `;
+    index = close + 1;
   }
   return result;
 }
@@ -190,6 +202,10 @@ describe("색 검사기", () => {
       "a { box-shadow: 0 0 2px black; }",
       "a { caret-color: Highlight; }",
       "a { content: '#fff'; }",
+      // var() 대체값도 같은 허용 목록으로 본다
+      "a { color: var(--x, red); }",
+      "a { background: var(--x, #fff); }",
+      "a { border: 1px solid var(--x, var(--y, ButtonFace)); }",
     ];
     for (const sample of samples) expect(cssColorViolations(sample), sample).not.toEqual([]);
   });
@@ -201,6 +217,7 @@ describe("색 검사기", () => {
       "a { color: var(--c-text); border: 1px solid var(--c-line); background: none; outline: 0; }",
       "b { border-color: color-mix(in oklab, var(--persona-color, var(--c-line)) 60%, var(--c-text)); }",
       "c { background: transparent; color: currentColor; border-radius: 8px; border-collapse: collapse; }",
+      "d { color: var(--x, var(--y)); border-color: var(--x, transparent); }",
     ].join("\n");
     expect(cssColorViolations(css)).toEqual([]);
   });
