@@ -2,6 +2,9 @@
 export const M = {
   copyCode: "복사",
   copiedCode: "복사됨",
+  copyFailed: "복사하지 못했어요",
+  groupRead: "파일 {count}개 읽음",
+  groupSearch: "검색 {count}번",
   toolOk: "완료",
   toolError: "실패",
   toolRunning: "실행 중",

@@ -66,8 +66,8 @@ export function groupLabel(tools: ToolView[]): string | undefined {
   const searches = tools.filter((tool) => SEARCH_TOOLS.has(tool.name)).length;
   if (reads + searches !== tools.length) return undefined;
   const parts = [];
-  if (reads > 0) parts.push(`파일 ${reads}개 읽음`);
-  if (searches > 0) parts.push(`검색 ${searches}번`);
+  if (reads > 0) parts.push(t("groupRead", { count: reads }));
+  if (searches > 0) parts.push(t("groupSearch", { count: searches }));
   return parts.join(", ");
 }
 

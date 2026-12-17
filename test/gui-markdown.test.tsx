@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeOpenMarkdown } from "../src/gui/renderer/markdown/closeOpen.js";
-import { Markdown } from "../src/gui/renderer/markdown/Markdown.js";
+import { ACTION_LINE_PATTERN as TERMINAL_ACTION_LINE_PATTERN } from "../src/persona/tuning.js";
+import { ACTION_LINE_PATTERN, Markdown } from "../src/gui/renderer/markdown/Markdown.js";
 
 afterEach(cleanup);
 
@@ -53,5 +55,49 @@ describe("Markdown", () => {
     const action = container.querySelector(".action-line");
     expect(action).not.toBeNull();
     expect((action as HTMLElement).style.color).toBe("rgb(1, 2, 3)");
+  });
+
+  it("빈 줄 없이 이어진 글 중 행동 줄만 인격 색으로 그린다", () => {
+    const { container } = render(<Markdown text={"(웃는다)\n안녕하세요"} personaColor="rgb(1, 2, 3)" />);
+    const actions = container.querySelectorAll(".action-line");
+    expect(actions.length).toBe(1);
+    expect(actions[0]?.textContent).toBe("(웃는다)");
+    expect(container.textContent).toContain("안녕하세요");
+  });
+  it("연속된 행동 줄은 모두 그린다", () => {
+    const { container } = render(<Markdown text={"(a)\n(b)"} personaColor="rgb(1, 2, 3)" />);
+    expect(container.querySelectorAll(".action-line").length).toBe(2);
+  });
+  it("받는 중 닫히지 않은 코드 블록도 pre로 그린다", () => {
+    const { container } = render(<Markdown text={"글\n```ts\nconst x"} streaming />);
+    expect(container.querySelector("pre")?.textContent).toContain("const x");
+  });
+  it("javascript: 링크는 href로 남지 않는다", () => {
+    const { container } = render(<Markdown text="[x](javascript:alert(1))" />);
+    expect(container.querySelector("a")?.getAttribute("href") ?? "").not.toMatch(/^javascript:/i);
+  });
+  it("복사에 실패하면 안내를 보이고 복사하면 잠시 뒤 되돌린다", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("거부")).mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { container } = render(<Markdown text={"```\nx\n```"} />);
+    const button = container.querySelector("button.code-copy") as HTMLElement;
+    await userEvent.click(button);
+    expect(await screen.findByText("복사하지 못했어요")).toBeTruthy();
+    vi.useFakeTimers();
+    try {
+      await act(async () => { button.click(); });
+      expect(button.textContent).toBe("복사됨");
+      await act(async () => { vi.advanceTimersByTime(2500); });
+      expect(button.textContent).toBe("복사");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("행동 줄 패턴 동기화", () => {
+  it("터미널 패턴과 같다", () => {
+    expect(ACTION_LINE_PATTERN.source).toBe(TERMINAL_ACTION_LINE_PATTERN.source);
+    expect(ACTION_LINE_PATTERN.flags).toBe(TERMINAL_ACTION_LINE_PATTERN.flags);
   });
 });

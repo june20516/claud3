@@ -1,10 +1,13 @@
+@import "highlight.js/styles/github.css" (prefers-color-scheme: light);
+@import "highlight.js/styles/github-dark.css" (prefers-color-scheme: dark);
 /* 대화 항목 스타일 */
 .markdown p { margin: 0 0 0.6em; }
 .markdown pre { position: relative; padding: 0.8em; border-radius: 6px; background: rgba(127, 127, 127, 0.12); overflow-x: auto; }
 .markdown table { border-collapse: collapse; }
 .markdown th, .markdown td { border: 1px solid rgba(127, 127, 127, 0.4); padding: 0.25em 0.6em; }
 .code-copy { position: absolute; top: 4px; right: 4px; font-size: 11px; opacity: 0.7; cursor: pointer; }
-.action-line { font-style: italic; }
+.markdown p { white-space: pre-line; }
+.action-line { display: block; font-style: italic; }
 .monologue { display: block; border: 0; background: none; padding: 0; text-align: left; font: inherit; font-size: 0.85em; font-style: italic; opacity: 0.6; }
 button.monologue { cursor: pointer; }
 .tool-line, .tool-group { display: flex; gap: 0.6em; width: 100%; border: 0; background: none; padding: 2px 0; text-align: left; font: inherit; font-size: 0.85em; cursor: pointer; }

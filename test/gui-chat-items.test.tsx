@@ -26,6 +26,10 @@ describe("Monologue", () => {
     await userEvent.click(container.querySelector(".monologue") as HTMLElement);
     expect(container.textContent).toBe("첫 문장. 둘째 문장");
   });
+  it("줄바꿈도 문장 경계로 본다", () => {
+    const { container } = render(<Monologue text={"첫 줄\n둘째 줄"} done={false} showThinking />);
+    expect(container.textContent).toBe("둘째 줄");
+  });
   it("showThinking이 거짓이면 아무것도 그리지 않는다", () => {
     const { container } = render(<Monologue text="x." done showThinking={false} />);
     expect(container.innerHTML).toBe("");
@@ -45,6 +49,14 @@ describe("ToolLine", () => {
   it("읽기 도구 묶음은 라벨을 보인다", () => {
     render(<ToolLine tools={[tool({ name: "Read", summary: "a" }), tool({ toolUseId: "t2", name: "Read", summary: "b" })]} />);
     expect(screen.getByText("파일 2개 읽음")).toBeTruthy();
+  });
+  it("묶음 라벨을 누르면 각 도구가 펼쳐진다", async () => {
+    const { container } = render(
+      <ToolLine tools={[tool({ name: "Read", summary: "a" }), tool({ toolUseId: "t2", name: "Read", summary: "b" })]} />,
+    );
+    expect(container.querySelectorAll(".tool-line").length).toBe(0);
+    await userEvent.click(screen.getByText("파일 2개 읽음"));
+    expect(container.querySelectorAll(".tool-line").length).toBe(2);
   });
   it("Edit을 펼치면 diff 줄이 보인다", async () => {
     const edit = tool({
