@@ -53,6 +53,11 @@ export interface RecentProject {
   missing: boolean;
 }
 
+export interface PanelsState {
+  personaWidth: number;
+  personaCollapsed: boolean;
+}
+
 export type UiOpenTarget =
   | "sessionSheet" | "newConversation" | "newWindow" | "compact" | "find" | "focusInput" | "togglePersonaPanel";
 
@@ -67,7 +72,9 @@ export type MainToRenderer =
   | { channel: "window:state"; state: WindowState }
   | { channel: "settings:changed"; settings: { showThinking: boolean } }
   | { channel: "ui:open"; target: UiOpenTarget }
-  | { channel: "find:result"; matches: number; active: number };
+  | { channel: "find:result"; matches: number; active: number }
+  /** 앱 상태에 기억한 패널 폭·접힘. 대화 창이 ready()를 부르면 main이 보낸다 */
+  | { channel: "panels:state"; panels: PanelsState };
 
 export interface AppApi {
   on(listener: (message: MainToRenderer) => void): () => void;
@@ -92,7 +99,7 @@ export interface AppApi {
   openProject(path?: string): Promise<void>;
   removeRecentProject(path: string): Promise<void>;
   retryApiKey(): Promise<void>;
-  setPanels(panels: { personaWidth: number; personaCollapsed: boolean }): Promise<void>;
+  setPanels(panels: PanelsState): Promise<void>;
   /** webContents.findInPage, 결과는 find:result */
   findInPage(text: string, forward: boolean): Promise<void>;
   stopFindInPage(): Promise<void>;
@@ -150,6 +157,12 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
       return typeof value.target === "string" && UI_OPEN_TARGETS.includes(value.target);
     case "find:result":
       return typeof value.matches === "number" && typeof value.active === "number";
+    case "panels:state":
+      return (
+        isRecord(value.panels) &&
+        typeof value.panels.personaWidth === "number" &&
+        typeof value.panels.personaCollapsed === "boolean"
+      );
     default:
       return false;
   }

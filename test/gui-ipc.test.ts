@@ -32,6 +32,7 @@ const samples: MainToRenderer[] = [
   { channel: "settings:changed", settings: { showThinking: true } },
   { channel: "ui:open", target: "find" },
   { channel: "find:result", matches: 3, active: 1 },
+  { channel: "panels:state", panels: { personaWidth: 280, personaCollapsed: false } },
 ];
 
 describe("IPC 계약", () => {
@@ -55,6 +56,8 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "find:result", matches: "3", active: 1 })).toBe(false);
     expect(isMainToRenderer({ channel: "notice", text: "x", level: "error" })).toBe(false);
     expect(isMainToRenderer({ channel: "ui:open", target: "nowhere" })).toBe(false);
+    expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: "280", personaCollapsed: false } })).toBe(false);
+    expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: 280 } })).toBe(false);
     expect(isMainToRenderer(null)).toBe(false);
     expect(isMainToRenderer("window:state")).toBe(false);
     for (const sample of samples) expect(isMainToRenderer(sample)).toBe(true);

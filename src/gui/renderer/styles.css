@@ -54,7 +54,7 @@ button.monologue { cursor: pointer; }
 .persona-action { font-size: 0.85em; opacity: 0.75; text-align: center; }
 .persona-bubble { padding: 6px 10px; border-radius: 10px; background: rgba(127, 127, 127, 0.18); font-size: 0.85em; font-style: italic; }
 .persona-resize { position: absolute; top: 0; right: 0; bottom: 0; width: 5px; cursor: col-resize; }
-.persona-portrait { position: sticky; top: 6px; left: 6px; z-index: 1; display: inline-flex; gap: 4px; align-items: center; padding: 2px 8px; border: 1px solid; border-radius: 12px; background: Canvas; font-size: 0.85em; }
+.persona-portrait { position: sticky; top: 0; z-index: 1; display: flex; width: fit-content; gap: 4px; align-items: center; padding: 2px 8px; border: 1px solid; border-radius: 12px; background: Canvas; font-size: 0.85em; }
 /* 상태 줄 */
 .status-bar { display: flex; gap: 12px; align-items: center; min-width: 0; padding: 3px 10px; font-size: 0.85em; background: rgba(127, 127, 127, 0.12); }
 .status-bar.warning { background: rgba(248, 81, 73, 0.25); }
@@ -77,3 +77,27 @@ button.monologue { cursor: pointer; }
 .sheet-note { margin: 0; font-size: 0.9em; opacity: 0.8; }
 .sheet-filters, .sheet-actions { display: flex; gap: 8px; }
 .empty-screen { display: flex; flex-direction: column; gap: 12px; padding: 24px; max-width: 560px; margin: 0 auto; }
+/* 대화 창 배치(시각 디자인은 따로 정한다. 여기는 배치에 필요한 최소만) */
+html, body, #root { height: 100%; margin: 0; }
+.chat-window { display: flex; flex-direction: column; height: 100%; }
+.chat-menu, .find-bar { display: flex; gap: 6px; align-items: center; padding: 4px 8px; flex: none; }
+.find-count { font-size: 0.85em; opacity: 0.7; }
+.chat-body { display: flex; flex: 1; min-height: 0; }
+.chat-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.chat-view { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.chat-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px; }
+.chat-new { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); }
+.chat-bottom { display: flex; flex-direction: column; gap: 6px; padding: 6px 12px; flex: none; }
+.message.user { margin-left: auto; max-width: 75%; width: fit-content; padding: 4px 10px; border-radius: 10px; background: rgba(127, 127, 127, 0.15); white-space: pre-wrap; }
+.message, .persona-turn, .chat-line, .chat-notice, .chat-warning, .chat-compact, .chat-divider, .subagent, .chat-print { margin: 6px 0; }
+.persona-head { display: flex; gap: 6px; font-size: 0.85em; opacity: 0.8; }
+.subagent { display: flex; gap: 8px; font-size: 0.85em; }
+.subagent.failed, .chat-warning { color: #c0392b; }
+.chat-warning { display: flex; gap: 8px; align-items: baseline; }
+.chat-notice.warn { color: #b9770e; }
+.chat-print { padding: 6px; background: rgba(127, 127, 127, 0.1); font-family: ui-monospace, monospace; white-space: pre-wrap; }
+.chat-compact, .chat-divider { border-top: 1px solid rgba(127, 127, 127, 0.4); padding-top: 4px; font-size: 0.85em; opacity: 0.7; text-align: center; }
+.chat-progress { display: flex; gap: 6px; font-size: 0.85em; opacity: 0.75; }
+.overlay { position: fixed; inset: 0; z-index: 10; display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; background: rgba(0, 0, 0, 0.2); }
+.overlay > .sheet, .overlay > .popover { width: min(560px, 90vw); max-height: 70vh; overflow-y: auto; }
+.error-screen { display: flex; flex-direction: column; gap: 12px; padding: 24px; max-width: 560px; margin: 0 auto; }

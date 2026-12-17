@@ -567,6 +567,8 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     }
     entry.host.ready();
     markReady(entry);
+    // 패널 폭·접힘은 앱 상태에 있어 대화 호스트가 아니라 여기서 보낸다
+    return appStateStore.read().then(({ panels }) => post(entry.window, { channel: "panels:state", panels }));
   },
   send: (entry, args) => {
     const { text, files } = required(parseSendArgs(args), "send");

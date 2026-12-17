@@ -1,0 +1,397 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { HarnessEvent } from "../src/harness/events.js";
+import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
+import type { AppApi, MainToRenderer, PersonaCard, WindowState } from "../src/gui/shared/ipc.js";
+
+afterEach(cleanup);
+
+const baseState: WindowState = {
+  windowId: 1,
+  cwd: "/p",
+  cwdLabel: "~/p",
+  persona: { name: "a", displayName: "에이", summary: "", color: "#123", face: "(^_^)" },
+  mode: "default",
+  sessionCostUsd: 0,
+  totalCostUsd: 0,
+  phase: "chat",
+  migrating: false,
+  busy: false,
+};
+
+const card = (name: string): PersonaCard => ({ name, displayName: name, summary: "", color: "#000", face: "(-_-)" });
+
+interface FakeApi extends AppApi {
+  emit(message: MainToRenderer): void;
+  calls: string[];
+}
+
+function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
+  const listeners = new Set<(message: MainToRenderer) => void>();
+  const calls: string[] = [];
+  const track = <A extends unknown[], R>(name: string, result: R) =>
+    vi.fn(async (..._args: A) => {
+      calls.push(name);
+      return result;
+    });
+  const api: FakeApi = {
+    calls,
+    emit(message) {
+      act(() => {
+        for (const listener of listeners) listener(message);
+      });
+    },
+    on(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    ready: track("ready", undefined),
+    send: track("send", undefined),
+    interrupt: track("interrupt", undefined),
+    compact: track("compact", undefined),
+    setMode: track("setMode", undefined),
+    setModel: track("setModel", undefined),
+    listModels: track("listModels", []),
+    runCommand: track("runCommand", undefined),
+    answerPermission: track("answerPermission", undefined),
+    answerQuestion: track("answerQuestion", undefined),
+    listSessions: track("listSessions", []),
+    listPersonas: track("listPersonas", [card("a")]),
+    newConversation: track("newConversation", undefined),
+    openSession: track("openSession", undefined),
+    readHistory: track("readHistory", []),
+    appendHistory: track("appendHistory", undefined),
+    listRecentProjects: track("listRecentProjects", []),
+    openProject: track("openProject", undefined),
+    removeRecentProject: track("removeRecentProject", undefined),
+    retryApiKey: track("retryApiKey", undefined),
+    setPanels: track("setPanels", undefined),
+    findInPage: track("findInPage", undefined),
+    stopFindInPage: track("stopFindInPage", undefined),
+    pathForFile: () => "",
+    ...overrides,
+  };
+  return api;
+}
+
+function setup(state: Partial<WindowState> = {}, overrides: Partial<AppApi> = {}) {
+  const api = fakeApi(overrides);
+  render(<ChatWindow api={api} />);
+  api.emit({ channel: "window:state", state: { ...baseState, ...state } });
+  return api;
+}
+
+const event = (api: FakeApi, value: HarnessEvent): void => api.emit({ channel: "session:event", event: value });
+
+const turnResult: HarnessEvent = {
+  type: "turn_result",
+  usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+  model: "m",
+  costUsd: 0,
+  totalCostUsd: 0,
+  isError: false,
+};
+
+function textarea(): HTMLTextAreaElement {
+  const box = document.querySelector("textarea");
+  if (box === null) throw new Error("입력창 없음");
+  return box;
+}
+
+function type(text: string): void {
+  fireEvent.change(textarea(), { target: { value: text } });
+  fireEvent.keyDown(textarea(), { key: "Enter" });
+}
+
+describe("ChatWindow", () => {
+  it("마운트하면 ready를 한 번 부르고 session:event 글이 대화에 보인다", () => {
+    const api = setup();
+    expect(api.ready).toHaveBeenCalledTimes(1);
+    event(api, { type: "text_delta", text: "안녕하세요" });
+    expect(screen.getByText("안녕하세요")).toBeTruthy();
+  });
+
+  it("보낸 글은 send와 appendHistory로 가고 대화에 보인다", async () => {
+    const api = setup();
+    type("hello");
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", []));
+    expect(api.appendHistory).toHaveBeenCalledWith("hello");
+    expect(screen.getByText("hello")).toBeTruthy();
+  });
+
+  it("/로 시작하면 runCommand로 보낸다", async () => {
+    const api = setup();
+    type("/cost");
+    await waitFor(() => expect(api.runCommand).toHaveBeenCalledWith("/cost"));
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("busy 중 보낸 글은 들고 있다가 turn_result 뒤 한 번 보낸다", async () => {
+    const api = setup({ busy: true });
+    type("다음 일");
+    expect(api.send).not.toHaveBeenCalled();
+    expect(screen.getByText("대기 중")).toBeTruthy();
+    event(api, turnResult);
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
+    expect(api.send).toHaveBeenCalledWith("다음 일", []);
+    event(api, turnResult);
+    expect(api.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("권한 카드가 떠 있을 때 입력은 거절한 뒤 다음 입력으로 보낸다", async () => {
+    const api = setup({ busy: true });
+    api.emit({ channel: "permission:request", id: 7, request: { toolName: "Bash", summary: "ls" } });
+    expect(screen.getByTestId("card")).toBeTruthy();
+    expect(screen.getByText("거절하고 지시로 보내집니다")).toBeTruthy();
+    type("대신 테스트만");
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("대신 테스트만", []));
+    expect(api.answerPermission).toHaveBeenCalledWith(7, "deny");
+    expect(api.calls.filter((name) => name === "answerPermission" || name === "send")).toEqual(["answerPermission", "send"]);
+    expect(screen.queryByTestId("card")).toBeNull();
+  });
+
+  it("질문 카드에 입력하면 그 질문의 직접 쓴 답이 된다", async () => {
+    const api = setup({ busy: true });
+    api.emit({
+      channel: "question:request",
+      id: 3,
+      request: {
+        source: "ask_user",
+        questions: [{ question: "질문", header: "", options: [{ label: "A", description: "" }], multiSelect: false }],
+      },
+    });
+    type("직접 답");
+    await waitFor(() => expect(api.answerQuestion).toHaveBeenCalledWith(3, { 질문: "직접 답" }));
+    expect(api.send).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("card")).toBeNull();
+  });
+
+  it("request:cancel이 오면 카드가 사라지고 질문이었으면 취소 항목이 남는다", () => {
+    const api = setup({ busy: true });
+    api.emit({
+      channel: "question:request",
+      id: 4,
+      request: { source: "ask_user", questions: [{ question: "q", header: "", options: [], multiSelect: false }] },
+    });
+    api.emit({ channel: "request:cancel", id: 4 });
+    expect(screen.queryByTestId("card")).toBeNull();
+    expect(screen.getByText("질문이 취소됐어요")).toBeTruthy();
+
+    api.emit({ channel: "permission:request", id: 5, request: { toolName: "Bash", summary: "ls" } });
+    api.emit({ channel: "request:cancel", id: 5 });
+    expect(screen.queryByTestId("card")).toBeNull();
+    expect(screen.getAllByText("질문이 취소됐어요")).toHaveLength(1);
+  });
+
+  it("카드가 없으면 Esc는 interrupt, ⇧Tab은 다음 권한 모드", () => {
+    const api = setup({ busy: true });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(api.interrupt).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true });
+    expect(api.setMode).toHaveBeenCalledWith("acceptEdits");
+  });
+
+  it("한글 조합 중 Esc·⇧Tab은 무시한다", () => {
+    const api = setup({ busy: true });
+    fireEvent.keyDown(document.body, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true, keyCode: 229 });
+    expect(api.interrupt).not.toHaveBeenCalled();
+    expect(api.setMode).not.toHaveBeenCalled();
+  });
+
+  it("카드가 받은 Esc는 interrupt로 다시 처리하지 않는다", async () => {
+    const api = setup({ busy: true });
+    api.emit({ channel: "permission:request", id: 8, request: { toolName: "Bash", summary: "ls" } });
+    fireEvent.keyDown(screen.getByTestId("card"), { key: "Escape" });
+    await waitFor(() => expect(api.answerPermission).toHaveBeenCalledWith(8, "deny"));
+    expect(api.interrupt).not.toHaveBeenCalled();
+  });
+
+  it("showThinking을 끄면 혼잣말 블록·말풍선이 사라지고 다시 켜면 보인다", () => {
+    const api = setup();
+    api.emit({ channel: "persona:display", display: baseState.persona });
+    event(api, { type: "thinking_delta", text: "음 이건 어렵네" });
+    expect(screen.getAllByText("음 이건 어렵네")).toHaveLength(2);
+    expect(screen.getByTestId("monologue-bubble")).toBeTruthy();
+    api.emit({ channel: "settings:changed", settings: { showThinking: false } });
+    expect(screen.queryByText("음 이건 어렵네")).toBeNull();
+    expect(screen.queryByTestId("monologue-bubble")).toBeNull();
+    api.emit({ channel: "settings:changed", settings: { showThinking: true } });
+    expect(screen.getAllByText("음 이건 어렵네")).toHaveLength(2);
+  });
+
+  it("말풍선은 응답 글이 시작되면 지운다", () => {
+    const api = setup();
+    api.emit({ channel: "persona:display", display: baseState.persona });
+    event(api, { type: "thinking_delta", text: "생각 중." });
+    expect(screen.getByTestId("monologue-bubble")).toBeTruthy();
+    event(api, { type: "text_delta", text: "답" });
+    expect(screen.queryByTestId("monologue-bubble")).toBeNull();
+  });
+
+  it("busy일 때 ui:open newConversation은 ConfirmStop을 먼저 띄우고, 멈추고 시작이면 interrupt 뒤 인격 시트", async () => {
+    const api = setup({ busy: true });
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(screen.queryByTestId("persona-sheet")).toBeNull();
+    fireEvent.click(screen.getByText("멈추고 시작"));
+    await waitFor(() => expect(screen.getByTestId("persona-sheet")).toBeTruthy());
+    expect(api.interrupt).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText("a"));
+    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("a", false));
+  });
+
+  it("busy가 아니면 ui:open newConversation은 바로 인격 시트를 연다", async () => {
+    const api = setup();
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    await waitFor(() => expect(screen.getByTestId("persona-sheet")).toBeTruthy());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("ui:open togglePersonaPanel은 setPanels로 접힘을 저장하고, 패널 더블클릭도 같은 경로다", () => {
+    const api = setup();
+    api.emit({ channel: "persona:display", display: baseState.persona });
+    api.emit({ channel: "ui:open", target: "togglePersonaPanel" });
+    expect(api.setPanels).toHaveBeenCalledTimes(1);
+    expect(api.setPanels).toHaveBeenLastCalledWith({ personaWidth: 280, personaCollapsed: true });
+    const portrait = screen.getByTestId("persona-portrait");
+    // 접힌 초상화는 대화 스크롤 영역 안 맨 앞에 붙는다(sticky)
+    expect(screen.getByTestId("chat-scroll").firstElementChild).toBe(portrait);
+    fireEvent.doubleClick(portrait);
+    expect(api.setPanels).toHaveBeenCalledTimes(2);
+    expect(api.setPanels).toHaveBeenLastCalledWith({ personaWidth: 280, personaCollapsed: false });
+  });
+
+  it("panels:state를 받으면 저장된 폭·접힘으로 그리고 setPanels는 부르지 않는다", () => {
+    const api = setup();
+    api.emit({ channel: "persona:display", display: baseState.persona });
+    api.emit({ channel: "panels:state", panels: { personaWidth: 320, personaCollapsed: true } });
+    expect(screen.getByTestId("persona-portrait")).toBeTruthy();
+    expect(api.setPanels).not.toHaveBeenCalled();
+  });
+
+  it("패널 폭 끌기는 놓을 때 한 번 저장한다", () => {
+    const api = setup();
+    api.emit({ channel: "persona:display", display: baseState.persona });
+    fireEvent.mouseDown(screen.getByTestId("panel-resize"), { clientX: 100 });
+    fireEvent.mouseMove(window, { clientX: 120 });
+    fireEvent.mouseMove(window, { clientX: 140 });
+    expect(api.setPanels).not.toHaveBeenCalled();
+    fireEvent.mouseUp(window);
+    expect(api.setPanels).toHaveBeenCalledTimes(1);
+    expect(api.setPanels).toHaveBeenCalledWith({ personaWidth: 320, personaCollapsed: false });
+  });
+
+  it("빈 화면의 새 인격 만들기는 명령 뒤 새로 생긴 인격으로 새 대화를 연다", async () => {
+    const lists = [[card("a")], [card("a"), card("b")]];
+    const listPersonas = vi.fn(async () => lists.shift() ?? []);
+    const api = setup({ phase: "empty" }, { listPersonas });
+    await waitFor(() => expect(screen.getByTestId("empty-screen")).toBeTruthy());
+    fireEvent.click(screen.getByText("새 인격 만들기"));
+    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("b", false));
+    expect(api.runCommand).toHaveBeenCalledWith("/persona-create");
+  });
+
+  it("새로 생긴 인격이 없으면 새 대화를 열지 않는다", async () => {
+    const api = setup({ phase: "empty" });
+    await waitFor(() => expect(screen.getByTestId("empty-screen")).toBeTruthy());
+    fireEvent.click(screen.getByText("새 인격 만들기"));
+    await waitFor(() => expect(api.runCommand).toHaveBeenCalledWith("/persona-create"));
+    await waitFor(() => expect(api.listPersonas).toHaveBeenCalledTimes(2));
+    expect(api.newConversation).not.toHaveBeenCalled();
+  });
+
+  it("빈 화면은 세션 목록을 읽어 보인다", async () => {
+    const listSessions = vi.fn(async () => [{ sessionId: "s1", title: "지난 일", lastModified: 0, resumable: true }]);
+    const api = setup({ phase: "empty" }, { listSessions });
+    await waitFor(() => expect(screen.getByText("지난 일")).toBeTruthy());
+    fireEvent.click(screen.getByText("지난 일"));
+    expect(api.openSession).toHaveBeenCalledWith("s1", false);
+  });
+
+  it("오류 화면은 오류 문구와 다른 인격으로 열기(인격 시트)를 보인다", async () => {
+    setup({ phase: "error", errorMessage: "인격을 열지 못했어요" });
+    expect(screen.getByText("인격을 열지 못했어요")).toBeTruthy();
+    fireEvent.click(screen.getByText("다른 인격으로 열기"));
+    await waitFor(() => expect(screen.getByTestId("persona-sheet")).toBeTruthy());
+  });
+
+  it("시작 질문 중에는 질문 카드를 시트 모양으로 보이고 입력창을 잠근다", () => {
+    const api = setup({ phase: "startup" });
+    api.emit({
+      channel: "question:request",
+      id: 9,
+      request: { source: "startup", questions: [{ question: "신뢰할까요?", header: "", options: [{ label: "신뢰", description: "" }], multiSelect: false }] },
+    });
+    expect(screen.getByTestId("card").className).toContain("sheet");
+    expect(textarea().disabled).toBe(true);
+  });
+
+  it("ui:open find는 찾기 줄을 열고 Enter로 찾고 Esc로 닫는다", async () => {
+    const api = setup();
+    api.emit({ channel: "ui:open", target: "find" });
+    const input = screen.getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "x" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(api.findInPage).toHaveBeenCalledWith("x", true);
+    api.emit({ channel: "find:result", matches: 3, active: 1 });
+    expect(screen.getByText("1/3")).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(api.findInPage).toHaveBeenLastCalledWith("x", false);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(api.stopFindInPage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(api.interrupt).not.toHaveBeenCalled();
+  });
+
+  it("ui:open focusInput은 입력창에 포커스를 준다", () => {
+    const api = setup();
+    api.emit({ channel: "ui:open", target: "focusInput" });
+    expect(document.activeElement).toBe(textarea());
+  });
+
+  it("위로 스크롤한 상태에서 새 글이 오면 '새 응답 ↓'을 보이고 누르면 바닥으로", () => {
+    const api = setup();
+    const scroller = screen.getByTestId("chat-scroll");
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+    scroller.scrollTop = 100;
+    fireEvent.scroll(scroller);
+    event(api, { type: "text_delta", text: "새 글" });
+    fireEvent.click(screen.getByText("새 응답 ↓"));
+    expect(scroller.scrollTop).toBe(1000);
+    expect(screen.queryByText("새 응답 ↓")).toBeNull();
+  });
+
+  it("바닥에서 40px 안이면 새 글을 따라가고 버튼을 보이지 않는다", () => {
+    const api = setup();
+    const scroller = screen.getByTestId("chat-scroll");
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+    scroller.scrollTop = 670;
+    fireEvent.scroll(scroller);
+    event(api, { type: "text_delta", text: "새 글" });
+    expect(screen.queryByText("새 응답 ↓")).toBeNull();
+    expect(scroller.scrollTop).toBe(1000);
+  });
+
+  it("실패한 턴의 다시 보내기는 그 입력을 다시 보낸다", async () => {
+    const api = setup();
+    type("해 줘");
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
+    event(api, { ...turnResult, isError: true, errorMessage: "끊겼어요" });
+    fireEvent.click(screen.getByText("다시 보내기"));
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(2));
+    expect(api.send).toHaveBeenLastCalledWith("해 줘", []);
+  });
+
+  it("command:print와 notice를 대화에 그린다", () => {
+    const api = setup();
+    api.emit({ channel: "command:print", text: "비용 $0.10" });
+    api.emit({ channel: "notice", text: "알림 줄", level: "warn" });
+    expect(screen.getByText("비용 $0.10")).toBeTruthy();
+    expect(screen.getByText("알림 줄")).toBeTruthy();
+  });
+});
