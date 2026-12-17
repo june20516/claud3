@@ -3,6 +3,7 @@ import type { HarnessEvent, PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, PermissionRequest, UserQuestionAnswers, UserQuestionRequest } from "../../harness/prompts.js";
 import type { ModelOption } from "../../harness/runner.js";
 import type { PersonaDisplay } from "../../persona/display.js";
+import type { CostApprox } from "../../harness/pricing.js";
 import { isRecord } from "../../harness/guards.js";
 
 export type PermissionCardRequest = Omit<PermissionRequest, "signal">;
@@ -61,6 +62,33 @@ export interface RecentProject {
 export interface PanelsState {
   personaWidth: number;
   personaCollapsed: boolean;
+}
+
+export interface CostRow {
+  at: string;
+  /** sent = 입력 + 캐시 읽기 + 캐시 쓰기, received = 출력 */
+  models: { model: string; sent: number; received: number; usd: number; approx?: CostApprox }[];
+  usd: number;
+  approx?: CostApprox;
+  /** 이 턴 앞에 쌓인 인격 호출 묶음 */
+  persona?: { count: number; usd: number; byPurpose: { purpose: string; count: number; usd: number }[] };
+}
+
+export interface CostDetail {
+  sessionUsd: number;
+  todayUsd: number;
+  monthUsd: number;
+  startingCreditUsd: number;
+  remainingUsd: number;
+  startedOn?: string;
+  rows: CostRow[];
+  readFailed: boolean;
+}
+
+export interface CostBrief {
+  sessionUsd: number;
+  todayUsd: number;
+  remainingUsd: number;
 }
 
 export type UiOpenTarget =
