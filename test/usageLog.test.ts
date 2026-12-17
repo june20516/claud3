@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,14 +96,20 @@ describe("usageLog", () => {
   });
 
   it("로그 쓰기 실패 경고는 프로세스당 한 번이고 누적은 계속 더한다", async () => {
-    // dir 자리에 파일을 두어 usage 폴더를 만들 수 없게 한다
-    const blocker = join(dir, "blocked");
-    await (await import("node:fs/promises")).writeFile(blocker, "x");
+    // usage 폴더 자리에 파일을 두어 로그만 쓰지 못하게 한다
+    await writeFile(join(dir, "usage"), "x");
     const warn = vi.fn();
-    await recordCall(call({ usd: 1 }), blocker, warn);
-    await recordCall(call({ usd: 1 }), blocker, warn);
+    await recordCall(call({ usd: 1 }), dir, warn);
+    await recordCall(call({ usd: 1 }), dir, warn);
     const messages = warn.mock.calls.map((c) => String(c[0]));
     expect(messages.filter((m) => m.startsWith("비용 기록을 쓰지 못했습니다: "))).toHaveLength(1);
+    expect((await readUsage(dir)).spentUsd).toBe(2);
+  });
+
+  it("잘못된 at이어도 현재 달 파일에 쓴다", async () => {
+    await appendUsageCall(call({ at: "not-a-date" }), dir);
+    const text = await readLog(dir, new Date());
+    expect(parseUsageLines(text, vi.fn()).calls).toHaveLength(1);
   });
 
   it("onUsageCall 구독자는 기록된 줄을 받고 예외는 삼키며 해제할 수 있다", async () => {

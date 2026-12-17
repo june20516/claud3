@@ -102,6 +102,10 @@ describe("usageStore", () => {
     expect(await readUsage(dir)).toEqual({ startingCreditUsd: 20, spentUsd: 0, startedOn: "2026-12-17" });
   });
 
+  it("resetStartingCredit은 날짜 형식이 틀리면 거절한다", async () => {
+    await expect(resetStartingCredit(10, "2026-1-7", dir)).rejects.toThrow();
+  });
+
   it("resetStartingCredit은 음수·NaN·무한대를 거절한다", async () => {
     await expect(resetStartingCredit(-1, "2026-12-17", dir)).rejects.toThrow();
     await expect(resetStartingCredit(Number.NaN, "2026-12-17", dir)).rejects.toThrow();

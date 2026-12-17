@@ -104,6 +104,9 @@ export function resetStartingCredit(
   if (!Number.isFinite(usd) || usd < 0) {
     return Promise.reject(new Error("시작 잔액은 0 이상의 숫자여야 합니다"));
   }
+  if (!DATE_PATTERN.test(today)) {
+    return Promise.reject(new Error("날짜는 YYYY-MM-DD 형식이어야 합니다"));
+  }
   const next: UsageSnapshot = { startingCreditUsd: usd, spentUsd: 0, startedOn: today };
   const run = writeQueue.then(
     () => writeSnapshot(next, dir),

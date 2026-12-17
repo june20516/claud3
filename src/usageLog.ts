@@ -28,7 +28,6 @@ const PURPOSES: readonly string[] = [
   "personaGenerate",
 ];
 const APPROXES: readonly string[] = ["family", "maxPrice", "noResponse"];
-const TOKEN_FIELDS = ["input", "cacheRead", "cacheWrite", "output", "webSearchRequests"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -93,7 +92,8 @@ let appendQueue: Promise<unknown> = Promise.resolve();
 
 export function appendUsageCall(call: UsageCall, dir: string): Promise<void> {
   const write = async (): Promise<void> => {
-    const path = usageLogPath(dir, new Date(call.at));
+    const at = new Date(call.at);
+    const path = usageLogPath(dir, Number.isNaN(at.getTime()) ? new Date() : at);
     await mkdir(join(dir, "usage"), { recursive: true });
     await appendFile(path, `${JSON.stringify(call)}\n`, "utf8");
   };
