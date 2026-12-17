@@ -234,6 +234,32 @@ SDK가 `~/.claude`나 프로젝트 `.claude` 설정을 직접 읽지 않습니�
 
 주의: API 키는 SDK 하위 프로세스의 환경 변수로 전달되므로, Claude가 실행하는 Bash 명령과 훅에서도 보입니다. 신뢰하지 않는 훅이나 명령을 실행하지 않도록 주의하세요.
 
+## GUI 앱
+
+터미널 없이 Dock에서 여는 Electron 앱입니다(spec 3a: 뼈대와 대화 창). 터미널 화면과 같은 코어(`src/app/`의 조립 코드)를 쓰므로 하네스 설정·세션 기록·인격 파일을 앱 설정 폴더에서 함께 씁니다.
+
+| 명령 | 설명 |
+|---|---|
+| `npm run gui:dev` | 개발 서버로 앱 실행 (개발 서버는 localhost에만 열림) |
+| `npm run gui:build` | `out/`에 main·preload·화면 번들 빌드 |
+| `npm run gui:package` | 빌드 뒤 `release/`에 `.app`을 만듦 (개인용이라 서명하지 않음) |
+
+- **시작 창**: 최근 프로젝트(최대 20개)와 폴더 열기(⌘O, 폴더 끌어 놓기)가 있습니다. 키체인에 API 키가 없으면 등록 안내와 "다시 확인"이 나오고, 인격이 없으면 여기서 인격 만들기를 시작합니다.
+- **대화 창**: 창 하나에 대화 하나, 같은 인격은 한 창에서만 열립니다(이미 열려 있으면 그 창이 앞으로 옵니다). 대화·도구·diff 보기, 권한·계획·질문 카드, 권한 모드(⇧Tab), 모델 고르기, 비용 표시, 이전 세션 고르기(⌘K), 새 대화(⌘N)·새 창(⇧⌘N), 압축, 찾기(⌘F), 인격 패널 접기(⌘B), 슬래시 명령을 터미널과 같게 쓸 수 있습니다.
+- **혼잣말**: 모델의 생각 요약을 말풍선과 흐린 줄로 보여 줍니다. 메뉴 "보기 > 혼잣말 보이기"로 끄고 켜며 앱 설정 폴더의 `config.json`에 `showThinking`으로 저장됩니다(없으면 켜짐).
+- **상태 저장**: 최근 프로젝트·마지막 인격·패널 폭·접힘·창 크기는 앱 설정 폴더의 `gui/state.json`에 저장합니다. 입력 기록은 터미널과 같은 `history` 파일을 씁니다.
+- **환경**: Dock에서 연 앱은 셸 설정을 물려받지 않으므로 시작할 때 로그인 셸의 환경(PATH 등, 5초 제한)을 읽어 Bash·훅·MCP에 씁니다.
+- **패키징과 승격**: `npm run promote`(와 `npm run rollback`)는 안정판 worktree를 갱신한 뒤 `.app`도 만들어 `~/Applications`에 바꿔 둡니다(`scripts/build-app.sh`). `.app` 만들기가 실패해도 터미널 안정판 승격·되돌리기는 그대로 끝나고 안내만 stderr로 나옵니다. `npm audit`에는 빌드 도구(electron-builder) 하위의 moderate 경고가 남아 있지만 실행되는 앱에는 들어가지 않습니다(`npm audit --omit=dev` 0건).
+
+**3a의 한계**
+
+- 이미지 입력은 아직 안 됩니다. 이미지 첨부는 받지 않고 안내만 나옵니다.
+- 보조 패널(요약·diff·파일 등 탭), 비용 상세, 인수인계는 3b에서 다룹니다.
+- 인격·하네스·설정 관리 창은 3c에서 다룹니다. 지금은 인격 만들기(시작 창·오류 화면·`/persona-create`)와 터미널의 `/import`·`/permissions`로 설정합니다.
+- 시각 디자인(색·테마·글꼴)은 기본 스타일이며 다음 작업에서 정합니다.
+- 인격 만들기가 끝날 때 나오는 실행 안내(`claud3 --persona <이름>`)는 터미널용 문구 그대로입니다.
+- 실제 앱을 띄워 확인하는 항목은 `docs/suberpowers/notes/probe-results.md`의 "spec 3a 사용자 확인"에 있습니다.
+
 ## 개발
 
 | 명령 | 설명 |
@@ -242,7 +268,8 @@ SDK가 `~/.claude`나 프로젝트 `.claude` 설정을 직접 읽지 않습니�
 | `npm test` | 단위 테스트 |
 | `npm run typecheck` | 타입 검사 |
 | `npm run build` | `dist/` 빌드 |
-| `npm run promote` | 현재 커밋을 안정판으로 승격 |
+| `npm run gui:dev` · `gui:build` · `gui:package` | GUI 앱 실행 · 빌드 · `.app` 만들기 ([GUI 앱](#gui-앱) 참고) |
+| `npm run promote` | 현재 커밋을 안정판으로 승격 (GUI `.app`도 함께 만듦) |
 | `npm run rollback` | 안정판을 직전 태그로 되돌림 |
 
 전역 `claud3`는 안정판 worktree를 가리키므로, 이 저장소에서 고친 내용은 `npm run dev`로 확인합니다. 구조와 규칙은 `CLAUDE.md`, 설계·계획 문서는 `docs/suberpowers/`를 참고하세요.

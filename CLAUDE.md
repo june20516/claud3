@@ -4,6 +4,7 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 
 - 설계: `docs/suberpowers/specs/2026-10-21-claud3-design.md` (인격: `docs/suberpowers/specs/2026-11-05-persona-design.md`, 컨디션: `docs/suberpowers/specs/2026-12-14-persona-condition-design.md`, 관계: `docs/suberpowers/specs/2026-12-14-persona-relationship-design.md`, 성장: `docs/suberpowers/specs/2026-12-15-persona-growth-design.md`)
 - 0단계 확인 결과: `docs/suberpowers/notes/probe-results.md`
+- GUI(spec 3a 뼈대와 대화 창): `docs/suberpowers/specs/2026-12-17-gui-shell-chat-design.md`, 계획 `docs/suberpowers/plans/2026-12-17-gui-shell-chat.md`, 실제 실행 확인 목록은 `probe-results.md`의 "spec 3a 사용자 확인"
 - 구현 계획: `docs/suberpowers/plans/` (다음 작업은 여기서 이어서 진행)
 
 ## 구조
@@ -41,7 +42,7 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 | `src/runner/claudeSdk/factory.ts` | 앱이 쓰는 SDK 실행기 팩토리. `createChatSdkRunner({ apiKey })`(본 대화, `buildBaseOptions`: `settingSources: []`·스트리밍·env의 API 키)와 `createResearchSdkRunner({ apiKey })`(인격 조사, `buildResearchOptions`: `settingSources: []`·env·`persistSession: false`). 둘 다 Claude Code 설정을 읽지 않는다. `claudeExecutablePath`가 있으면 SDK 옵션 `pathToClaudeCodeExecutable`로 넘긴다(없으면 키 없음). `query`는 기본값이고 테스트는 `queryFn`을 주입한다. 앱에서 SDK를 import하는 곳은 `src/runner/claudeSdk/`뿐이다 |
 | `src/userQuestions.ts` | 질문 입력 검증(`parseUserQuestions`, 하네스 `ask_user`가 씀), 답(번호·직접 입력) 해석, 질문·답 요약 문구. 타입은 `src/harness/prompts.ts`에서 가져온다 |
 | `src/sessionList.ts` | 하네스 기록(`RecordStore.list`)에서 프로젝트 세션 목록(최신순, 제목·마지막 대화 시간, 지금 세션 제외) 읽기와 시간 문구 |
-| `src/sessionHistory.ts` | 하네스 기록 항목 → 화면 줄(마지막 100줄) 변환 `historyLines(entries)`(`agentId` 있는 항목·`source: "injected"` 입력·compact는 뺌, 거르기는 `isVisibleEntry`, 도구 줄은 `summarizeToolInput`). 사용자 글 거르기 `userText`(빈 글·슬래시 명령 기록 제외)는 기억 구간 만들기와 함께 쓴다 |
+| `src/sessionHistory.ts` | 하네스 기록 항목 → 화면 줄(마지막 100줄) 변환 `historyLines(entries)`(`agentId` 있는 항목·`source: "injected"` 입력·compact는 뺌, 도구 줄은 `summarizeToolInput`). 거르기 `isVisibleEntry`·`userText`는 `src/historyFilter.ts`에 있고 여기서 다시 내보낸다 |
 | `src/usageStore.ts` | `~/.config/claud3/usage.json`(`CLAUD3_CONFIG_DIR`로 변경)의 누적 비용·시작 잔액 읽기/쓰기 |
 | `src/workspaceInfo.ts` | 상태 줄의 현재 디렉터리(`~` 축약)와 git 브랜치 읽기 |
 | `src/userConfig.ts` | `~/.config/claud3/config.json`의 claud3 전용 설정(기본 권한 모드, 개인 휴가 `holidays`) 읽기와 시작 권한 모드 우선순위 `resolvePermissionMode(cliMode, config)`(CLI → 앱 설정 → `default`, Claude Code 설정은 읽지 않음). 날짜 형식이 아닌 `holidays` 값은 그 값만 경고(객체·배열은 JSON으로 표시)하고 버리고, 중복은 한 번만, 남는 날짜가 없으면 키를 넣지 않는다. 룰북 파일 이름 `rulebookNames`(없으면 하네스 기본 `AGENTS.md`·`CLAUDE.md`)는 파일 이름이 아닌 값(빈 글·경로 구분자·글이 아닌 값)만 경고하고 버리며, 배열이 아니면 경고하고 키를 넣지 않는다. `writeUserConfig(patch, dir?)`는 잠금 안에서 다른 키를 두고 patch 키만 바꿔(undefined는 지움) 원자적으로 쓰고, 파일이 깨졌거나 객체가 아니면 덮어쓰지 않고 던진다(가져오기의 `defaultMode` → `permissionMode`). `userConfigAppSettings(dir?)`는 가져오기의 `AppSettingsAccess`(기본 권한 모드 읽기·쓰기)를 이 파일로 만든다 |
@@ -117,7 +118,17 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 | `src/app/services.ts` | 프로세스당 한 번 만드는 공용 기능 `createAppServices({ apiKey, userConfig, onWarning, homeDir?, configDir?, runners?, claudeExecutablePath?, modelClient? })` → `AppServices`(하네스 저장소·기록 저장소·`ModelClient`·알림 채널·구성 경고 거르기(`createOnceWarning`)·`configDir`·`homeDir`, cwd별 `resolveConfig(cwd)`·`importDeps(cwd)`, 실행기 `chatRunner()`·`researchRunner()`(주입이 없으면 SDK 팩토리)). 만들 때 이전 대화 옮기기(`startMigration`, 경고는 끝난 뒤 한 줄로 알림 채널)를 백그라운드로 시작한다. `MigrationStatus`·`summarizeMigrationWarnings`·`waitForMigrationBeforeExit`·`MIGRATING_BEFORE_EXIT_MESSAGE`도 여기(`main.ts`가 다시 내보냄) |
 | `src/app/conversation.ts` | 대화(터미널 실행 한 번, GUI 창 하나)마다 `openConversation(services, { cwd, persona?, prompter, asker, model?, initialMode, interactive })` → `{ ok: true, conversation }`·`{ ok: false, message }`(인격을 열지 못하면 `openPersona` 문구). `--persona`면 인격을 열고(`<configDir>/personas`, 기억 따라잡기는 옮기기 뒤) `createChatSession`(`HarnessSession` 조립)으로 세션을 만든 뒤(시작하지 않음) 명령 맥락(`commandContext`)·시작 흐름(`beforeStart` = `runStartupFlow`)·대기 관계 제안 여부(`pendingProposal`)·인격 런타임(`persona`)·`bindGrowthAsker`·`close`(세션 닫기)를 돌려준다. 성장 질문 창은 부르는 쪽이 `bindGrowthAsker`로 묶는다 |
 | `src/main.ts` | 인자 처리와 터미널 진입점. `--plain`이거나 stdin·stdout이 TTY가 아니면 plain 화면, 아니면 Ink 화면. 순서는 인자 → `readApiKey` → `readUserConfig` → `createAppServices` → `openConversation`(권한·질문 창은 화면을 만든 뒤 묶는 늦게 묶는 래퍼 `lateBoundUiPrompts`로 넘김, 묶기 전 호출은 `UI_NOT_READY_MESSAGE`로 거절, 실패면 문구를 내고 1) → 인격이면 행동 줄 스타일 → 화면 생성·묶기·`bindGrowthAsker(growthAskerFor(...))` → 화면 실행 → `waitForMigrationBeforeExit`("이전 대화를 옮기는 중이에요. 끝나면 종료합니다") → 남은 알림을 stderr로. 조립 세부는 `src/app/`. 권한 모드는 CLI → 앱 설정 → `default`(`resolvePermissionMode`). `--validate-persona <파일>`은 `--help`·`--version`처럼 `readApiKey()`보다 먼저 처리해 검사 결과만 내고 끝낸다(종료 코드·stderr 형식은 persona-lab과의 계약). 대기 중인 단계 제안이 있으면 시작 명령 `/relationship review`를 띄우되, `--resume` 고르기가 있으면 고르기가 먼저다(`chooseStartupCommand`). 답할 사람이 없으면 띄우지 않는다(`isInteractive`: stdin·stdout 모두 TTY. `chooseStartupCommand`·시작 흐름·`growthAskerFor`가 같은 값을 쓴다). 시작 명령은 시작 흐름이 끝난 뒤 돈다. `createChatSession`·옮기기 도우미는 `src/app/`에서 다시 내보낸다 |
-| `scripts/promote.sh`, `scripts/rollback.sh` | 안정판 승격·되돌리기 |
+| `src/historyFilter.ts` | 기록 항목 거르기(I/O 없음, 화면과 터미널 공용): `userText`(빈 글·슬래시 명령 기록 제외, 기억 구간 만들기도 씀)·`isVisibleEntry`(`agentId` 있는 항목·`source: "injected"` 입력은 숨김) |
+| `src/diffModel.ts` | Edit·MultiEdit·Write 도구 입력 → diff 모델 `editDiff`(줄마다 `add`·`remove`·`context`와 줄 번호, 경로·추가·삭제 수). 색을 모르는 순수 모듈이라 GUI `DiffView`가 그린다(MultiEdit의 줄 번호는 edit마다 1부터) |
+| `src/persona/face.ts` | 기분 읽기 → 얼굴 이모지 `faceFor`(터미널 `PersonaPanel`과 GUI가 함께 씀) |
+| `src/persona/display.ts` | 화면에 보이는 인격 표시 `PersonaDisplay`(이름·표시 이름·요약·색·얼굴·최근 행동, 수치·관계·기억은 담지 않음)와 `personaDisplay(snapshot, latestAction)`·`personaColor(이름)`(이름에서 정한 색). GUI main이 `persona:display`로 보낸다 |
+| `src/app/personaCreator.ts` | 인격 만들기 흐름(`createPersona`)에 넘길 의존성 묶음 `personaCreator({ runner, modelClient, onCost, personasDir })`. 대화(`conversation.ts`)와 대화 없는 GUI 창(`personaCreate.ts`)이 함께 쓴다 |
+| `src/gui/shared/ipc.ts` | main ↔ 화면 메시지 계약(I/O 없음, 화면이 import하므로 하네스 모듈은 타입으로만). `AppApi`(화면이 부르는 메서드, invoke 채널 `app:<이름>`은 `INVOKE_CHANNELS`)와 `MainToRenderer`(main → 화면 단방향 메시지, 채널 `app:message`: `session:event`·`persona:display`·`notice`·`permission:request`·`question:request`·`request:cancel`·`command:print`·`window:state`·`settings:changed`·`ui:open`·`find:result`·`panels:state`), `WindowState`(`phase`: loading·startup·empty·chat·error, 오류면 `errorKind: "apiKey"`)·`PermissionCardRequest`·`QuestionCardRequest`(`source`)·`SessionCard`·`PersonaCard`·`RecentProject`·`PanelsState`, 얕은 검증 `isMainToRenderer`. `product.ts`: 제품 이름은 main이 `app.getName()`(`package.json`의 `productName`)으로 읽고 코드·문구에 박지 않는다 |
+| `src/gui/main/` | Electron main(화면 import 없음, Electron을 아는 파일은 `index.ts`·`windows.ts`뿐이고 나머지는 시험할 수 있게 Electron을 모른다). `index.ts`: 앱 수명·창·메뉴·IPC 조립(시작 때 로그인 셸 환경 적용 → 키·설정·`createAppServices` 단계, 실패하면 시작 창 오류 화면, 종료 때 대화를 닫고 옮기기를 기다림, `app.isPackaged`면 SDK 실행 파일 경로 `claudeExecutablePath`). `windows.ts`: `BrowserWindow` 보안 옵션(`contextIsolation`·`sandbox`·`nodeIntegration: false`, CSP는 `csp.ts`와 `renderer/index.html`이 같은 값), 외부 링크는 `shell.openExternal`만(`will-navigate`·새 창 막음), 화면 다시 불러오기 상한(`windowPolicy.ts`)·창 크기 저장. `windowManager.ts`: 열린 창 기억과 같은 인격 한 창 잠금(`claimPersona`·`focusIfOpen`). `conversationHost.ts`: 창 하나의 대화(`openConversation`)와 화면을 잇는다(하네스 이벤트·인격 표시를 IPC 메시지로, 입력·명령·압축·모드·모델은 메서드로, 시작 질문 중 입력은 받지 않음, 연결 실패 뒤 재연결은 처음 연 세션으로, 비용은 턴마다 기록). `requestBridge.ts`: 권한·질문 요청에 창 안 id를 붙여 화면으로 보내고 답을 기다림(signal이 abort되면 `request:cancel`을 보내고 권한은 거절·질문은 답 없음으로 끝냄). `personaCreate.ts`: 대화 없이도 도는 `/persona-create`(시작 창·오류 화면 공용, 끝난 뒤 resolve, 이름이 없으면 이름 질문 카드). `startup.ts`: 키 → 설정 → 공용 기능 단계와 시작 창에 보일 오류(키 오류만 `kind: "apiKey"`). `appState.ts`: `<configDir>/gui/state.json`(최근 프로젝트 20개·마지막 인격·패널 폭·접힘·창 크기, 깨지거나 0 이하 값은 기본값). `projectOpen.ts`: 프로젝트 열기·목록 카드 도우미. `menu.ts`: 메뉴 템플릿(보기 > 혼잣말 보이기 등)과 화면으로 넘기는 `ui:open` 동작. `shellEnv.ts`: 로그인 셸 환경 읽기(5초 제한, `ELECTRON_` 시작 값은 보호). `ipcArgs.ts`: 화면이 보낸 인자 좁히기 |
+| `src/gui/preload/index.ts` | `contextBridge.exposeInMainWorld("app", …)` 하나로 `AppApi`만 노출한다(모든 호출은 main으로 invoke, main 메시지는 `isMainToRenderer`로 거른 뒤 `on`으로 전달) |
+| `src/gui/renderer/` | 화면(React 19, Vite 번들). 사용자에게 보이는 문구는 `messages.ts` 한 곳(키로 `t`). `main.tsx`가 주소의 `?kind=`로 `ChatWindow`·`StartWindow`를 고른다. `chat/`: `state.ts`(`HarnessEvent` → 대화 상태 리듀서, 혼잣말·도구 묶기·서브에이전트·이전 대화 마지막 100줄), `ChatWindow.tsx`(조립: 카드 대기열·대기 입력·단축키·패널 폭), `ChatView`·`Message`·`Monologue`·`ToolLine`·`DiffView`·`EmptyScreen`, `PersonaPanel.tsx`(초상화·수치 없는 요약·혼잣말 말풍선, 접으면 왼쪽 위에 붙음), `StatusBar.tsx`(모델·모드 메뉴·비용·디렉터리·브랜치), `useAutoScroll.ts`. `input/`: `InputBox.tsx`(IME 가드·Enter 전송·Shift+Enter 줄바꿈·기록·슬래시 제안·대기 입력), `history.ts`(최신 우선, 터미널과 같은 기록 파일), `slash.ts`. `cards/`: 권한·계획·질문 카드와 요청 대기열 `queue.ts`(질문 카드의 직접 입력은 시작 질문 시트에서만 카드 안 입력칸). `sheets/`: `SessionSheet`·`PersonaSheet`·`CompactPopover`·`ConfirmStop`·`SessionItem`·`keys.ts`(조합 중 Enter 가드). `markdown/`: `Markdown.tsx`(행동 줄 `(…)` 처리)·`closeOpen.ts`(스트리밍 중 열린 마크다운 닫기). `start/StartWindow.tsx`: 최근 프로젝트·키 안내·인격 만들기. 화면은 `node:`·`electron`·SDK·MCP SDK를 import하지 않고, 다른 `src` 모듈은 `import type`이거나 순수 모듈 목록(규칙 절)만 쓴다 |
+| `scripts/promote.sh`, `scripts/rollback.sh` | 안정판 승격·되돌리기. 둘 다 안정판 worktree를 갱신한 뒤 `scripts/build-app.sh`를 불러 GUI `.app`도 만들고, 그 실패는 안내만 stderr로 내고 승격·되돌리기는 성공으로 둔다 |
+| `scripts/build-app.sh` | 안정판 worktree에서 `npm run gui:package`를 돌려 `release/mac-arm64/<productName>.app`을 `~/Applications`에 바꿔 둠(임시 위치에 복사한 뒤 바꿔 실패하면 기존 앱이 남음). 패키징 설정은 `electron-builder.config.mjs`(제품 이름은 `package.json`의 `productName`, `appId`도 거기서 만듦, SDK 실행 파일은 asar 밖, 서명 안 함) |
 
 ## 명령
 
@@ -125,7 +136,10 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 - `npm run typecheck` — 타입 검사 (`src`, 그리고 `tsconfig.test.json`으로 `test`까지)
 - `npm run dev -- [옵션]` — 개발판 실행 (`tsx src/main.ts`)
 - `npm run build` — `dist/` 빌드
-- `npm run promote` — 현재 커밋을 안정판으로 승격 (`stable-N` 태그)
+- `npm run gui:dev` — GUI 개발 실행 (`electron-vite dev`)
+- `npm run gui:build` — GUI `out/` 빌드 (main·preload·renderer)
+- `npm run gui:package` — GUI 빌드 뒤 `release/`에 `.app` 만들기
+- `npm run promote` — 현재 커밋을 안정판으로 승격 (`stable-N` 태그, GUI `.app`도 만듦)
 - `npm run rollback` — 안정판을 직전 태그로 되돌림
 
 ## 규칙
@@ -135,4 +149,7 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 - 자동 테스트에서 실제 API를 호출하지 않습니다. SDK는 `Session`의 `queryFn` 주입으로, 인격의 구조화 호출은 가짜 `ModelClient`(`test/fakeModelClient.ts`)로 대신합니다.
 - API 키를 출력하거나 파일·로그에 남기지 않습니다. 키는 SDK 하위 프로세스의 `env`와 Anthropic 클라이언트 생성자로만 넘깁니다.
 - 테스트를 먼저 쓰고 실패를 확인한 뒤 구현합니다(TDD). `any` 타입은 쓰지 않습니다.
-- 사용자에게 보이는 문구는 한국어로 씁니다.
+- 사용자에게 보이는 문구는 한국어로 씁니다. GUI 화면 문구는 `src/gui/renderer/messages.ts` 한 곳에 키로 둡니다.
+- GUI 화면(`src/gui/renderer/**`)은 `node:`·`electron`·SDK·MCP SDK를 import하지 않고, 다른 `src` 모듈은 `import type`이거나 순수 모듈(`src/permissionModes.ts`, `src/harness/toolSummary.ts`, `src/harness/guards.ts`, `src/harness/record/types.ts`, `src/historyFilter.ts`, `src/diffModel.ts`, `src/gui/shared/**`)만 가져옵니다. `test/gui-boundary.test.ts`가 지킵니다.
+- 앱 이름을 코드·문구에 박지 않습니다. 제품 이름은 `package.json`의 `productName` 하나에서 읽습니다(main은 `app.getName()`).
+- Electron 보안: `contextIsolation`·`sandbox`는 켜고 `nodeIntegration`은 끄며, preload는 `window.app` 하나만 노출합니다. Vite는 8.4 이상만 쓰고(CVE-2026-140097) 개발 서버는 localhost에만 엽니다. 자동 테스트에서 실제 Electron을 띄우지 않고 Electron 객체는 가짜로 넣습니다.
