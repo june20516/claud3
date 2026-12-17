@@ -64,6 +64,8 @@ export interface ConversationHost {
 
 export const CONNECT_FAILED_MESSAGE = "연결하지 못했어요. 첫 메시지를 보낼 때 다시 연결합니다";
 export const RECONNECT_FAILED_MESSAGE = "연결하지 못했어요. 메시지를 보내지 않았습니다";
+export const USAGE_RECORD_FAILED_MESSAGE = "사용량을 기록하지 못했습니다";
+export const HISTORY_RELOAD_FAILED_MESSAGE = "이전 대화를 다시 읽지 못했어요";
 
 interface PendingRequest<Card, Answer> {
   card: Card;
@@ -81,7 +83,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   const closing = new AbortController();
   const permissions = new Map<number, PendingRequest<PermissionCardRequest, PermissionDecision>>();
   const questions = new Map<number, PendingRequest<QuestionCardRequest, UserQuestionAnswers | undefined>>();
-  const tracker = createActionLineTracker();
+  let tracker = createActionLineTracker();
 
   let nextRequestId = 0;
   let conversation: Conversation | undefined;
@@ -91,7 +93,12 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let totalCostUsd = 0;
   let latestAction: string | undefined;
   let lastModel: string | undefined;
-  let connected = false;
+  /** 시작 질문이 끝났는지. 그 전의 입력은 받지 않는다(화면도 입력창을 막는다) */
+  let startupDone = false;
+  /** 미리 연결이 실패했는지. 이때만 첫 send가 다시 연결한다 */
+  let connectFailed = false;
+  /** 입력을 보낸 적이 있는지. 미리 연결 중 보낸 입력이 있으면 시작 뒤 phase를 chat으로 둔다 */
+  let sentInput = false;
   let reconnecting: Promise<void> | undefined;
   let unsubscribePersona: (() => void) | undefined;
   let closed = false;
@@ -207,9 +214,10 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   /** 턴 비용을 누적 사용량에 더하고 브랜치를 다시 읽은 뒤 상태를 보낸다 */
   async function afterTurn(costUsd: number): Promise<void> {
     try {
-      totalCostUsd = (await addUsage(costUsd, services.configDir)).spentUsd;
+      // 기록 응답 순서가 바뀌어도 누적 비용이 옛 값으로 되돌아가지 않게 더 클 때만 바꾼다.
+      totalCostUsd = Math.max(totalCostUsd, (await addUsage(costUsd, services.configDir)).spentUsd);
     } catch (error) {
-      warn(`사용량을 기록하지 못했습니다: ${errorText(error)}`);
+      warn(`${USAGE_RECORD_FAILED_MESSAGE}: ${errorText(error)}`);
     }
     await refreshWorkspace();
     if (!closed) postState();
@@ -241,11 +249,12 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   /** 미리 연결. 실패하면 알리고 첫 send에서 다시 연결한다 */
   async function connect(resume?: string): Promise<void> {
     const session = conversation?.session;
-    if (session === undefined) return;
+    // 시작 질문 중 창이 닫혔으면 연결하지 않는다.
+    if (session === undefined || closed) return;
     try {
       await session.start(resume);
-      connected = true;
     } catch (error) {
+      connectFailed = true;
       warn(`${CONNECT_FAILED_MESSAGE}: ${errorText(error)}`);
     }
   }
@@ -254,6 +263,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     const session = conversation?.session;
     if (session === undefined || closed) return;
     session.send(message);
+    sentInput = true;
     if (phase !== "chat") setPhase("chat");
     else postState();
   }
@@ -263,23 +273,24 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     if (session === undefined) return;
     reconnecting ??= session.start().then(
       () => {
-        connected = true;
+        connectFailed = false;
       },
       (error: unknown) => warn(`${RECONNECT_FAILED_MESSAGE}: ${errorText(error)}`),
     ).finally(() => {
       reconnecting = undefined;
     });
     await reconnecting;
-    if (connected) deliver(message);
+    if (!connectFailed) deliver(message);
   }
 
   /** 첨부 경로는 메시지 끝에 줄마다 붙인다. 미리 연결이 실패했으면 다시 연결한 뒤 보낸다 */
   function send(text: string, files: string[]): void {
-    if (conversation === undefined || closed) return;
+    if (conversation === undefined || closed || !startupDone) return;
     if (text.trim() === "" && files.length === 0) return;
     const message = files.length === 0 ? text : `${text}\n\n${files.join("\n")}`;
-    if (connected) deliver(message);
-    else void reconnectThenDeliver(message);
+    // 미리 연결 중이면 바로 보낸다(세션이 연결 전 입력을 보관한다). 다시 start를 부르면 resume 연결을 덮는다.
+    if (connectFailed) void reconnectThenDeliver(message);
+    else deliver(message);
   }
 
   async function resendHistory(): Promise<void> {
@@ -289,7 +300,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       const record = await services.records.open(session.sessionId, cwd);
       if (record !== undefined && !closed) post({ channel: "session:event", event: { type: "history", entries: record.entries } });
     } catch (error) {
-      warn(`이전 대화를 다시 읽지 못했어요: ${errorText(error)}`);
+      warn(`${HISTORY_RELOAD_FAILED_MESSAGE}: ${errorText(error)}`);
     }
   }
 
@@ -345,10 +356,16 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       await startSession({ start: connect }, resume, {
         migration: services.migration,
         print,
-        beforeStart: () => opened.beforeStart({ ask: askerFor("startup"), print, signal: closing.signal }),
+        beforeStart: async () => {
+          try {
+            await opened.beforeStart({ ask: askerFor("startup"), print, signal: closing.signal });
+          } finally {
+            startupDone = true;
+          }
+        },
       });
       if (closed) return;
-      setPhase(opened.session.hasRecord ? "chat" : "empty");
+      setPhase(opened.session.hasRecord || sentInput ? "chat" : "empty");
     },
 
     ready() {
@@ -413,7 +430,12 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         return false;
       }
       if (replaced) {
-        connected = true;
+        connectFailed = false;
+        sentInput = false;
+        // 새 대화의 행동 줄은 처음부터 읽는다.
+        tracker = createActionLineTracker();
+        latestAction = undefined;
+        postPersona();
         setPhase(session.hasRecord ? "chat" : "empty");
       }
       return replaced;

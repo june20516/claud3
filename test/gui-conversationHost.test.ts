@@ -14,6 +14,7 @@ import { initialMood, readMood } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import type { PersonaSnapshot } from "../src/persona/runtime.js";
 import type { StartupIo } from "../src/ui/runOptions.js";
+import { addUsage, readUsage } from "../src/usageStore.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
 const profile = JSON.parse(
@@ -66,10 +67,12 @@ interface FakeOptions {
   beforeStart?: (io: StartupIo) => Promise<void>;
   startFailures?: number;
   hasRecord?: boolean;
+  /** 주면 session.start가 이것이 끝날 때까지 기다린다 */
+  startGate?: Promise<void>;
 }
 
 /** 가짜 대화: 세션은 시험에 필요한 것만 흉내 낸다 */
-function fakeConversation(options: FakeOptions = {}) {
+function fakeConversation(configDir: string, options: FakeOptions = {}) {
   const listeners: ((event: HarnessEvent) => void)[] = [];
   let failures = options.startFailures ?? 0;
   const state = { hasRecord: options.hasRecord ?? false, busy: false, mode: "default" as PermissionMode };
@@ -99,6 +102,7 @@ function fakeConversation(options: FakeOptions = {}) {
     onEvent: (listener: (event: HarnessEvent) => void) => listeners.push(listener),
     start: vi.fn(async (_resume?: string) => {
       calls.push("start");
+      await options.startGate;
       if (failures > 0) {
         failures--;
         throw new Error("연결 실패");
@@ -116,7 +120,8 @@ function fakeConversation(options: FakeOptions = {}) {
     persona: { snapshot, subscribe: () => () => undefined },
     commandContext: {
       session: session as unknown as HarnessSession,
-      readUsage: async () => ({ startingCreditUsd: 100, spentUsd: 1.5 }),
+      // 호스트가 addUsage로 쓰는 곳과 같은 앱 설정 폴더를 읽는다
+      readUsage: () => readUsage(configDir),
     },
     beforeStart: async (io) => {
       calls.push("beforeStart");
@@ -132,8 +137,10 @@ function fakeConversation(options: FakeOptions = {}) {
   return { conversation, session, close, bindGrowthAsker, emit, calls, state };
 }
 
-function setup(options: FakeOptions = {}) {
-  const fake = fakeConversation(options);
+async function setup(options: FakeOptions = {}) {
+  const services = makeServices();
+  await addUsage(1.5, services.configDir);
+  const fake = fakeConversation(services.configDir, options);
   const messages: MainToRenderer[] = [];
   let opened: OpenConversationParams | undefined;
   const actions = {
@@ -145,7 +152,7 @@ function setup(options: FakeOptions = {}) {
     windowId: 7,
     cwd: "/work/proj",
     persona: "rapi",
-    services: makeServices(),
+    services,
     post: (message) => {
       // 보내는 모든 메시지는 IPC로 복제될 수 있어야 한다(signal 같은 값이 섞이면 던진다)
       expect(isMainToRenderer(structuredClone(message))).toBe(true);
@@ -174,7 +181,7 @@ function setup(options: FakeOptions = {}) {
 describe("createConversationHost", () => {
   it("시작 질문이 끝난 뒤에 세션을 미리 연결하고 phase를 startup → empty로 보낸다", async () => {
     let finishStartup = (): void => undefined;
-    const ctx = setup({ beforeStart: () => new Promise<void>((resolve) => (finishStartup = resolve)) });
+    const ctx = await setup({ beforeStart: () => new Promise<void>((resolve) => (finishStartup = resolve)) });
     const started = ctx.host.start();
     await vi.waitFor(() => expect(ctx.fake.calls).toContain("beforeStart"));
     expect(ctx.fake.session.start).not.toHaveBeenCalled();
@@ -193,7 +200,7 @@ describe("createConversationHost", () => {
   });
 
   it("성장 질문 창을 묶는다(source ask_user)", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     const asker = ctx.fake.bindGrowthAsker.mock.calls[0]?.[0];
     expect(typeof asker).toBe("function");
@@ -203,7 +210,7 @@ describe("createConversationHost", () => {
 
   it("시작 질문의 ask는 source startup으로 카드를 띄운다", async () => {
     const answers: (UserQuestionAnswers | undefined)[] = [];
-    const ctx = setup({
+    const ctx = await setup({
       beforeStart: async (io) => {
         answers.push(await io.ask({ questions: [{ question: "신뢰할까요?", header: "신뢰", options: [], multiSelect: false }] }));
       },
@@ -218,7 +225,7 @@ describe("createConversationHost", () => {
   });
 
   it("권한 요청에 id를 붙여 보내고 답으로 끝내며, signal이 abort되면 request:cancel을 보낸다", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     const prompter = ctx.params().prompter;
     const answered = prompter({ toolName: "Bash", summary: "ls", input: { command: "ls" } });
@@ -237,7 +244,7 @@ describe("createConversationHost", () => {
   });
 
   it("질문 요청의 signal이 abort되면 request:cancel을 보내고 undefined로 끝낸다", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     const controller = new AbortController();
     const asked = ctx.params().asker({
@@ -252,7 +259,7 @@ describe("createConversationHost", () => {
   });
 
   it("떠 있는 권한·질문 요청은 close() 때 deny·undefined로 끝나고 대화를 한 번 닫는다", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     const permission = ctx.params().prompter({ toolName: "Bash", summary: "rm" });
     const question = ctx.params().asker({ questions: [{ question: "q", header: "h", options: [], multiSelect: false }] });
@@ -265,7 +272,7 @@ describe("createConversationHost", () => {
   });
 
   it("ready()는 상태·인격·설정과 떠 있는 요청을 같은 id로 다시 보내고, 기록이 있으면 history를 다시 보낸다", async () => {
-    const ctx = setup({ hasRecord: true });
+    const ctx = await setup({ hasRecord: true });
     const entries = [{ type: "user", id: "e1", at: "2026-12-17T00:00:00Z", text: "안녕" }];
     ctx.deps.services.records.open = vi.fn(async () => ({ entries }) as unknown as Awaited<ReturnType<AppServices["records"]["open"]>>);
     await ctx.host.start();
@@ -288,7 +295,7 @@ describe("createConversationHost", () => {
   });
 
   it("미리 연결이 던지면 warn 알림과 phase empty, 첫 send에서 다시 연결한 뒤 보낸다", async () => {
-    const ctx = setup({ startFailures: 1 });
+    const ctx = await setup({ startFailures: 1 });
     await ctx.host.start();
     expect(ctx.of("notice")).toEqual([
       { channel: "notice", level: "warn", text: "연결하지 못했어요. 첫 메시지를 보낼 때 다시 연결합니다: 연결 실패" },
@@ -301,7 +308,7 @@ describe("createConversationHost", () => {
   });
 
   it("다시 연결도 실패하면 warn 알림을 내고 입력은 보내지 않는다", async () => {
-    const ctx = setup({ startFailures: 2 });
+    const ctx = await setup({ startFailures: 2 });
     await ctx.host.start();
     ctx.host.send("안녕", []);
     await vi.waitFor(() => expect(ctx.of("notice")).toHaveLength(2));
@@ -310,7 +317,7 @@ describe("createConversationHost", () => {
   });
 
   it("send는 첨부 경로를 메시지 끝에 줄마다 붙이고 첫 입력이면 phase chat", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     ctx.host.send("봐 줘", ["/a/b.png", "/c.ts"]);
     expect(ctx.fake.session.send).toHaveBeenCalledWith("봐 줘\n\n/a/b.png\n/c.ts");
@@ -318,7 +325,7 @@ describe("createConversationHost", () => {
   });
 
   it("명령을 라우팅한다: /clear·/resume·/resume <id>는 창 쪽 동작, 그 밖은 runCommand", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     await ctx.host.runCommand("/clear");
     expect(ctx.actions.newConversation).toHaveBeenCalledWith("rapi", false);
@@ -331,7 +338,7 @@ describe("createConversationHost", () => {
   });
 
   it("본 대화 글의 행동 줄을 persona:display로 보내고 서브에이전트 글은 무시한다", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     ctx.fake.emit({ type: "text_delta", text: "(하품한다)\n", agentId: "a1" });
     expect(ctx.of("persona:display").some((message) => message.display.latestAction !== undefined)).toBe(false);
@@ -341,7 +348,7 @@ describe("createConversationHost", () => {
   });
 
   it("permission_mode·turn_result 때 window:state를 보낸다", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     const before = ctx.of("window:state").length;
     ctx.fake.state.mode = "plan";
@@ -356,11 +363,12 @@ describe("createConversationHost", () => {
       isError: false,
     });
     await vi.waitFor(() => expect(ctx.of("window:state").length).toBeGreaterThan(before + 1));
-    await vi.waitFor(() => expect(ctx.of("window:state").at(-1)?.state.totalCostUsd).toBeCloseTo(0.25));
+    // 시작 때 읽은 1.5에 이번 턴 0.25가 같은 사용량 파일에 더해진다
+    await vi.waitFor(() => expect(ctx.of("window:state").at(-1)?.state.totalCostUsd).toBeCloseTo(1.75));
   });
 
   it("대화를 열지 못하면 phase error와 이유를 보낸다", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     ctx.deps.open = async () => ({ ok: false, message: "인격을 찾지 못했습니다" });
     const host = createConversationHost(ctx.deps);
     await host.start();
@@ -371,11 +379,66 @@ describe("createConversationHost", () => {
   });
 
   it("answerPermission의 결정 타입을 그대로 넘긴다", async () => {
-    const ctx = setup();
+    const ctx = await setup();
     await ctx.host.start();
     const decisions: PermissionDecision[] = [];
     void ctx.params().prompter({ toolName: "ExitPlanMode", summary: "계획", plan: {} }).then((d) => decisions.push(d));
     ctx.host.answerPermission(1, "allowAcceptEdits");
     await vi.waitFor(() => expect(decisions).toEqual(["allowAcceptEdits"]));
+  });
+  it("start(resume) 진행 중 send는 start를 다시 부르지 않고 바로 보낸다(resume 연결을 덮지 않음)", async () => {
+    let openGate = (): void => undefined;
+    const ctx = await setup({ startGate: new Promise<void>((resolve) => (openGate = resolve)) });
+    const started = ctx.host.start("abc");
+    await vi.waitFor(() => expect(ctx.fake.session.start).toHaveBeenCalledTimes(1));
+    ctx.host.send("안녕", []);
+    expect(ctx.fake.session.send).toHaveBeenCalledWith("안녕");
+    openGate();
+    await started;
+    expect(ctx.fake.session.start).toHaveBeenCalledTimes(1);
+    expect(ctx.fake.session.start).toHaveBeenCalledWith("abc");
+    expect(ctx.phases().at(-1)).toBe("chat");
+  });
+
+  it("시작 질문 단계의 send는 start를 부르지 않고 보내지도 않는다", async () => {
+    let finishStartup = (): void => undefined;
+    const ctx = await setup({ beforeStart: () => new Promise<void>((resolve) => (finishStartup = resolve)) });
+    const started = ctx.host.start();
+    await vi.waitFor(() => expect(ctx.fake.calls).toContain("beforeStart"));
+    ctx.host.send("안녕", []);
+    await Promise.resolve();
+    expect(ctx.fake.session.start).not.toHaveBeenCalled();
+    expect(ctx.fake.session.send).not.toHaveBeenCalled();
+    finishStartup();
+    await started;
+    expect(ctx.fake.session.start).toHaveBeenCalledTimes(1);
+    expect(ctx.fake.session.send).not.toHaveBeenCalled();
+    expect(ctx.phases().at(-1)).toBe("empty");
+  });
+
+  it("시작 질문 중 close()하면 연결하지 않고 phase를 더 보내지 않는다", async () => {
+    let finishStartup = (): void => undefined;
+    const ctx = await setup({ beforeStart: () => new Promise<void>((resolve) => (finishStartup = resolve)) });
+    const started = ctx.host.start();
+    await vi.waitFor(() => expect(ctx.fake.calls).toContain("beforeStart"));
+    await ctx.host.close();
+    const count = ctx.phases().length;
+    finishStartup();
+    await started;
+    expect(ctx.fake.session.start).not.toHaveBeenCalled();
+    expect(ctx.phases()).toHaveLength(count);
+  });
+
+  it("replaceSession이 성공하면 최근 행동을 비우고 persona:display를 다시 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    ctx.fake.emit({ type: "text_delta", text: "(고개를 끄덕인다)\n" });
+    expect(ctx.of("persona:display").at(-1)?.display.latestAction).toBe("고개를 끄덕인다");
+    // 줄이 끝나지 않은 행동 줄 조각은 새 대화로 이어지지 않는다
+    ctx.fake.emit({ type: "text_delta", text: "(하품" });
+    await expect(ctx.host.replaceSession()).resolves.toBe(true);
+    expect(ctx.of("persona:display").at(-1)?.display).not.toHaveProperty("latestAction");
+    ctx.fake.emit({ type: "text_delta", text: "한다)\n" });
+    expect(ctx.of("persona:display").at(-1)?.display).not.toHaveProperty("latestAction");
   });
 });
