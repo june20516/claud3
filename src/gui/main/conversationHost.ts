@@ -107,12 +107,18 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let reconnecting: Promise<void> | undefined;
   let unsubscribePersona: (() => void) | undefined;
   let closed = false;
+  /** 교체가 진행되는 동안 사용자가 보낸 말. 교체가 끝나 reset을 보낼 때 새 대화에 남도록 함께 싣는다 */
+  let sentWhileReplacing: string[] | undefined;
 
   const prompter = requests.prompter;
   const askerFor = requests.askerFor;
 
-  const print = (text: string): void => post({ channel: "command:print", text });
-  const warn = (text: string): void => post({ channel: "notice", text, level: "warn" });
+  // 닫힌 호스트의 늦은 알림이 같은 창의 새 호스트 화면에 섞이지 않게 한다
+  const postOpen = (message: MainToRenderer): void => {
+    if (!closed) post(message);
+  };
+  const print = (text: string): void => postOpen({ channel: "command:print", text });
+  const warn = (text: string): void => postOpen({ channel: "notice", text, level: "warn" });
 
   function display(): PersonaDisplay {
     const persona = conversation?.persona;
@@ -152,9 +158,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
 
   const postState = (): void => {
     lastModel = conversation?.session.currentModel;
-    post({ channel: "window:state", state: windowState() });
+    postOpen({ channel: "window:state", state: windowState() });
   };
-  const postPersona = (): void => post({ channel: "persona:display", display: display() });
+  const postPersona = (): void => postOpen({ channel: "persona:display", display: display() });
 
   function setPhase(next: ScreenPhase): void {
     phase = next;
@@ -251,6 +257,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   function send(text: string, files: string[]): void {
     if (conversation === undefined || closed || !startupDone) return;
     if (text.trim() === "" && files.length === 0) return;
+    sentWhileReplacing?.push(text);
     const message = files.length === 0 ? text : `${text}\n\n${files.join("\n")}`;
     // 미리 연결 중이면 바로 보낸다(세션이 연결 전 입력을 보관한다). 다시 start를 부르면 resume 연결을 덮는다.
     if (connectFailed) void reconnectThenDeliver(message);
@@ -459,23 +466,29 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       // 옮기는 중인 기록을 열지 않게 옮기기가 끝난 뒤 연다.
       if (resume !== undefined) await services.migration.done;
       let replaced: boolean;
+      const sent: string[] = [];
+      sentWhileReplacing = sent;
       try {
         replaced = await session.replace(resume);
       } catch (error) {
         warn(errorText(error));
         return false;
+      } finally {
+        sentWhileReplacing = undefined;
       }
       if (replaced) {
         resumeTarget = resume;
         connectFailed = false;
-        sentInput = false;
+        sentInput = sent.length > 0;
         // 새 대화의 행동 줄은 처음부터 읽는다.
         tracker = createActionLineTracker();
         latestAction = undefined;
         postPersona();
         // 빈 새 대화면 화면의 옛 대화를 비운다. 기록이 있는 세션은 history가 갈아 끼운다
-        if (!session.hasRecord) post({ channel: "conversation:reset" });
-        setPhase(session.hasRecord ? "chat" : "empty");
+        if (!session.hasRecord) {
+          postOpen(sent.length === 0 ? { channel: "conversation:reset" } : { channel: "conversation:reset", sent });
+        }
+        setPhase(session.hasRecord || sentInput ? "chat" : "empty");
       }
       return replaced;
     },

@@ -10,7 +10,9 @@ const PROTECTED_PREFIX = "ELECTRON_";
  * NUL로 감싼 표시를 먼저 찍고 그 뒤만 읽는다
  */
 const ENV_MARKER = "\0__SHELL_ENV__\0";
-const ENV_COMMAND = "printf '\\0__SHELL_ENV__\\0'; env -0";
+/** 환경 뒤에 종료 스크립트(.zlogout 등)가 찍는 글이 마지막 변수 값에 붙지 않게 끝 표시도 찍는다 */
+const ENV_END_MARKER = "\0__SHELL_ENV_END__\0";
+const ENV_COMMAND = "printf '\\0__SHELL_ENV__\\0'; env -0; printf '\\0__SHELL_ENV_END__\\0'";
 
 export type ShellRunner = (
   shell: string,
@@ -75,7 +77,10 @@ export async function loadLoginShellEnv(params: {
     }
     const start = stdout.lastIndexOf(ENV_MARKER);
     if (start < 0) return { error: "로그인 셸 환경 출력을 찾지 못했습니다" };
-    return { env: parseEnvNul(stdout.slice(start + ENV_MARKER.length)) };
+    const bodyStart = start + ENV_MARKER.length;
+    const end = stdout.indexOf(ENV_END_MARKER, bodyStart);
+    if (end < 0) return { error: "로그인 셸 환경 출력이 끝까지 오지 않았습니다" };
+    return { env: parseEnvNul(stdout.slice(bodyStart, end)) };
   } catch (error) {
     // 환경 값이 오류에 섞이지 않도록 원인(코드나 메시지)만 적는다.
     if (error instanceof ShellTimeoutError) {

@@ -46,6 +46,7 @@ import {
 import { buildMenuTemplate, menuActionToMessage, type UiMenuAction } from "./menu.js";
 import { createStartCommands, START_NOT_READY_MESSAGE, type StartCommands } from "./personaCreate.js";
 import { choosePersona, orderPersonaNames, recentProjectCards, sessionCards } from "./projectOpen.js";
+import { runHostStart } from "./hostStart.js";
 import { applyShellEnv, loadLoginShellEnv } from "./shellEnv.js";
 import { loadAppServicesSteps, retryAction, START_FAILED_PREFIX } from "./startup.js";
 import { createWindowManager } from "./windowManager.js";
@@ -328,15 +329,14 @@ function focusPersonaHolder(persona: string, exceptId?: number): boolean {
 
 function startHost(entry: ChatEntry, resume?: string): void {
   const { host } = entry;
-  host.start(resume).then(
-    () => {
-      // 인격을 열지 못한 창은 잠금을 놓는다(spec 12절). 다른 창이 그 인격을 열 수 있다.
-      // 그사이 같은 창에서 인격을 바꿨으면 새 호스트의 잠금이므로 둔다
-      if (host.openFailed && entry.host === host) windowManager.releasePersona(entry.window.id);
-      syncSession(entry.window.id);
-    },
-    (error: unknown) => post(entry.window, { channel: "notice", text: errorText(error), level: "warn" }),
-  );
+  void runHostStart({
+    start: () => host.start(resume),
+    isCurrent: () => entry.host === host,
+    openFailed: () => host.openFailed,
+    releasePersona: () => windowManager.releasePersona(entry.window.id),
+    sync: () => syncSession(entry.window.id),
+    notifyError: (error) => post(entry.window, { channel: "notice", text: errorText(error), level: "warn" }),
+  });
 }
 
 function rememberProject(cwd: string, persona: string): Promise<void> {

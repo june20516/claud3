@@ -22,13 +22,27 @@ describe("loadLoginShellEnv", () => {
     const calls: Array<{ shell: string; args: string[]; timeoutMs: number }> = [];
     const run: ShellRunner = async (shell, args, timeoutMs) => {
       calls.push({ shell, args, timeoutMs });
-      return { exitCode: 0, stdout: "환영합니다\nX=rc가 찍은 줄\0__SHELL_ENV__\0PATH=/a:/b\0HOME=/h\0" };
+      return { exitCode: 0, stdout: "환영합니다\nX=rc가 찍은 줄\0__SHELL_ENV__\0PATH=/a:/b\0HOME=/h\0\0__SHELL_ENV_END__\0" };
     };
     const result = await loadLoginShellEnv({ shell: "/bin/zsh", run });
     expect(result).toEqual({ env: { PATH: "/a:/b", HOME: "/h" } });
     expect(calls).toEqual([
-      { shell: "/bin/zsh", args: ["-ilc", "printf '\\0__SHELL_ENV__\\0'; env -0"], timeoutMs: 5000 },
+      { shell: "/bin/zsh", args: ["-ilc", "printf '\\0__SHELL_ENV__\\0'; env -0; printf '\\0__SHELL_ENV_END__\\0'"], timeoutMs: 5000 },
     ]);
+  });
+
+  it("환경 뒤에 .zlogout 같은 종료 스크립트 출력이 붙어도 마지막 변수 값이 오염되지 않는다", async () => {
+    const run: ShellRunner = async () => ({
+      exitCode: 0,
+      stdout: "\0__SHELL_ENV__\0PATH=/a\0LAST=값\0\0__SHELL_ENV_END__\0logout 안녕\n",
+    });
+    const result = await loadLoginShellEnv({ shell: "/bin/zsh", run });
+    expect(result).toEqual({ env: { PATH: "/a", LAST: "값" } });
+  });
+
+  it("끝 표시가 없으면 error", async () => {
+    const run: ShellRunner = async () => ({ exitCode: 0, stdout: "\0__SHELL_ENV__\0PATH=/a\0" });
+    expect(await loadLoginShellEnv({ shell: "/bin/zsh", run })).toHaveProperty("error");
   });
 
   it("표시가 출력에 없으면 error", async () => {

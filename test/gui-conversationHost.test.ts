@@ -334,6 +334,34 @@ describe("createConversationHost", () => {
     expect(ctx.of("conversation:reset")).toHaveLength(2);
   });
 
+  it("교체 중에 보낸 말은 reset에 지워지지 않고 reset 메시지에 실려 새 대화에 남는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    let finish: (value: boolean) => void = () => undefined;
+    ctx.fake.session.replace.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    const replacing = ctx.host.replaceSession();
+    ctx.host.send("교체 중 보낸 말", []);
+    finish(true);
+    await replacing;
+    expect(ctx.of("conversation:reset").at(-1)).toEqual({ channel: "conversation:reset", sent: ["교체 중 보낸 말"] });
+    // 다음 교체에는 이어지지 않는다
+    await ctx.host.replaceSession();
+    expect(ctx.of("conversation:reset").at(-1)).toEqual({ channel: "conversation:reset" });
+  });
+
+  it("닫힌 호스트의 늦은 warn은 창으로 보내지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    let fail: (error: Error) => void = () => undefined;
+    ctx.fake.session.replace.mockImplementationOnce(() => new Promise<boolean>((_resolve, reject) => (fail = reject)));
+    const replacing = ctx.host.replaceSession();
+    await ctx.host.close();
+    const before = ctx.messages.length;
+    fail(new Error("늦은 실패"));
+    await replacing;
+    expect(ctx.messages.slice(before)).toEqual([]);
+  });
+
   it("대기 중인 관계 단계 제안이 있으면 시작 질문·연결 뒤 /relationship review를 돌린다", async () => {
     const ctx = await setup({ pendingProposal: true });
     const review = vi.fn(async () => ({ kind: "noPending" as const }));

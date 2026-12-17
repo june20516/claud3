@@ -428,6 +428,14 @@ describe("ChatWindow", () => {
     expect(scroller.scrollTop).toBe(1200);
   });
 
+  it("conversation:reset의 sent는 비운 뒤 새 대화의 사용자 줄로 남는다", async () => {
+    const api = setup({ busy: true });
+    event(api, { type: "text_delta", text: "옛 대화 글" });
+    api.emit({ channel: "conversation:reset", sent: ["교체 중 보낸 말"] });
+    expect(screen.queryByText("옛 대화 글")).toBeNull();
+    expect(screen.getByText("교체 중 보낸 말")).toBeTruthy();
+  });
+
   it("conversation:reset이 오면 대화·카드·대기 메시지를 비우고, 그 뒤 history는 그대로 그린다", async () => {
     const api = setup({ busy: true });
     event(api, { type: "text_delta", text: "옛 대화 글" });

@@ -1,0 +1,30 @@
+// 호스트 시작 뒤처리. Electron을 모르는 모듈이라 따로 시험한다.
+
+export interface HostStartParams {
+  /** host.start()를 부른다 */
+  start(): Promise<void>;
+  /** 시작이 끝났을 때 그 호스트가 아직 창의 현재 호스트인지(같은 창에서 인격을 바꿨으면 거짓) */
+  isCurrent(): boolean;
+  /** 인격을 열지 못했는지(start가 끝난 뒤에 읽는다) */
+  openFailed(): boolean;
+  releasePersona(): void;
+  sync(): void;
+  notifyError(error: unknown): void;
+}
+
+/**
+ * 시작하고, 인격을 열지 못했거나 시작이 던지면 인격 잠금을 놓는다(spec 12절). 다른 창이 그 인격을 열 수 있다.
+ * 그사이 같은 창에서 인격을 바꿨으면 새 호스트의 잠금이므로 둔다
+ */
+export async function runHostStart(params: HostStartParams): Promise<void> {
+  let threw = false;
+  try {
+    await params.start();
+  } catch (error) {
+    threw = true;
+    params.notifyError(error);
+  } finally {
+    if ((threw || params.openFailed()) && params.isCurrent()) params.releasePersona();
+    params.sync();
+  }
+}

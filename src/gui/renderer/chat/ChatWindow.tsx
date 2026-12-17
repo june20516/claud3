@@ -336,6 +336,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "conversation:reset":
         // 빈 새 대화: 옛 대화·카드·대기 메시지·직접 쓴 답을 비운다
         dispatchChat({ type: "reset" });
+        // 교체 중 보낸 말은 새 대화에 남는다
+        for (const text of message.sent ?? []) dispatchChat({ type: "userSent", text });
         commitRequests([]);
         commitQueued(undefined);
         setTyped(undefined);
