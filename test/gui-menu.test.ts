@@ -61,7 +61,7 @@ describe("buildMenuTemplate", () => {
     expect(actions.toggleShowThinking).toHaveBeenCalledTimes(1);
   });
 
-  it.each([["system", "시스템 설정 따르기"], ["light", "밝게"], ["dark", "어둡게"]] as const)(
+  it.each([["system", "시스템 설정 따름"], ["light", "밝게"], ["dark", "어둡게"]] as const)(
     "화면 밝기: theme=%s이면 %s만 checked인 radio이고 항목마다 setTheme에 값을 넘긴다",
     (theme, checkedLabel) => {
       const actions = fakeActions();

@@ -34,7 +34,7 @@ export function menuActionToMessage(action: UiMenuAction): MainToRenderer {
 }
 
 const THEME_CHOICES: readonly { theme: GuiTheme; label: string }[] = [
-  { theme: "system", label: "시스템 설정 따르기" },
+  { theme: "system", label: "시스템 설정 따름" },
   { theme: "light", label: "밝게" },
   { theme: "dark", label: "어둡게" },
 ];

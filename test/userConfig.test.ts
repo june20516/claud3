@@ -94,6 +94,16 @@ describe("readUserConfig", () => {
     });
   });
 
+  it("writeUserConfig({ guiTheme })는 다른 키를 보존한다", async () => {
+    await writeConfig(JSON.stringify({ permissionMode: "plan", showThinking: false }));
+    await writeUserConfig({ guiTheme: "light" }, dir);
+    expect((await readUserConfig(dir)).config).toEqual({
+      permissionMode: "plan",
+      showThinking: false,
+      guiTheme: "light",
+    });
+  });
+
   it("holidays가 배열이 아니면 경고 하나", async () => {
     await writeConfig(JSON.stringify({ holidays: "2026-12-24" }));
     expect(await readUserConfig(dir)).toEqual({

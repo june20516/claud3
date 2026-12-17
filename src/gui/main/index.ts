@@ -718,6 +718,16 @@ async function setTheme(theme: GuiTheme): Promise<void> {
   rebuildMenu();
 }
 
+/** 저장된 화면 밝기를 읽어 적용한다. 설정을 읽지 못하면 system */
+async function applySavedTheme(): Promise<void> {
+  try {
+    guiTheme = (await readUserConfig(configRoot)).config.guiTheme ?? "system";
+  } catch {
+    guiTheme = "system";
+  }
+  nativeTheme.themeSource = guiTheme;
+}
+
 function zoom(dir: "in" | "out" | "reset"): void {
   const contents = focusedWindow()?.webContents;
   if (contents === undefined) return;
@@ -785,8 +795,6 @@ function loadServices(): Promise<void> {
     }
     services = result.services;
     showThinking = result.config.showThinking ?? true;
-    guiTheme = result.config.guiTheme ?? "system";
-    nativeTheme.themeSource = guiTheme;
     for (const warning of result.warnings) warn(warning);
     void result.services.migration.done.then(postStartStates);
     await prepareServices(result.services);
@@ -879,9 +887,10 @@ if (!app.requestSingleInstanceLock()) {
     void shutdown();
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     installContentSecurityPolicy();
     registerIpc();
+    await applySavedTheme(); // 서비스 로드와 무관하게, 창과 메뉴를 만들기 전에 적용한다
     rebuildMenu();
     // 셸 환경·키를 읽는 동안 시작 창은 phase "loading"으로 보인다
     showStartWindow();
