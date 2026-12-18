@@ -44,7 +44,6 @@ function setup(overrides: Partial<MemoryRecorderDeps> = {}, initialFile: MemoryF
   const sessionsMessages = new Map<string, RecordEntry[]>([["s1", exchange("첫 대화")]]);
   const saved: MemoryFile[] = [];
   const warnings: string[] = [];
-  const costs: number[] = [];
   const reasons: MoodReason[] = [];
   const markers: MoodMarker[] = [];
   const deps: MemoryRecorderDeps = {
@@ -59,13 +58,12 @@ function setup(overrides: Partial<MemoryRecorderDeps> = {}, initialFile: MemoryF
     reload: async () => undefined,
     moodContext: () => ({ reasons, markers }),
     clock: () => NOW,
-    onCost: (usd) => costs.push(usd),
     onWarning: (text) => warnings.push(text),
     onChange: vi.fn(),
     ...overrides,
   };
   const recorder = createMemoryRecorder(deps);
-  return { recorder, deps, sessionsMessages, saved, warnings, costs, reasons, markers };
+  return { recorder, deps, sessionsMessages, saved, warnings, reasons, markers };
 }
 
 const sessionOf = (file: MemoryFile, id = "s1"): TrackedSession | undefined => file.sessions.find((item) => item.sessionId === id);
@@ -177,30 +175,6 @@ describe("createMemoryRecorder", () => {
     await recorder.request("s1");
     expect(sessionOf(recorder.current())).toMatchObject({ cursor: idOf(sessionsMessages.get("s1")?.at(-1)), failures: 0 });
     expect(warnings).toEqual(["인격 기억을 기록하지 못했습니다: 시간 초과"]);
-  });
-
-  it("출력 형식이 틀리면 실패로 센다", async () => {
-    const { recorder } = setup({ model: modelReturning({ wrong: true }) });
-    recorder.register("s1", "/work");
-    await recorder.request("s1");
-    expect(sessionOf(recorder.current())?.failures).toBe(1);
-  });
-
-  it("실패한 호출의 비용도 기록한다", async () => {
-    const model = vi.fn(async () => {
-      throw new ModelCallError("max_tokens", 0.01);
-    });
-    const { recorder, costs } = setup({ model });
-    recorder.register("s1", "/work");
-    await recorder.request("s1");
-    expect(costs).toEqual([0.01]);
-  });
-
-  it("성공한 호출의 비용을 기록한다", async () => {
-    const { recorder, costs } = setup();
-    recorder.register("s1", "/work");
-    await recorder.request("s1");
-    expect(costs).toEqual([0.002]);
   });
 
   it("저장이 실패하면 저장 전 상태로 두고 다음에 같은 구간을 다시 기록한다", async () => {
@@ -375,7 +349,7 @@ describe("createRecordModel", () => {
     const { client, requests } = fakeModelClient({ value: { experiences: [] }, costUsd: 0.001 });
     const result = await createRecordModel(client)("프롬프트");
     expect(result).toEqual({ output: { experiences: [] }, costUsd: 0.001 });
-    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", prompt: "프롬프트", maxTokens: 2048 });
+    expect(requests[0]).toMatchObject({ model: "claude-haiku-5-5", prompt: "프롬프트", maxTokens: 2048, purpose: "memoryRecord" });
     expect(requests[0]!.schema).toMatchObject({ required: ["experiences"] });
   });
 

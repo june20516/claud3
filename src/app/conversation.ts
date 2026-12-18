@@ -3,6 +3,7 @@ import type { CommandContext } from "../commands.js";
 import { projectSettingFiles, type ResolvedHarnessConfig } from "../harness/config/resolve.js";
 import { findProjectRoot } from "../harness/config/rulebook.js";
 import type { PermissionMode } from "../harness/events.js";
+import { estimateModelUsageCost } from "../harness/pricing.js";
 import type { AllowScope } from "../harness/permissionRules/alwaysAllow.js";
 import { saveAllowRules } from "../harness/permissionRules/save.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "../harness/prompts.js";
@@ -18,7 +19,8 @@ import type { PersonaRuntime } from "../persona/runtime.js";
 import { loadSessionList } from "../sessionList.js";
 import { countGlobalRules, runStartupFlow } from "../startupFlow.js";
 import type { StartupIo } from "../ui/runOptions.js";
-import { readUsage, recordUsageInBackground } from "../usageStore.js";
+import type { UsageCall } from "../usageLog.js";
+import { readUsage, type UsageSnapshot } from "../usageStore.js";
 import { personaCreator } from "./personaCreator.js";
 import type { AppServices } from "./services.js";
 
@@ -93,6 +95,8 @@ export interface Conversation {
   commandContext: Omit<CommandContext, "print" | "pickSession" | "askQuestions" | "commandSignal">;
   /** 연결 전에 묻는 시작 질문(첫 실행 가져오기·처음 여는 프로젝트) */
   beforeStart: (io: StartupIo) => Promise<void>;
+  /** 마지막으로 시작된 턴 기록(`usage.json` 더하기 포함)이 끝난 뒤의 사용량. 기록 실패는 던지지 않고 읽은 값을 돌려준다 */
+  usageAfterTurn(): Promise<UsageSnapshot>;
   /** 대기 중인 관계 단계 제안이 있는지(열 때 한 번 읽음) */
   pendingProposal: boolean;
   /** 성장 도구의 승인 질문 창을 묶는다. undefined면 승인을 받을 수 없다고 답한다. 성장이 꺼졌으면 아무것도 하지 않는다 */
@@ -111,16 +115,17 @@ export async function openConversation(
   params: OpenConversationParams,
 ): Promise<OpenConversationResult> {
   const { cwd } = params;
-  const { harnessStore, records, modelClient, notices, migration, configDir, homeDir, userConfig } = services;
+  const { harnessStore, records, notices, migration, configDir, homeDir, userConfig } = services;
   const warn = services.onWarning;
   const personasDir = join(configDir, "personas");
-  const recordCost = (usd: number): void => void recordUsageInBackground(usd, warn, configDir);
+  // 인격을 세션보다 먼저 열므로 세션 id는 호출 때 늦게 읽는다.
+  let chatSession: HarnessSession | undefined;
+  const modelClient = services.modelClientFor(() => chatSession?.sessionId);
 
   let opened: Extract<Awaited<ReturnType<typeof openPersona>>, { ok: true }> | undefined;
   if (params.persona !== undefined) {
     const result = await openPersona(params.persona, {
       modelClient,
-      onCost: recordCost,
       onWarning: warn,
       dir: personasDir,
       globalRulesPath: globalRelationshipRulesPath(configDir),
@@ -158,9 +163,32 @@ export async function openConversation(
     configWarning: services.configWarning,
     ...(params.thinkingSummary === undefined ? {} : { thinkingSummary: params.thinkingSummary }),
   });
+  chatSession = session;
   // /import와 첫 실행 가져오기가 같은 의존성을 쓴다.
   const importDeps = services.importDeps(cwd);
   const researchRunner = services.researchRunner();
+
+  // 턴마다 호출 기록 한 줄을 남긴다. 화면이 session을 구독하기 전에 구독해야 화면 리스너가 turn_result 직후 부른 usageAfterTurn도 이 기록을 기다린다.
+  // 기록은 앞 턴이 끝난 뒤 차례로 해서 usageAfterTurn이 앞 턴까지 반영된 값을 읽게 한다.
+  let lastTurnRecord: Promise<void> = Promise.resolve();
+  session.onEvent((event) => {
+    if (event.type !== "turn_result") return;
+    const models = event.usageByModel ?? { [event.model]: { ...event.usage, webSearchRequests: 0 } };
+    const { usd, approx } = estimateModelUsageCost(models);
+    const call: UsageCall = {
+      at: new Date().toISOString(),
+      sessionId: session.sessionId,
+      kind: "turn",
+      models,
+      usd,
+      ...(approx === undefined ? {} : { approx }),
+    };
+    lastTurnRecord = lastTurnRecord.catch(() => undefined).then(() => services.recordCall(call));
+  });
+  const usageAfterTurn = async (): Promise<UsageSnapshot> => {
+    await lastTurnRecord.catch(() => undefined);
+    return readUsage(configDir);
+  };
 
   const commandContext: Conversation["commandContext"] = {
     session,
@@ -177,7 +205,6 @@ export async function openConversation(
     createConditionSheet: (name, io) =>
       createConditionSheet(name, io, {
         modelClient,
-        onCost: recordCost,
         clock: () => new Date(),
         dir: personasDir,
         onSaved: async (sheet) => {
@@ -186,7 +213,19 @@ export async function openConversation(
           }
         },
       }),
-    createPersona: personaCreator({ runner: researchRunner, modelClient, onCost: recordCost, personasDir }),
+    createPersona: personaCreator({
+      runner: researchRunner,
+      modelClient,
+      recordResearch: (models, usd) =>
+        services.recordCall({
+          at: new Date().toISOString(),
+          sessionId: session.sessionId,
+          kind: "personaResearch",
+          models,
+          usd,
+        }),
+      personasDir,
+    }),
   };
 
   return {
@@ -207,6 +246,7 @@ export async function openConversation(
           // 바뀐 설정 안내는 경고가 아니라 일반 안내다
           notify: (line) => notices.publish(line, "info"),
         }),
+      usageAfterTurn,
       pendingProposal: relationship?.hasPendingProposal() ?? false,
       bindGrowthAsker: (asker) => growthTools?.bindAsker(asker),
       // 인격 런타임은 따로 닫을 자원이 없다. 기억 기록(SessionEnd)은 세션을 닫을 때 훅으로 처리된다.

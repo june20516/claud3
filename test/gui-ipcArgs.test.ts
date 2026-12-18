@@ -9,9 +9,13 @@ import {
   parseOpenProjectArgs,
   parseOpenSessionArgs,
   parsePanelsArgs,
+  parsePathArg,
+  parsePathsArg,
+  parseUsdArg,
   parseSendArgs,
   parseStringArg,
 } from "../src/gui/main/ipcArgs.js";
+import { CREDIT_MAX_USD, defaultPanels } from "../src/gui/shared/ipc.js";
 
 describe("IPC 인자 좁히기", () => {
   it("parseSendArgs", () => {
@@ -71,12 +75,39 @@ describe("IPC 인자 좁히기", () => {
     expect(parseOpenProjectArgs([5])).toBeUndefined();
   });
 
-  it("parsePanelsArgs: 양수 폭과 접힘", () => {
-    expect(parsePanelsArgs([{ personaWidth: 300, personaCollapsed: true }])).toEqual({ personaWidth: 300, personaCollapsed: true });
-    expect(parsePanelsArgs([{ personaWidth: 0, personaCollapsed: true }])).toBeUndefined();
-    expect(parsePanelsArgs([{ personaWidth: Number.NaN, personaCollapsed: true }])).toBeUndefined();
+  it("parsePanelsArgs: 전체 패널 상태를 좁히고 요약 블록은 정리한다", () => {
+    const ok = { ...defaultPanels(), personaWidth: 300, personaCollapsed: true, summaryBlocks: [{ id: "plan", collapsed: true }, { id: "zz", collapsed: true }] };
+    const parsed = parsePanelsArgs([ok]);
+    expect(parsed).toMatchObject({ personaWidth: 300, personaCollapsed: true, sideWidth: 360, sideTab: "summary" });
+    expect(parsed?.summaryBlocks).toHaveLength(6);
+    expect(parsed?.summaryBlocks[0]).toEqual({ id: "plan", collapsed: true });
+    expect(parsePanelsArgs([{ ...ok, personaWidth: 0 }])).toBeUndefined();
+    expect(parsePanelsArgs([{ ...ok, personaWidth: Number.NaN }])).toBeUndefined();
+    expect(parsePanelsArgs([{ ...ok, sideWidth: -1 }])).toBeUndefined();
+    expect(parsePanelsArgs([{ ...ok, sideTab: "x" }])).toBeUndefined();
+    expect(parsePanelsArgs([{ ...ok, portrait: { x: 1.5, y: 0 } }])).toBeUndefined();
+    expect(parsePanelsArgs([{ ...ok, summaryBlocks: "x" }])).toBeUndefined();
     expect(parsePanelsArgs([{ personaWidth: 300 }])).toBeUndefined();
     expect(parsePanelsArgs(["x"])).toBeUndefined();
+  });
+
+  it("parsePathArg·parsePathsArg·parseUsdArg", () => {
+    expect(parsePathArg(["/a"])).toBe("/a");
+    expect(parsePathArg([""])).toBeUndefined();
+    expect(parsePathArg([1])).toBeUndefined();
+    expect(parsePathsArg([["/a", "/b"]])).toEqual(["/a", "/b"]);
+    expect(parsePathsArg([[1]])).toBeUndefined();
+    expect(parsePathsArg([Array.from({ length: 501 }, () => "/a")])).toBeUndefined();
+    expect(parsePathsArg([Array.from({ length: 500 }, () => "/a")])).toHaveLength(500);
+    expect(parseUsdArg([0])).toBe(0);
+    expect(parseUsdArg([12.5])).toBe(12.5);
+    expect(parseUsdArg([-1])).toBeUndefined();
+    expect(parseUsdArg([Number.POSITIVE_INFINITY])).toBeUndefined();
+    expect(parseUsdArg(["1"])).toBeUndefined();
+    // 화면 시트와 같은 상한(CREDIT_MAX_USD)을 main도 지킨다
+    expect(CREDIT_MAX_USD).toBe(1_000_000);
+    expect(parseUsdArg([CREDIT_MAX_USD])).toBe(CREDIT_MAX_USD);
+    expect(parseUsdArg([CREDIT_MAX_USD + 0.01])).toBeUndefined();
   });
 
   it("parseFindArgs", () => {

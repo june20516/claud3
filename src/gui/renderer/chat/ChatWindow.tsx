@@ -1,14 +1,16 @@
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import type { PersonaDisplay } from "../../../persona/display.js";
-import type {
-  AppApi,
-  MainToRenderer,
-  PanelsState,
-  PersonaCard,
-  SessionCard,
-  UiOpenTarget,
-  WindowState,
+import {
+  DEFAULT_PANELS,
+  type AppApi,
+  type CostBrief,
+  type MainToRenderer,
+  type PanelsState,
+  type PersonaCard,
+  type SessionCard,
+  type UiOpenTarget,
+  type WindowState,
 } from "../../shared/ipc.js";
 import { kindOfPermission, reduceRequests, type PendingRequest } from "../cards/queue.js";
 import { PermissionCard } from "../cards/PermissionCard.js";
@@ -22,15 +24,24 @@ import { ConfirmStop } from "../sheets/ConfirmStop.js";
 import { isComposing } from "../sheets/keys.js";
 import { PersonaSheet } from "../sheets/PersonaSheet.js";
 import { SessionSheet } from "../sheets/SessionSheet.js";
+import { FloatingPortrait, useConversationArea } from "../persona/FloatingPortrait.js";
+import type { Point } from "../persona/portraitSnap.js";
+import { CostTab } from "../side/CostTab.js";
+import { clampSideWidth, OpenSideContext, sideAutoCollapsed, type SideOpenRequest } from "../side/layout.js";
+import { DiffTab } from "../side/DiffTab.js";
+import { FilesTab } from "../side/FilesTab.js";
+import { GeneratedTab } from "../side/GeneratedTab.js";
+import { PlanTab } from "../side/PlanTab.js";
+import { SidePanel, type SidePanelProps } from "../side/SidePanel.js";
+import { SummaryTab } from "../side/SummaryTab.js";
+import { WorkTab } from "../side/WorkTab.js";
+import { initialSideState, reduceSide } from "../side/state.js";
 import { ChatView } from "./ChatView.js";
 import { EmptyScreen } from "./EmptyScreen.js";
 import { lastSentence } from "./Monologue.js";
 import { PersonaPanel } from "./PersonaPanel.js";
 import { initialChatState, reduceChat, type ChatAction, type ChatItem, type ChatState } from "./state.js";
 import { nextCycleMode, StatusBar } from "./StatusBar.js";
-
-/** 앱 상태(main)의 기본값과 같다. panels:state가 오기 전까지 쓴다 */
-const DEFAULT_PANELS: PanelsState = { personaWidth: 280, personaCollapsed: false };
 
 /** 키를 받은 요소가 이 안이면 그 요소가 Esc·⇧Tab을 처리한다(창 전역 키와 이중 처리하지 않게) */
 const OWN_KEYS_SELECTOR = ".sheet, .popover, .card, .find-bar, .status-bar";
@@ -117,13 +128,26 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const [overlay, setOverlay] = useState<Overlay | undefined>(undefined);
   const [find, setFind] = useState<FindState | undefined>(undefined);
   const [sessions, setSessions] = useState<SessionCard[]>([]);
+  const [side, dispatchSide] = useReducer(reduceSide, "", initialSideState);
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  /** 자동 접힘 중 사용자가 연 경우 참. 창이 넓어져 자동 접힘이 풀리면 거짓으로 돌아간다 */
+  const [autoOverride, setAutoOverride] = useState(false);
+  /** 마지막 열기 요청. 열 때마다 새 객체라 같은 요청을 두 번 처리하지 않는다 */
+  const [sideRequest, setSideRequest] = useState<SideOpenRequest | undefined>(undefined);
+  /** main이 보낸 비용 요약(상태 줄·요약 탭) */
+  const [costBrief, setCostBrief] = useState<CostBrief | undefined>(undefined);
+  /** cost:summary(main이 기록을 마친 뒤 보냄)·reset마다 늘려 열린 비용 탭이 집계를 다시 부르게 한다 */
+  const [costTick, setCostTick] = useState(0);
 
   // 메시지가 같은 틱에 이어 와도 최신 값을 보게 바로 바꾸는 사본
   const requestsRef = useRef<PendingRequest[]>([]);
   const queuedRef = useRef<Queued | undefined>(undefined);
   const panelsRef = useRef<PanelsState>(DEFAULT_PANELS);
   const dragging = useRef(false);
+  /** 보조 상태에 마지막으로 넘긴 cwd·루트(바뀔 때만 넘긴다) */
+  const sideCwd = useRef({ cwd: "", root: "" });
   const inputArea = useRef<HTMLDivElement>(null);
+  const chatMain = useRef<HTMLDivElement>(null);
 
   const phase = windowState?.phase ?? "loading";
   const busy = windowState?.busy ?? false;
@@ -139,6 +163,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
     // ready() 때 main이 기다리던 요청을 다시 보내도 겹치지 않게
     if (requestsRef.current.some((request) => request.id === item.id)) return;
     commitRequests(reduceRequests(requestsRef.current, { type: "add", item }));
+    // 계획 카드의 본문은 보조 패널 계획 탭에도 둔다
+    if (item.kind === "plan") dispatchSide({ type: "plan", text: item.request.plan?.text ?? "" });
   };
   const commitQueued = (next: Queued | undefined): void => {
     queuedRef.current = next;
@@ -235,8 +261,45 @@ export function ChatWindow({ api }: { api: AppApi }) {
     }
   };
 
+  /** 떠 있는 초상화를 놓거나 키로 옮기면 그 비율을 저장한다 */
+  const movePortrait = (portrait: Point): void => {
+    commitPanels({ ...panelsRef.current, portrait }, true);
+  };
+
   const togglePanel = (): void => {
     commitPanels({ ...panelsRef.current, personaCollapsed: !panelsRef.current.personaCollapsed }, true);
+  };
+
+  // 인격 패널이 펼쳐져 있을 때만 그 폭을 대화 영역에서 뺀다
+  const personaShownWidth = persona !== undefined && !panels.personaCollapsed ? panels.personaWidth : 0;
+  const autoCollapsed = sideAutoCollapsed(windowWidth, personaShownWidth, clampSideWidth(panels.sideWidth, windowWidth));
+
+  // 창이 넓어져 자동 접힘이 풀리면 사용자가 연 표시도 지운다(다시 좁아지면 또 자동으로 접는다)
+  useEffect(() => {
+    if (!autoCollapsed) setAutoOverride(false);
+  }, [autoCollapsed]);
+
+  /** 보조 패널이 지금 화면에서 접혀 보이는지 */
+  const sideHidden = (): boolean => panelsRef.current.sideCollapsed || (autoCollapsed && !autoOverride);
+
+  /** ⌥⌘B·메뉴·패널의 ▶◀: 보이면 접어 저장하고, 접혀 보이면 편다(사용자 접힘만 저장) */
+  const toggleSide = (): void => {
+    if (!sideHidden()) {
+      commitPanels({ ...panelsRef.current, sideCollapsed: true }, true);
+      return;
+    }
+    if (panelsRef.current.sideCollapsed) commitPanels({ ...panelsRef.current, sideCollapsed: false }, true);
+    if (autoCollapsed) setAutoOverride(true);
+  };
+
+  /** 다른 곳(도구 줄·계획 카드·상태 줄)에서 보조 패널의 탭을 연다. 접혀 있으면 펼친다 */
+  const openSide = (request: SideOpenRequest): void => {
+    const current = panelsRef.current;
+    if (current.sideCollapsed || current.sideTab !== request.tab) {
+      commitPanels({ ...current, sideCollapsed: false, sideTab: request.tab }, true);
+    }
+    if (autoCollapsed) setAutoOverride(true);
+    setSideRequest({ ...request });
   };
 
   /** 끄는 동안은 화면만 바꾸고 놓을 때 한 번 저장한다 */
@@ -282,6 +345,9 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "togglePersonaPanel":
         togglePanel();
         return;
+      case "toggleSidePanel":
+        toggleSide();
+        return;
     }
   };
 
@@ -289,6 +355,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
     switch (message.channel) {
       case "session:event": {
         dispatchChat({ type: "event", event: message.event });
+        dispatchSide({ type: "event", event: message.event, at: Date.now() });
         const waiting = queuedRef.current;
         if (message.event.type === "turn_result" && waiting !== undefined) {
           commitQueued(undefined);
@@ -318,8 +385,18 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "command:print":
         dispatchChat({ type: "print", text: message.text });
         return;
-      case "window:state":
+      case "window:state": {
         setWindowState(message.state);
+        // 루트를 아직 모르면 cwd로 대체한다
+        const next = { cwd: message.state.cwd, root: message.state.projectRoot ?? message.state.cwd };
+        if (next.cwd !== sideCwd.current.cwd || next.root !== sideCwd.current.root) {
+          sideCwd.current = next;
+          dispatchSide({ type: "cwd", ...next });
+        }
+        return;
+      }
+      case "tool:created":
+        dispatchSide({ type: "created", toolUseId: message.toolUseId });
         return;
       case "settings:changed":
         setShowThinking(message.settings.showThinking);
@@ -336,9 +413,19 @@ export function ChatWindow({ api }: { api: AppApi }) {
       case "conversation:reset":
         // 빈 새 대화: 옛 대화·카드·대기 메시지·직접 쓴 답을 비운다
         dispatchChat({ type: "reset" });
+        dispatchSide({ type: "reset" });
+        // 옛 세션 금액이 남지 않게 받기 전 모양으로 두고, 열린 비용 탭은 다시 읽는다
+        setCostBrief(undefined);
+        setCostTick((tick) => tick + 1);
+        setSideRequest(undefined);
         commitRequests([]);
         commitQueued(undefined);
         setTyped(undefined);
+        return;
+      case "cost:summary":
+        setCostBrief(message.cost);
+        // 상태 줄과 같은 때 다시 읽어 비용 탭이 같은 기록을 본다
+        setCostTick((tick) => tick + 1);
         return;
       case "conversation:resent":
         // 교체 중 보낸 말은 새 대화에 남는다
@@ -382,6 +469,12 @@ export function ChatWindow({ api }: { api: AppApi }) {
   }, [api]);
 
   useEffect(() => {
+    const onResize = (): void => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent): void => latest.current.onWindowKey(event);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -422,18 +515,17 @@ export function ChatWindow({ api }: { api: AppApi }) {
       );
     }
     if (current.kind === "plan") {
-      return <PlanCard key={current.id} request={current.request} onDecide={(decision) => decide(current.id, decision)} />;
+      return <PlanCard key={current.id} request={current.request} onDecide={(decision) => decide(current.id, decision)}
+        onOpenFull={() => openSide({ tab: "plan" })} />;
     }
     return <PermissionCard key={current.id} request={current.request} position={position} onDecide={(decision) => decide(current.id, decision)} />;
   };
 
   const line = monologueLine(chat.items);
+  const portraitShown = persona !== undefined && panels.personaCollapsed;
+  const conversationArea = useConversationArea(chatMain, inputArea, portraitShown);
   const leading = (
     <>
-      {persona !== undefined && panels.personaCollapsed && (
-        <PersonaPanel display={persona} showThinking={showThinking} collapsed width={panels.personaWidth}
-          onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
-      )}
       {phase === "loading" && <p className="chat-loading">{t("opening")}</p>}
       {phase === "error" && (
         <div className="error-screen">
@@ -455,6 +547,18 @@ export function ChatWindow({ api }: { api: AppApi }) {
   );
 
   const hint = current === undefined ? undefined : current.kind;
+  /** 보조 패널 탭 내용. 선택된 탭만 그려지므로 비용 탭은 열려 있을 때만 집계를 부른다 */
+  const sideTabs: SidePanelProps["tabs"] = {
+    summary: () => <SummaryTab state={side} panels={panels} onPanels={commitPanels} {...(costBrief === undefined ? {} : { cost: costBrief })} />,
+    diff: (request) => <DiffTab state={side} {...(request === undefined ? {} : { request })} />,
+    files: (request) => <FilesTab state={side} api={api} {...(request === undefined ? {} : { request })} />,
+    generated: () => <GeneratedTab state={side} api={api} />,
+    work: (request) => <WorkTab state={side} {...(request === undefined ? {} : { request })} />,
+    cost: () => <CostTab api={api} refreshKey={costTick} />,
+    plan: () => <PlanTab state={side} />,
+  };
+  // 대화를 열지 못했거나 여는 중에는 보조 패널을 두지 않는다
+  const showSide = phase !== "loading" && phase !== "error";
 
   return (
     <div className="chat-window">
@@ -469,34 +573,47 @@ export function ChatWindow({ api }: { api: AppApi }) {
           onFind={(forward) => { if (find.text !== "") api.findInPage(find.text, forward).catch(warn); }}
           onClose={closeFind} />
       )}
-      <div className="chat-body">
-        {persona !== undefined && !panels.personaCollapsed && (
-          <PersonaPanel display={persona} showThinking={showThinking} collapsed={false} width={panels.personaWidth}
-            onResize={resizePanel} onToggle={togglePanel} {...(line === undefined ? {} : { monologueLine: line })} />
-        )}
-        <div className="chat-main">
-          <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
-            onRetry={(text) => route(text, [], true)} {...(persona === undefined ? {} : { persona })} />
-          <div className="chat-bottom" ref={inputArea}>
-            {renderCard()}
-            <InputBox
-              busy={busy}
-              locked={phase === "startup"}
-              interruptOnEscape={current === undefined}
-              {...(hint === undefined ? {} : { hint })}
-              {...(queued === undefined ? {} : { queued: queued.text })}
-              onSubmit={submit}
-              onEditQueued={(text) => commitQueued(text === undefined || queued === undefined ? undefined : { ...queued, text })}
-              onInterrupt={() => { api.interrupt().catch(warn); }}
-              history={history}
-              commands={SLASH_COMMANDS}
-              pathForFile={(file) => api.pathForFile(file)}
-            />
+      <OpenSideContext.Provider value={openSide}>
+        <div className="chat-body">
+          {persona !== undefined && !panels.personaCollapsed && (
+            <PersonaPanel display={persona} showThinking={showThinking} width={panels.personaWidth}
+              onResize={resizePanel} onToggle={togglePanel} agents={side.agents} onOpenSide={openSide} {...(line === undefined ? {} : { monologueLine: line })} />
+          )}
+          <div className="chat-main" ref={chatMain}>
+            <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
+              onRetry={(text) => route(text, [], true)} {...(persona === undefined ? {} : { persona })} />
+            <div className="chat-bottom" ref={inputArea}>
+              {renderCard()}
+              <InputBox
+                busy={busy}
+                locked={phase === "startup"}
+                interruptOnEscape={current === undefined}
+                {...(hint === undefined ? {} : { hint })}
+                {...(queued === undefined ? {} : { queued: queued.text })}
+                onSubmit={submit}
+                onEditQueued={(text) => commitQueued(text === undefined || queued === undefined ? undefined : { ...queued, text })}
+                onInterrupt={() => { api.interrupt().catch(warn); }}
+                history={history}
+                commands={SLASH_COMMANDS}
+                pathForFile={(file) => api.pathForFile(file)}
+              />
+            </div>
+            {persona !== undefined && panels.personaCollapsed && (
+              <FloatingPortrait display={persona} showThinking={showThinking} ratio={panels.portrait} area={conversationArea}
+                onMove={movePortrait} onExpand={togglePanel} agents={side.agents} onOpenSide={openSide}
+                {...(line === undefined ? {} : { monologueLine: line })} />
+            )}
           </div>
+          {showSide && (
+            <SidePanel state={side} panels={panels} autoCollapsed={autoCollapsed && !autoOverride} onPanels={commitPanels}
+              onToggle={toggleSide} tabs={sideTabs} {...(sideRequest === undefined ? {} : { request: sideRequest })} />
+          )}
         </div>
-      </div>
+      </OpenSideContext.Provider>
       {windowState !== undefined && (
         <StatusBar state={windowState}
+          {...(costBrief === undefined ? {} : { cost: costBrief })}
+          onOpenCost={() => openSide({ tab: "cost" })}
           onSetMode={(mode) => { api.setMode(mode).catch(warn); }}
           onSetModel={(model) => { api.setModel(model).catch(warn); }}
           listModels={() => api.listModels()} />

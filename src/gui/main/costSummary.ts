@@ -1,0 +1,210 @@
+import { open, stat } from "node:fs/promises";
+import { basename } from "node:path";
+import { estimateCost, WEB_SEARCH_USD_PER_REQUEST, type CostApprox } from "../../harness/pricing.js";
+import { parseUsageLines, usageLogPath, type UsageCall } from "../../usageLog.js";
+import { readUsage, remainingCreditUsd } from "../../usageStore.js";
+import type { CostBrief, CostDetail, CostRow } from "../shared/ipc.js";
+
+export interface CostFs {
+  stat(path: string): Promise<{ size: number }>;
+  /** `start` 바이트부터 끝까지 읽는다 */
+  readFrom(path: string, start: number): Promise<Buffer>;
+}
+
+export const defaultCostFs: CostFs = {
+  stat: (path) => stat(path),
+  async readFrom(path, start) {
+    const handle = await open(path, "r");
+    try {
+      const { size } = await handle.stat();
+      const buffer = Buffer.alloc(Math.max(0, size - start));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+      return buffer.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+  },
+};
+
+interface FileCache {
+  size: number;
+  consumed: number;
+  calls: UsageCall[];
+}
+
+interface CostReaderParams {
+  dir: string;
+  now: () => Date;
+  onWarning: (message: string) => void;
+  fs?: CostFs;
+}
+
+export interface CostReader {
+  detail(sessionId: string | undefined): Promise<CostDetail>;
+  brief(sessionId: string | undefined): Promise<CostBrief>;
+}
+
+function isMissing(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
+}
+
+/** 로컬 날짜 `YYYY-MM-DD` */
+export function dayKey(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** 시각순 안정 정렬. 시각을 읽을 수 없는 줄은 바로 앞 줄의 시각을 이어받아 자리를 지킨다. */
+function sortByAt(calls: UsageCall[]): UsageCall[] {
+  let last = Number.NEGATIVE_INFINITY;
+  return calls
+    .map((call) => {
+      const time = new Date(call.at).getTime();
+      if (!Number.isNaN(time)) last = time;
+      return { call, key: last };
+    })
+    .sort((a, b) => a.key - b.key)
+    .map((entry) => entry.call);
+}
+
+function sum(calls: UsageCall[]): number {
+  return calls.reduce((total, call) => total + call.usd, 0);
+}
+
+function modelEntries(call: UsageCall): CostRow["models"] {
+  return Object.entries(call.models).map(([model, usage]) => {
+    const cost = estimateCost(model, usage);
+    const entry: CostRow["models"][number] = {
+      model,
+      sent: usage.input + usage.cacheRead + usage.cacheWrite,
+      received: usage.output,
+      usd: cost.usd + usage.webSearchRequests * WEB_SEARCH_USD_PER_REQUEST,
+    };
+    if (cost.approx) entry.approx = cost.approx;
+    return entry;
+  });
+}
+
+function personaGroup(calls: UsageCall[]): NonNullable<CostRow["persona"]> {
+  const byPurpose = new Map<string, { count: number; usd: number }>();
+  for (const call of calls) {
+    const purpose = call.purpose ?? call.kind;
+    const entry = byPurpose.get(purpose) ?? { count: 0, usd: 0 };
+    entry.count += 1;
+    entry.usd += call.usd;
+    byPurpose.set(purpose, entry);
+  }
+  return {
+    count: calls.length,
+    usd: sum(calls),
+    byPurpose: [...byPurpose].map(([purpose, entry]) => ({ purpose, ...entry })),
+  };
+}
+
+/** 세션 줄 → 턴별 목록. 턴 앞에 쌓인 인격 호출은 그 턴 줄에, 마지막 턴 뒤의 것은 빈 마지막 줄에 묶는다. */
+function buildRows(sessionCalls: UsageCall[]): CostRow[] {
+  const rows: CostRow[] = [];
+  let pending: UsageCall[] = [];
+  for (const call of sessionCalls) {
+    if (call.kind !== "turn") {
+      pending.push(call);
+    } else {
+      const row: CostRow = { at: call.at, models: modelEntries(call), usd: call.usd };
+      if (call.approx) row.approx = call.approx as CostApprox;
+      if (pending.length > 0) row.persona = personaGroup(pending);
+      pending = [];
+      rows.push(row);
+    }
+  }
+  if (pending.length > 0) {
+    rows.push({ at: pending[pending.length - 1].at, models: [], usd: 0, persona: personaGroup(pending) });
+  }
+  return rows;
+}
+
+export function createCostReader(params: CostReaderParams): CostReader {
+  const fs = params.fs ?? defaultCostFs;
+  const caches = new Map<string, FileCache>();
+  const warned = new Set<string>();
+  let queue: Promise<unknown> = Promise.resolve();
+
+  /** 파일의 줄을 돌려준다. 읽지 못하면 failed. */
+  async function load(path: string): Promise<{ calls: UsageCall[]; failed: boolean }> {
+    const cached = caches.get(path);
+    try {
+      const { size } = await fs.stat(path);
+      let cache = cached;
+      if (cache && size < cache.size) cache = undefined;
+      if (cache && size === cache.size) return { calls: cache.calls, failed: false };
+      const start = cache?.consumed ?? 0;
+      const text = (await fs.readFrom(path, start)).toString("utf8");
+      const parsed = parseUsageLines(text, () => {
+        const name = basename(path);
+        if (warned.has(name)) return;
+        warned.add(name);
+        params.onWarning(`비용 기록 ${name}에 읽지 못한 줄이 있어 건너뛰었습니다`);
+      });
+      const next: FileCache = {
+        size,
+        consumed: start + parsed.consumed,
+        calls: [...(cache?.calls ?? []), ...parsed.calls],
+      };
+      caches.set(path, next);
+      return { calls: next.calls, failed: false };
+    } catch (error) {
+      if (isMissing(error)) {
+        caches.delete(path);
+        return { calls: [], failed: false };
+      }
+      return { calls: cached?.calls ?? [], failed: true };
+    }
+  }
+
+  async function compute(sessionId: string | undefined): Promise<CostDetail> {
+    const now = params.now();
+    const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const [previous, current, usage] = await Promise.all([
+      sessionId === undefined ? { calls: [], failed: false } : load(usageLogPath(params.dir, previousMonth)),
+      load(usageLogPath(params.dir, now)),
+      readUsage(params.dir),
+    ]);
+    const today = dayKey(now);
+    const todayCalls = current.calls.filter((call) => {
+      const at = new Date(call.at);
+      return !Number.isNaN(at.getTime()) && dayKey(at) === today;
+    });
+    const sessionCalls =
+      sessionId === undefined
+        ? []
+        : [...previous.calls, ...current.calls].filter((call) => call.sessionId === sessionId);
+    return {
+      sessionUsd: sum(sessionCalls),
+      todayUsd: sum(todayCalls),
+      monthUsd: sum(current.calls),
+      startingCreditUsd: usage.startingCreditUsd,
+      remainingUsd: remainingCreditUsd(usage),
+      ...(usage.startedOn ? { startedOn: usage.startedOn } : {}),
+      rows: buildRows(sortByAt(sessionCalls)),
+      readFailed: previous.failed || current.failed,
+    };
+  }
+
+  /** 같은 파일 캐시를 겹쳐 갱신하지 않게 한 줄로 세운다. */
+  function serialized(sessionId: string | undefined): Promise<CostDetail> {
+    const run = queue.then(
+      () => compute(sessionId),
+      () => compute(sessionId),
+    );
+    queue = run.catch(() => undefined);
+    return run;
+  }
+
+  return {
+    detail: serialized,
+    async brief(sessionId) {
+      const { sessionUsd, todayUsd, remainingUsd } = await serialized(sessionId);
+      return { sessionUsd, todayUsd, remainingUsd };
+    },
+  };
+}

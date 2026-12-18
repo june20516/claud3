@@ -14,6 +14,8 @@ import {
 } from "../src/gui/main/personaCreate.js";
 import { isMainToRenderer, type MainToRenderer } from "../src/gui/shared/ipc.js";
 import type { PersonaCreateIo } from "../src/persona/create.js";
+import type { RunnerEvent } from "../src/harness/events.js";
+import { onUsageCall, type UsageCall } from "../src/usageLog.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
 const tempDirs: string[] = [];
@@ -29,7 +31,7 @@ function fakeRunner(): Runner {
   };
 }
 
-function makeServices(): AppServices {
+function makeServices(research: () => Runner = fakeRunner): AppServices {
   const dir = (prefix: string): string => {
     const path = mkdtempSync(join(tmpdir(), prefix));
     tempDirs.push(path);
@@ -41,7 +43,7 @@ function makeServices(): AppServices {
     onWarning: () => undefined,
     homeDir: dir("pc-home-"),
     configDir: dir("pc-config-"),
-    runners: { chat: fakeRunner, research: fakeRunner },
+    runners: { chat: fakeRunner, research },
     modelClient: fakeModelClient({ failure: "시험에서는 부르지 않음" }).client,
   });
   opened.push(services);
@@ -127,8 +129,79 @@ describe("standalonePersonaCreator", () => {
   it("대화 없이 공용 기능으로 인격 만들기 흐름을 돌린다(잘못된 이름은 사용법만 내고 API를 부르지 않음)", async () => {
     const services = makeServices();
     const ctx = io(undefined);
-    await standalonePersonaCreator(services, () => undefined)("Bad Name", ctx.value);
+    await standalonePersonaCreator(services)("Bad Name", ctx.value);
     expect(ctx.printed.join("\n")).toContain("사용법: /persona-create");
+  });
+});
+
+describe("standalonePersonaCreator 사용량 기록", () => {
+  /** 조사 턴 하나(Opus 5.5 출력 25000토큰)만 내는 실행기 */
+  function oneTurnRunner(): Runner {
+    return {
+      id: "fake",
+      limits: [],
+      open: () => ({
+        events: (async function* (): AsyncGenerator<RunnerEvent> {
+          yield {
+            type: "turn_end",
+            usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 25000 },
+            model: "claude-opus-5-5",
+            isError: false,
+          };
+        })(),
+        send: () => undefined,
+        interrupt: async () => undefined,
+        permissionModeChanged: () => undefined,
+        compact: async () => undefined,
+        setModel: async () => undefined,
+        listModels: async () => [],
+        state: () => undefined,
+        transcriptPath: () => undefined,
+        close: async () => undefined,
+      }),
+    };
+  }
+
+  function askWith(reference: string): PersonaCreateIo["ask"] {
+    return async ({ questions }) => {
+      const question = questions[0];
+      if (question === undefined) return undefined;
+      if (question.header.endsWith("실패")) return undefined;
+      if (question.header === "참고 자료") return { [question.question]: reference };
+      return { [question.question]: question.options[0]?.label ?? "x" };
+    };
+  }
+
+  async function runAndCollect(services: AppServices, reference: string): Promise<UsageCall[]> {
+    const calls: UsageCall[] = [];
+    const off = onUsageCall((call) => calls.push(call));
+    try {
+      await standalonePersonaCreator(services)("naruto", {
+        ask: askWith(reference),
+        print: () => undefined,
+        signal: AbortSignal.timeout(5000),
+      });
+      await vi.waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    } finally {
+      off();
+    }
+    return calls;
+  }
+
+  it("조사 턴이 끝나면 sessionId 없는 personaResearch 한 줄을 기록한다", async () => {
+    const calls = await runAndCollect(makeServices(oneTurnRunner), "나루토");
+    const research = calls.filter((call) => call.kind === "personaResearch");
+    expect(research).toHaveLength(1);
+    expect(research[0]?.sessionId).toBeUndefined();
+    expect(research[0]?.usd).toBeCloseTo(0.5);
+  });
+
+  it("생성 호출은 sessionId 없는 persona·personaGenerate로 기록한다", async () => {
+    const calls = await runAndCollect(makeServices(), "없음");
+    const generate = calls.filter((call) => call.purpose === "personaGenerate");
+    expect(generate.length).toBeGreaterThan(0);
+    expect(generate[0]).toMatchObject({ kind: "persona" });
+    expect(generate[0]?.sessionId).toBeUndefined();
   });
 });
 

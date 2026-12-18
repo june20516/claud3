@@ -28,7 +28,7 @@ describe("personaCreator", () => {
     const create = personaCreator({
       runner,
       modelClient: fakeModelClient({ failure: "부르지 않음" }).client,
-      onCost: () => undefined,
+      recordResearch: () => undefined,
       personasDir,
     });
     await create("Bad Name", { ask: async () => undefined, print: (text) => printed.push(text), signal: new AbortController().signal });

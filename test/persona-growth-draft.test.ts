@@ -231,37 +231,29 @@ describe("createGrowthDraftModel", () => {
   const input: GrowthDraftInput = { profile: PROFILE, memories: [], stageText: null, recent: [], maxOps: 3 };
   const OK = { change: true, note: "달라졌어요", ops: [], evidence: ["e1"] };
 
-  it("Haiku·성장 초안 토큰 한도·schema로 부르고 성공 비용을 알린다", async () => {
+  it("Haiku·성장 초안 토큰 한도·schema로 부른다", async () => {
     const { client, requests } = fakeModelClient({ value: OK, costUsd: 0.01 });
-    const costs: number[] = [];
-    const draft = await createGrowthDraftModel(client, (usd) => costs.push(usd))(input);
+    const draft = await createGrowthDraftModel(client)(input);
     expect(draft).toEqual(OK);
-    expect(costs).toEqual([0.01]);
     expect(requests[0]).toMatchObject({
       model: "claude-haiku-5-5",
       prompt: buildGrowthDraftPrompt(input),
       schema: GROWTH_DRAFT_SCHEMA,
       maxTokens: 2048,
+      purpose: "growthDraft",
     });
     expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("실패한 호출의 비용도 알린다", async () => {
-    const { client } = fakeModelClient({ failure: "max_tokens", costUsd: 0.03 });
-    const costs: number[] = [];
-    await expect(createGrowthDraftModel(client, (usd) => costs.push(usd))(input)).rejects.toBeInstanceOf(ModelCallError);
-    expect(costs).toEqual([0.03]);
-  });
-
   it("해석할 수 없는 출력이면 던진다", async () => {
     const { client } = fakeModelClient({ value: { note: "x" }, costUsd: 0 });
-    await expect(createGrowthDraftModel(client, () => {})(input)).rejects.toThrow("성장 초안 형식이 맞지 않습니다");
+    await expect(createGrowthDraftModel(client)(input)).rejects.toThrow("성장 초안 형식이 맞지 않습니다");
   });
 
   it("넘긴 signal이 abort되면 호출을 abort한다", async () => {
     const { client, requests } = hangingModelClient();
     const outer = new AbortController();
-    void createGrowthDraftModel(client, () => {})(input, outer.signal);
+    void createGrowthDraftModel(client)(input, outer.signal);
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0]!.signal?.aborted).toBe(false);
     outer.abort();
@@ -271,7 +263,7 @@ describe("createGrowthDraftModel", () => {
   it("시간 제한이 지나면 abort한다", async () => {
     vi.useFakeTimers();
     const { client, requests } = hangingModelClient();
-    void createGrowthDraftModel(client, () => {})(input);
+    void createGrowthDraftModel(client)(input);
     await vi.advanceTimersByTimeAsync(PROPOSAL_TIMEOUT_MS - 1);
     expect(requests[0]!.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);

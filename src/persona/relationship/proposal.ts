@@ -1,4 +1,3 @@
-import { ModelCallError } from "../../harness/model/client.js";
 import type { ModelClient } from "../../harness/model/client.js";
 import { isRecord } from "../guards.js";
 import type { Experience } from "../memory/experience.js";
@@ -188,12 +187,8 @@ export type StageProposalModel = (input: StageProposalInput, signal?: AbortSigna
 
 /**
  * Haiku 구조화 호출. PROPOSAL_TIMEOUT_MS가 지나거나 signal이 abort되면 중단한다.
- * 비용은 성공·실패 모두 알린다.
  */
-export function createStageProposalModel(
-  modelClient: ModelClient,
-  onCost: (usd: number) => void,
-): StageProposalModel {
+export function createStageProposalModel(modelClient: ModelClient): StageProposalModel {
   return async (input, signal) => {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
@@ -206,14 +201,13 @@ export function createStageProposalModel(
         prompt: buildStageProposalPrompt(input),
         schema: STAGE_PROPOSAL_SCHEMA,
         maxTokens: PROPOSAL_MAX_TOKENS,
+        purpose: "stageProposal",
         signal: abortController.signal,
       });
-      onCost(result.costUsd);
       const draft = parseStageProposal(result.value);
       if (draft === undefined) throw new Error("단계 서술 형식이 맞지 않습니다");
       return draft;
     } catch (error) {
-      if (error instanceof ModelCallError) onCost(error.costUsd);
       throw error;
     } finally {
       clearTimeout(timer);

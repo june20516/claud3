@@ -72,6 +72,8 @@ export type HarnessEvent =
       totalCostUsd: number;
       isError: boolean;
       errorMessage?: string;
+      /** 실행기 turn_end의 모델별 사용량(서브에이전트·압축 포함). 없으면 본 대화 토큰으로만 추정한 것이다 */
+      usageByModel?: UsageByModel;
     }
   | { type: "permission_mode"; mode: PermissionMode }
   | { type: "history"; entries: RecordEntry[] }

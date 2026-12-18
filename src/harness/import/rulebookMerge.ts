@@ -112,6 +112,7 @@ export async function mergeRulebook(params: MergeRulebookParams): Promise<MergeD
       prompt: buildPrompt(params),
       schema: MERGE_SCHEMA,
       maxTokens: MERGE_MAX_TOKENS,
+      purpose: "rulebookMerge",
     });
     return parseMergeDraft(result.value) ?? { fallback: true };
   } catch {

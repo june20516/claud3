@@ -3,7 +3,9 @@ import {
   INVOKE_CHANNELS,
   MAIN_CHANNEL,
   invokeChannel,
+  defaultPanels,
   isMainToRenderer,
+  mergeSummaryBlocks,
   type AppApi,
   type MainToRenderer,
   type WindowState,
@@ -17,7 +19,7 @@ const noneMissing: MissingFromChannels extends never ? true : false = true;
 
 const state: WindowState = {
   windowId: 1, cwd: "/p", cwdLabel: "~/p", persona: { name: "a", color: "#fff", face: ":)" } as never,
-  mode: "default", sessionCostUsd: 0, totalCostUsd: 1, phase: "chat", migrating: false, busy: false,
+  mode: "default", phase: "chat", migrating: false, busy: false,
 };
 
 const samples: MainToRenderer[] = [
@@ -32,7 +34,9 @@ const samples: MainToRenderer[] = [
   { channel: "settings:changed", settings: { showThinking: true } },
   { channel: "ui:open", target: "find" },
   { channel: "find:result", matches: 3, active: 1 },
-  { channel: "panels:state", panels: { personaWidth: 280, personaCollapsed: false } },
+  { channel: "panels:state", panels: defaultPanels() },
+  { channel: "tool:created", toolUseId: "t1" },
+  { channel: "cost:summary", cost: { sessionUsd: 0.1, todayUsd: 0.2, remainingUsd: 9 } },
   { channel: "conversation:reset" },
   { channel: "conversation:resent", texts: ["a"] },
 ];
@@ -45,6 +49,7 @@ describe("IPC 계약", () => {
       "answerPermission", "answerQuestion", "listSessions", "listPersonas", "newConversation",
       "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
       "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
+      "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
     ];
     expect([...INVOKE_CHANNELS].sort()).toEqual([...expected].sort());
     expect(new Set(INVOKE_CHANNELS).size).toBe(INVOKE_CHANNELS.length);
@@ -63,6 +68,10 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "ui:open", target: "nowhere" })).toBe(false);
     expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: "280", personaCollapsed: false } })).toBe(false);
     expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: 280 } })).toBe(false);
+    expect(isMainToRenderer({ channel: "panels:state", panels: { ...defaultPanels(), sideTab: "nope" } })).toBe(false);
+    expect(isMainToRenderer({ channel: "tool:created" })).toBe(false);
+    expect(isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1 } })).toBe(false);
+    expect(isMainToRenderer({ channel: "ui:open", target: "toggleSidePanel" })).toBe(true);
     expect(isMainToRenderer(null)).toBe(false);
     expect(isMainToRenderer("window:state")).toBe(false);
     for (const sample of samples) expect(isMainToRenderer(sample)).toBe(true);
@@ -70,6 +79,31 @@ describe("IPC 계약", () => {
 
   it("모든 메시지는 structuredClone을 통과한다", () => {
     for (const sample of samples) expect(structuredClone(sample)).toEqual(sample);
+  });
+
+  it("mergeSummaryBlocks는 모르는 id·중복을 버리고 빠진 id를 기본 순서로 끝에 붙인다", () => {
+    expect(mergeSummaryBlocks(undefined)).toEqual(defaultPanels().summaryBlocks);
+    expect(
+      mergeSummaryBlocks([
+        { id: "cost", collapsed: true },
+        { id: "nope", collapsed: true },
+        { id: "cost", collapsed: false },
+        "x",
+        { id: "diff", collapsed: "yes" },
+      ]),
+    ).toEqual([
+      { id: "cost", collapsed: true },
+      { id: "diff", collapsed: false },
+      { id: "work", collapsed: false },
+      { id: "generated", collapsed: false },
+      { id: "files", collapsed: false },
+      { id: "plan", collapsed: false },
+    ]);
+  });
+
+  it("defaultPanels 기본값", () => {
+    expect(defaultPanels()).toMatchObject({ sideWidth: 360, sideCollapsed: false, sideTab: "summary", portrait: { x: 0, y: 0 } });
+    expect(defaultPanels().summaryBlocks.map((b) => b.id)).toEqual(["diff", "work", "cost", "generated", "files", "plan"]);
   });
 
   it("productName은 앱 이름을 그대로 돌려준다", () => {
@@ -132,9 +166,16 @@ describe("preload", () => {
       openProject: ["/p"],
       removeRecentProject: ["/p"],
       retryApiKey: [],
-      setPanels: [{ personaWidth: 200, personaCollapsed: true }],
+      setPanels: [{ ...defaultPanels(), personaWidth: 200, personaCollapsed: true }],
       findInPage: ["찾기", false],
       stopFindInPage: [],
+      listDir: ["/p"],
+      readFile: ["/p/a.ts"],
+      openPath: ["/p/a.ts"],
+      revealPath: ["/p/a.ts"],
+      pathsExist: [["/p/a", "/p/b"]],
+      costDetail: [],
+      setStartingCredit: [50],
     };
     expect(Object.keys(table).sort()).toEqual([...INVOKE_CHANNELS].sort());
     for (const name of INVOKE_CHANNELS) {

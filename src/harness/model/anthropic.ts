@@ -110,12 +110,12 @@ export function createAnthropicModelClient(deps: { apiKey: string; createMessage
       const usage = toTokenUsage(message.usage);
       const costUsd = estimateCostUsd(request.model, usage);
       if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") {
-        throw new ModelCallError(message.stop_reason, costUsd);
+        throw new ModelCallError(message.stop_reason, costUsd, usage);
       }
       const text = firstText(message);
-      if (text === undefined) throw new ModelCallError("no_text", costUsd);
+      if (text === undefined) throw new ModelCallError("no_text", costUsd, usage);
       const parsed = parseJson(text);
-      if (!parsed.ok) throw new ModelCallError("invalid_json", costUsd);
+      if (!parsed.ok) throw new ModelCallError("invalid_json", costUsd, usage);
       return { value: parsed.value, usage, costUsd };
     },
   };

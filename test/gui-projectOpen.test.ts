@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { choosePersona, orderPersonaNames, recentProjectCards, sessionCards } from "../src/gui/main/projectOpen.js";
+import { defaultPanels } from "../src/gui/shared/ipc.js";
 import type { AppState } from "../src/gui/main/appState.js";
 
 describe("choosePersona", () => {
@@ -22,7 +23,7 @@ describe("choosePersona", () => {
 });
 
 function state(partial: Partial<AppState>): AppState {
-  return { recentProjects: [], panels: { personaWidth: 280, personaCollapsed: false }, ...partial };
+  return { recentProjects: [], panels: defaultPanels(), ...partial };
 }
 
 describe("orderPersonaNames", () => {

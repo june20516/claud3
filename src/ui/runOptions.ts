@@ -16,8 +16,8 @@ export interface UiRunOptions {
   resume?: string;
   /** 상태 줄에 보일 현재 디렉터리와 git 브랜치. 시작할 때와 턴이 끝날 때마다 다시 읽는다. */
   readWorkspace?: () => Promise<WorkspaceInfo>;
-  /** 턴 비용(하네스가 토큰×가격표로 추정)을 누적 비용에 더하고 새 사용량을 돌려준다. */
-  recordUsage: (costUsd: number) => Promise<UsageSnapshot>;
+  /** 턴 기록(앱 코어가 `turn_result`마다 남김)이 끝난 뒤의 누적 사용량. 화면은 더하지 않고 읽기만 한다. */
+  usageAfterTurn: () => Promise<UsageSnapshot>;
   /** main이 보내는 한 줄 알림(예: 이전 대화 옮기기 경고 요약). 화면이 구독해 보인다. */
   notices?: NoticeSource;
   /** --persona로 켠 인격. 화면이 구독해 캐릭터 패널을 그린다. */

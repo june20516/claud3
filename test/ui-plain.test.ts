@@ -626,7 +626,7 @@ interface RunUiOverrides {
   resume?: string;
   migration?: CommandContext["migration"];
   notices?: UiRunOptions["notices"];
-  recordUsage?: UiRunOptions["recordUsage"];
+  usageAfterTurn?: UiRunOptions["usageAfterTurn"];
   readUsage?: CommandContext["readUsage"];
   listSessions?: CommandContext["listSessions"];
   startupCommand?: string;
@@ -648,11 +648,11 @@ function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
     ...(overrides.listSessions === undefined ? {} : { listSessions: overrides.listSessions }),
     ...(overrides.migration === undefined ? {} : { migration: overrides.migration }),
   };
-  const recordUsage = overrides.recordUsage ?? vi.fn(async (_costUsd: number) => SNAPSHOT);
+  const usageAfterTurn = overrides.usageAfterTurn ?? vi.fn(async () => SNAPSHOT);
   const ui = createPlainUi({ input, output, terminal });
   const running = ui.run(session.asSession(), {
     commandContext,
-    recordUsage,
+    usageAfterTurn,
     ...(overrides.startupCommand === undefined ? {} : { startupCommand: overrides.startupCommand }),
     ...(overrides.readWorkspace === undefined ? {} : { readWorkspace: overrides.readWorkspace }),
     ...(overrides.resume === undefined ? {} : { resume: overrides.resume }),
@@ -660,7 +660,7 @@ function createRunUi(overrides: RunUiOverrides = {}, terminal = false) {
     ...(overrides.beforeStart === undefined ? {} : { beforeStart: overrides.beforeStart }),
   });
   const plain = (): string => stripVTControlCharacters(state.written);
-  return { input, output, state, plain, session, recordUsage, running, ui };
+  return { input, output, state, plain, session, usageAfterTurn, running, ui };
 }
 
 describe("createPlainUi 세션 고르기", () => {
@@ -904,9 +904,9 @@ describe("createPlainUi run", () => {
     await vi.waitFor(() => expect(plain()).toContain("오류: 읽기 실패"));
   });
 
-  it("turn_result 뒤에 사용량을 기록하고 상태 줄을 출력한다", async () => {
-    const recordUsage = vi.fn(async (_costUsd: number) => SNAPSHOT);
-    const { plain, session } = createRunUi({ recordUsage });
+  it("turn_result 뒤에 usageAfterTurn 스냅숏으로 상태 줄을 출력한다", async () => {
+    const usageAfterTurn = vi.fn(async () => SNAPSHOT);
+    const { plain, session } = createRunUi({ usageAfterTurn });
     session.totalCostUsd = 0.0123;
 
     session.emit({ type: "text_delta", text: "**굵게** 끝" });
@@ -914,7 +914,7 @@ describe("createPlainUi run", () => {
 
     const statusLine = "claude-test · default · 세션 $0.0123 · 크레딧 잔여 추정 $99.50";
     await vi.waitFor(() => expect(plain()).toContain(statusLine));
-    expect(recordUsage).toHaveBeenCalledWith(0.0123);
+    expect(usageAfterTurn).toHaveBeenCalledTimes(1);
     const text = plain();
     expect(text).toContain("굵게 끝");
     expect(text).not.toContain("**");
@@ -924,17 +924,17 @@ describe("createPlainUi run", () => {
 
   it("turn_result 뒤의 이벤트는 상태 줄 다음에 출력한다", async () => {
     let finishRecord: (snapshot: UsageSnapshot) => void = () => undefined;
-    const recordUsage = vi.fn(
+    const usageAfterTurn = vi.fn(
       () =>
         new Promise<UsageSnapshot>((resolve) => {
           finishRecord = resolve;
         }),
     );
-    const { plain, session } = createRunUi({ recordUsage });
+    const { plain, session } = createRunUi({ usageAfterTurn });
 
     session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
     session.emit({ type: "error", message: "다음 오류" });
-    await vi.waitFor(() => expect(recordUsage).toHaveBeenCalled());
+    await vi.waitFor(() => expect(usageAfterTurn).toHaveBeenCalled());
     expect(plain()).not.toContain("다음 오류");
     finishRecord(SNAPSHOT);
 
@@ -943,10 +943,10 @@ describe("createPlainUi run", () => {
   });
 
   it("사용량 기록이 실패하면 오류 한 줄을 출력하고 상태 줄은 생략한다", async () => {
-    const recordUsage = vi.fn(async (): Promise<UsageSnapshot> => {
+    const usageAfterTurn = vi.fn(async (): Promise<UsageSnapshot> => {
       throw new Error("디스크 가득");
     });
-    const { plain, session } = createRunUi({ recordUsage });
+    const { plain, session } = createRunUi({ usageAfterTurn });
 
     session.emit({ type: "turn_result", usage: ZERO_USAGE, model: "opus", costUsd: 0.01, totalCostUsd: 0.01, isError: false });
 

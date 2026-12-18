@@ -3,6 +3,7 @@ import type { HarnessEvent, PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, PermissionRequest, UserQuestionAnswers, UserQuestionRequest } from "../../harness/prompts.js";
 import type { ModelOption } from "../../harness/runner.js";
 import type { PersonaDisplay } from "../../persona/display.js";
+import type { CostApprox } from "../../harness/pricing.js";
 import { isRecord } from "../../harness/guards.js";
 
 export type PermissionCardRequest = Omit<PermissionRequest, "signal">;
@@ -15,13 +16,13 @@ export type ScreenErrorKind = "apiKey";
 export interface WindowState {
   windowId: number;
   cwd: string;
+  /** 파일 접근과 같은 findProjectRoot(cwd) 결과. 아직 모르거나 읽지 못하면 없고, 화면은 cwd로 대체한다 */
+  projectRoot?: string;
   cwdLabel: string;
   branch?: string;
   persona: PersonaDisplay;
   model?: string;
   mode: PermissionMode;
-  sessionCostUsd: number;
-  totalCostUsd: number;
   phase: ScreenPhase;
   errorMessage?: string;
   errorKind?: ScreenErrorKind;
@@ -58,13 +59,127 @@ export interface RecentProject {
   missing: boolean;
 }
 
+export type SideTab = "summary" | "diff" | "files" | "generated" | "work" | "cost" | "plan";
+export type SummaryBlockId = "diff" | "work" | "cost" | "generated" | "files" | "plan";
+export interface SummaryBlockState {
+  id: SummaryBlockId;
+  collapsed: boolean;
+}
+
 export interface PanelsState {
   personaWidth: number;
   personaCollapsed: boolean;
+  sideWidth: number;
+  sideCollapsed: boolean;
+  sideTab: SideTab;
+  summaryBlocks: SummaryBlockState[];
+  /** 초상화 위치(0~1 비율) */
+  portrait: { x: number; y: number };
+}
+
+/** 유한한 숫자 */
+export function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/** 유한한 양수 */
+export function isPositiveNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0;
+}
+
+/** 0~1 사이 유한한 숫자 */
+export function isRatio(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0 && value <= 1;
+}
+
+export const SIDE_TABS: readonly SideTab[] = ["summary", "diff", "files", "generated", "work", "cost", "plan"];
+export const SUMMARY_BLOCK_IDS: readonly SummaryBlockId[] = ["diff", "work", "cost", "generated", "files", "plan"];
+
+/** 패널 상태 기본값. main(앱 상태)과 화면이 함께 쓴다. 쓰는 쪽이 고치지 못하게 함수로 새 복사본을 준다 */
+export function defaultPanels(): PanelsState {
+  return {
+    personaWidth: 280,
+    personaCollapsed: false,
+    sideWidth: 360,
+    sideCollapsed: false,
+    sideTab: "summary",
+    summaryBlocks: SUMMARY_BLOCK_IDS.map((id) => ({ id, collapsed: false })),
+    portrait: { x: 0, y: 0 },
+  };
+}
+
+export const DEFAULT_PANELS: PanelsState = defaultPanels();
+
+/** 시작 잔액 상한(달러). 화면의 시트와 main의 인자 검사(`setStartingCredit`)가 함께 쓴다 */
+export const CREDIT_MAX_USD = 1_000_000;
+
+/** 저장된 요약 블록을 정리한다: 모르는 id·중복은 버리고 빠진 id는 기본 순서대로 끝에 붙인다 */
+export function mergeSummaryBlocks(saved: unknown): SummaryBlockState[] {
+  const result: SummaryBlockState[] = [];
+  const seen = new Set<SummaryBlockId>();
+  if (Array.isArray(saved)) {
+    for (const item of saved) {
+      if (!isRecord(item)) continue;
+      const id = SUMMARY_BLOCK_IDS.find((known) => known === item.id);
+      if (id === undefined || seen.has(id)) continue;
+      seen.add(id);
+      result.push({ id, collapsed: item.collapsed === true });
+    }
+  }
+  for (const id of SUMMARY_BLOCK_IDS) {
+    if (!seen.has(id)) result.push({ id, collapsed: false });
+  }
+  return result;
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  ignored: boolean;
+}
+
+export interface DirListing {
+  entries: DirEntry[];
+  /** 개수 제한으로 보이지 않은 항목 수 */
+  more: number;
+}
+
+export type FileView =
+  | { kind: "text"; text: string; language?: string }
+  | { kind: "image"; dataUrl: string }
+  | { kind: "hidden"; reason: "tooLarge" | "binary" }
+  | { kind: "error"; reason: "outside" | "unreadable" };
+
+export interface CostRow {
+  at: string;
+  /** sent = 입력 + 캐시 읽기 + 캐시 쓰기, received = 출력 */
+  models: { model: string; sent: number; received: number; usd: number; approx?: CostApprox }[];
+  usd: number;
+  approx?: CostApprox;
+  /** 이 턴 앞에 쌓인 인격 호출 묶음 */
+  persona?: { count: number; usd: number; byPurpose: { purpose: string; count: number; usd: number }[] };
+}
+
+export interface CostDetail {
+  sessionUsd: number;
+  todayUsd: number;
+  monthUsd: number;
+  startingCreditUsd: number;
+  remainingUsd: number;
+  startedOn?: string;
+  rows: CostRow[];
+  readFailed: boolean;
+}
+
+export interface CostBrief {
+  sessionUsd: number;
+  todayUsd: number;
+  remainingUsd: number;
 }
 
 export type UiOpenTarget =
-  | "sessionSheet" | "newConversation" | "newWindow" | "compact" | "find" | "focusInput" | "togglePersonaPanel";
+  | "sessionSheet" | "newConversation" | "newWindow" | "compact" | "find" | "focusInput" | "togglePersonaPanel" | "toggleSidePanel";
 
 export type MainToRenderer =
   | { channel: "session:event"; event: HarnessEvent }
@@ -86,7 +201,11 @@ export type MainToRenderer =
    */
   | { channel: "conversation:reset" }
   /** 교체 중 사용자가 보낸 말을 새 대화(비우기·history 뒤)에 사용자 줄로 다시 그린다 */
-  | { channel: "conversation:resent"; texts: string[] };
+  | { channel: "conversation:resent"; texts: string[] }
+  /** 도구 호출로 파일이 만들어졌다(생성물 목록을 다시 확인할 때) */
+  | { channel: "tool:created"; toolUseId: string }
+  /** 비용 요약(상태 줄·요약 블록) */
+  | { channel: "cost:summary"; cost: CostBrief };
 
 export interface AppApi {
   on(listener: (message: MainToRenderer) => void): () => void;
@@ -112,6 +231,13 @@ export interface AppApi {
   removeRecentProject(path: string): Promise<void>;
   retryApiKey(): Promise<void>;
   setPanels(panels: PanelsState): Promise<void>;
+  listDir(path: string): Promise<DirListing | { error: "outside" | "unreadable" }>;
+  readFile(path: string): Promise<FileView>;
+  openPath(path: string): Promise<boolean>;
+  revealPath(path: string): Promise<boolean>;
+  pathsExist(paths: string[]): Promise<boolean[]>;
+  costDetail(): Promise<CostDetail>;
+  setStartingCredit(usd: number): Promise<{ ok: true } | { ok: false; message: string }>;
   /** webContents.findInPage, 결과는 find:result */
   findInPage(text: string, forward: boolean): Promise<void>;
   stopFindInPage(): Promise<void>;
@@ -127,6 +253,7 @@ export const INVOKE_CHANNELS = [
   "answerPermission", "answerQuestion", "listSessions", "listPersonas", "newConversation",
   "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
   "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
+  "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
 ] as const satisfies readonly InvokeName[];
 
 /** invoke 채널 이름은 `app:<메서드 이름>` */
@@ -138,7 +265,7 @@ export function invokeChannel(name: InvokeName): string {
 export const MAIN_CHANNEL = "app:message";
 
 const UI_OPEN_TARGETS: readonly string[] = [
-  "sessionSheet", "newConversation", "newWindow", "compact", "find", "focusInput", "togglePersonaPanel",
+  "sessionSheet", "newConversation", "newWindow", "compact", "find", "focusInput", "togglePersonaPanel", "toggleSidePanel",
 ];
 
 /**
@@ -173,12 +300,28 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
       return (
         isRecord(value.panels) &&
         typeof value.panels.personaWidth === "number" &&
-        typeof value.panels.personaCollapsed === "boolean"
+        typeof value.panels.personaCollapsed === "boolean" &&
+        typeof value.panels.sideWidth === "number" &&
+        typeof value.panels.sideCollapsed === "boolean" &&
+        (SIDE_TABS as readonly unknown[]).includes(value.panels.sideTab) &&
+        Array.isArray(value.panels.summaryBlocks) &&
+        isRecord(value.panels.portrait) &&
+        isFiniteNumber(value.panels.portrait.x) &&
+        isFiniteNumber(value.panels.portrait.y)
       );
     case "conversation:reset":
       return true;
     case "conversation:resent":
       return Array.isArray(value.texts) && value.texts.every((text) => typeof text === "string");
+    case "tool:created":
+      return typeof value.toolUseId === "string";
+    case "cost:summary":
+      return (
+        isRecord(value.cost) &&
+        typeof value.cost.sessionUsd === "number" &&
+        typeof value.cost.todayUsd === "number" &&
+        typeof value.cost.remainingUsd === "number"
+      );
     default:
       return false;
   }

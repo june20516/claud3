@@ -372,6 +372,21 @@ describe("입력과 턴", () => {
     expect(session.totalCostUsd).toBeCloseTo(expected);
   });
 
+  it("turn_result는 실행기의 usageByModel을 싣고, 없으면 싣지 않는다", async () => {
+    const { runner, events, session } = setup();
+    await session.start();
+    session.send("질문");
+    const usageByModel = { "claude-opus-5-5": { ...USAGE, webSearchRequests: 2 } };
+    runner.last.emit({ type: "turn_end", usage: USAGE, model: "claude-opus-5-5", isError: false, usageByModel });
+    await tick();
+    runner.last.emit(turnEnd());
+    await tick();
+
+    const results = ofType(events, "turn_result");
+    expect(results[0]?.usageByModel).toEqual(usageByModel);
+    expect(results[1]).not.toHaveProperty("usageByModel");
+  });
+
   it("thinking_delta는 화면에만 내고 기록하지 않는다", async () => {
     const { runner, records, events, session } = setup();
     await session.start();

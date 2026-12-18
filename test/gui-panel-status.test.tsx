@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PersonaPanel } from "../src/gui/renderer/chat/PersonaPanel.js";
-import { StatusBar, nextCycleMode } from "../src/gui/renderer/chat/StatusBar.js";
+import { StatusBar, formatApproxUsd, nextCycleMode } from "../src/gui/renderer/chat/StatusBar.js";
 import type { WindowState } from "../src/gui/shared/ipc.js";
 import type { PersonaDisplay } from "../src/persona/display.js";
 
@@ -15,7 +15,7 @@ const display: PersonaDisplay = {
 };
 
 const panel = (over: Partial<Parameters<typeof PersonaPanel>[0]> = {}) => {
-  const props = { display, collapsed: false, width: 300, showThinking: true, onResize: vi.fn(), onToggle: vi.fn(), ...over };
+  const props = { display, width: 300, showThinking: true, onResize: vi.fn(), onToggle: vi.fn(), ...over };
   return { props, ...render(<PersonaPanel {...props} />) };
 };
 
@@ -44,18 +44,6 @@ describe("PersonaPanel", () => {
     expect(screen.queryByTestId("monologue-bubble")).toBeNull();
   });
 
-  it("접히면 작은 초상화만 보이고 두 번 누르면 펼친다", () => {
-    const { props } = panel({ collapsed: true });
-    expect(screen.queryByText("(고개를 끄덕인다)")).toBeNull();
-    const portrait = screen.getByTestId("persona-portrait");
-    expect(portrait.textContent).toContain("유");
-    // 테두리 인격 색은 변수로 넘기고 CSS가 팔레트와 섞는다
-    expect(portrait.style.getPropertyValue("--persona-color")).toBe("hsl(10 55% 45%)");
-    expect(portrait.style.borderColor).toBe("");
-    fireEvent.doubleClick(portrait);
-    expect(props.onToggle).toHaveBeenCalledTimes(1);
-  });
-
   it("폭 끌기는 200~480으로 자른다", () => {
     const { props } = panel({ width: 300 });
     const handle = screen.getByTestId("panel-resize");
@@ -70,18 +58,8 @@ describe("PersonaPanel", () => {
 
 const state = (over: Partial<WindowState> = {}): WindowState => ({
   windowId: 1, cwd: "/a/b", cwdLabel: "~/b", branch: "main", persona: display,
-  model: "claude-opus-5-5", mode: "default", sessionCostUsd: 0.1234, totalCostUsd: 12.3456,
+  model: "claude-opus-5-5", mode: "default", 
   phase: "chat", migrating: false, busy: false, ...over,
-});
-
-describe("PersonaPanel 접힌 초상화 말풍선", () => {
-  it("접혀 있어도 showThinking이고 monologueLine이 있으면 말풍선을 보인다", () => {
-    render(<PersonaPanel display={display} collapsed width={300} showThinking monologueLine="음…" onResize={vi.fn()} onToggle={vi.fn()} />);
-    expect(screen.getByTestId("monologue-bubble").textContent).toBe("음…");
-    cleanup();
-    render(<PersonaPanel display={display} collapsed width={300} showThinking={false} monologueLine="음…" onResize={vi.fn()} onToggle={vi.fn()} />);
-    expect(screen.queryByTestId("monologue-bubble")).toBeNull();
-  });
 });
 
 describe("StatusBar", () => {
@@ -89,7 +67,7 @@ describe("StatusBar", () => {
     const onSetMode = vi.fn();
     const onSetModel = vi.fn();
     const listModels = vi.fn().mockResolvedValue([{ id: "m1", label: "모델1" }]);
-    const view = render(<StatusBar state={state(over)} onSetMode={onSetMode} onSetModel={onSetModel} listModels={listModels} />);
+    const view = render(<StatusBar state={state(over)} onOpenCost={vi.fn()} onSetMode={onSetMode} onSetModel={onSetModel} listModels={listModels} />);
     return { onSetMode, onSetModel, listModels, view };
   };
 
@@ -101,12 +79,34 @@ describe("StatusBar", () => {
     expect(nextCycleMode("bypass")).toBe("default");
   });
 
-  it("디렉터리·브랜치·비용($0.12, title에 누적)을 보인다", () => {
+  it("디렉터리·브랜치를 보인다", () => {
     setup();
     expect(screen.getByText("~/b")).toBeTruthy();
     expect(screen.getByText("main")).toBeTruthy();
-    const cost = screen.getByText("$0.12");
-    expect(cost.getAttribute("title")).toContain("$12.3456");
+  });
+
+  it("formatApproxUsd는 ≈ $와 소수 둘째 자리", () => {
+    expect(formatApproxUsd(0.4249)).toBe("≈ $0.42");
+    expect(formatApproxUsd(3.1)).toBe("≈ $3.10");
+    expect(formatApproxUsd(0)).toBe("≈ $0.00");
+    expect(formatApproxUsd(-1)).toBe("≈ -$1.00");
+    expect(formatApproxUsd(-0.004)).toBe("≈ $0.00");
+  });
+
+  it("비용 요약을 받기 전에는 ≈ $0.00 ▸", () => {
+    setup();
+    expect(screen.getByTestId("status-cost").textContent).toBe("≈ $0.00 ▸");
+  });
+
+  it("세션 금액과 오늘·잔액 툴팁을 보이고 누르면 비용 탭을 연다", () => {
+    const onOpenCost = vi.fn();
+    render(<StatusBar state={state()} cost={{ sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 }} onOpenCost={onOpenCost}
+      onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={vi.fn().mockResolvedValue([])} />);
+    const button = screen.getByTestId("status-cost");
+    expect(button.textContent).toBe("≈ $0.42 ▸");
+    expect(button.getAttribute("title")).toBe("오늘 ≈ $3.10 · 잔액 ≈ $81.20");
+    fireEvent.click(button);
+    expect(onOpenCost).toHaveBeenCalledTimes(1);
   });
 
   it("모드 목록에 bypass가 없고 고르면 알린다", () => {
@@ -141,7 +141,7 @@ describe("StatusBar", () => {
   it("늦게 온 옛 응답이 새 결과를 덮지 않는다", async () => {
     const resolvers: Array<(models: { id: string; label: string }[]) => void> = [];
     const listModels = vi.fn(() => new Promise<{ id: string; label: string }[]>((resolve) => { resolvers.push(resolve); }));
-    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={listModels} />);
+    render(<StatusBar state={state()} onOpenCost={vi.fn()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={listModels} />);
     const button = screen.getByTestId("model-button");
     fireEvent.click(button); // 열기 (요청 1)
     fireEvent.click(button); // 닫기
@@ -155,12 +155,12 @@ describe("StatusBar", () => {
 
   it("목록을 불러오지 못하면 실패 문구, 비면 빈 목록 문구", async () => {
     const failing = vi.fn().mockRejectedValue(new Error("x"));
-    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={failing} />);
+    render(<StatusBar state={state()} onOpenCost={vi.fn()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={failing} />);
     fireEvent.click(screen.getByTestId("model-button"));
     expect(await screen.findByText("모델 목록을 불러오지 못했어요")).toBeTruthy();
     cleanup();
     const empty = vi.fn().mockResolvedValue([]);
-    render(<StatusBar state={state()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={empty} />);
+    render(<StatusBar state={state()} onOpenCost={vi.fn()} onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={empty} />);
     fireEvent.click(screen.getByTestId("model-button"));
     expect(await screen.findByText("고를 수 있는 모델이 없어요")).toBeTruthy();
   });

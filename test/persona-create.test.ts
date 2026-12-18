@@ -234,7 +234,7 @@ describe("createPersona", () => {
   }
 
   function deps(queries: Pick<FakeQueries, "runner" | "modelClient">): PersonaCreateDeps {
-    return { runner: queries.runner, modelClient: queries.modelClient, onCost: (usd) => costs.push(usd), clock: () => new Date("2026-11-06T00:00:00.000Z"), dir };
+    return { runner: queries.runner, modelClient: queries.modelClient, onResearchCost: (_models, usd) => costs.push(usd), clock: () => new Date("2026-11-06T00:00:00.000Z"), dir };
   }
 
   async function savedProfile(name: string): Promise<unknown> {
@@ -263,7 +263,7 @@ describe("createPersona", () => {
     expect(queries.research).toHaveLength(0);
     // 한 schema에 합치면 API가 문법이 너무 크다고 거부하므로 방향별 성향과 반응을 따로 묻는다.
     expect(queries.generation).toHaveLength(2);
-    expect(queries.generation[0]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096 });
+    expect(queries.generation[0]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096, purpose: "personaGenerate" });
     expect(queries.generation[0]!.schema).toMatchObject({ required: ["directions"] });
     expect(queries.generation[1]).toMatchObject({ model: "claude-opus-5-5", maxTokens: 4096 });
     expect(queries.generation[1]!.schema).toMatchObject({ required: ["reactions"] });
@@ -274,7 +274,7 @@ describe("createPersona", () => {
     expect(validateProfile(saved).ok).toBe(true);
     expect((saved as PersonaProfile).displayName).toBe("라피");
     expect(printed).toContain(`인격 'rapi'을(를) 저장했습니다: ${join(dir, "rapi.json")}`);
-    expect(costs).toEqual([0.02, 0.02]);
+    expect(costs).toEqual([]);
   });
 
   it("캐릭터 이름을 주면 격리된 조사 세션으로 초안을 만들고 설문 첫 선택지에 조사 결과를 둔다", async () => {
@@ -332,7 +332,7 @@ describe("createPersona", () => {
     await createPersona("naruto", io(ask), deps(queries));
     expect(asked.find((question) => question.header === "조사 실패")?.question).toContain("예산 초과");
     expect(queries.research[0]).toMatchObject({ interrupts: 1, closes: 1 });
-    expect(costs).toEqual([0.6, 0.02, 0.02]);
+    expect(costs).toEqual([0.6]);
     expect(validateProfile(await savedProfile("naruto")).ok).toBe(true);
   });
 
@@ -577,7 +577,7 @@ describe("createPersona", () => {
     const { ask } = scriptedAsk({ "참고 자료": "없음", ...SURVEY_ANSWERS, 확인: ["다시 생성", "저장"] });
     await createPersona("rapi", io(ask), deps(queries));
     expect(queries.generation).toHaveLength(4);
-    expect(costs).toEqual([0.02, 0.02, 0.02, 0.02]);
+    expect(costs).toEqual([]);
   });
 
   it("생성 반응이 범위를 넘으면 ±40 정수로 맞춰 저장한다", async () => {
@@ -598,7 +598,7 @@ describe("createPersona", () => {
     await createPersona("rapi", io(ask), deps(queries));
     const failed = asked.find((question) => question.header === "생성 실패");
     expect(failed?.question).toContain("출력 길이 한도 초과");
-    expect(costs).toEqual([0.04, 0.02, 0.02]);
+    expect(costs).toEqual([]);
   });
 
   it("조사 중 중단하면 만들기를 취소하고 세션을 닫는다", async () => {

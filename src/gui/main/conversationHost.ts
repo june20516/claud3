@@ -1,5 +1,7 @@
 // 대화 호스트: 창 하나의 대화(openConversation)와 화면(IPC 메시지)을 잇는다. Electron을 모른다.
 // 화면으로는 post로 메시지를 보내고, 화면의 호출은 메서드로 받는다(IPC 핸들러는 창 쪽이 건다).
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Conversation, openConversation } from "../../app/conversation.js";
 import type { AppServices } from "../../app/services.js";
 import { BUSY_MESSAGE, parseInput, runCommand, startSession } from "../../commands.js";
@@ -10,10 +12,10 @@ import { createActionLineTracker } from "../../persona/actions.js";
 import { personaColor, personaDisplay, type PersonaDisplay } from "../../persona/display.js";
 import { faceFor } from "../../persona/face.js";
 import { readMood } from "../../persona/mood.js";
-import { addUsage } from "../../usageStore.js";
 import { resolvePermissionMode } from "../../userConfig.js";
 import type { WorkspaceInfo } from "../../workspaceInfo.js";
-import type { MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
+import type { UsageCall } from "../../usageLog.js";
+import type { CostBrief, MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
 import { runPersonaCreate, standalonePersonaCreator, type PersonaCreator } from "./personaCreate.js";
 import { createRequestBridge } from "./requestBridge.js";
 
@@ -26,6 +28,8 @@ export interface ConversationHostDeps {
   /** 테스트 주입 */
   open: typeof openConversation;
   readWorkspace(): Promise<WorkspaceInfo>;
+  /** 파일 접근의 루트와 같은 프로젝트 루트(findProjectRoot). 화면의 파일 트리·상대 경로 기준 */
+  projectRoot(): Promise<string>;
   showThinking(): boolean;
   /** 세션을 바꾸는 명령·시트 동작은 창 쪽이 처리한다 */
   actions: {
@@ -35,6 +39,11 @@ export interface ConversationHostDeps {
   };
   /** 테스트 주입. 대화가 없을 때(열지 못함) `/persona-create`가 쓰는 생성 흐름. 없으면 공용 기능으로 만든다 */
   createPersona?: PersonaCreator;
+  /** 비용 요약(main의 프로세스 하나짜리 비용 읽기)과 호출 기록 알림 구독(`onUsageCall`) */
+  cost: {
+    brief(sessionId: string | undefined): Promise<CostBrief>;
+    subscribe(listener: (call: UsageCall) => void): () => void;
+  };
   /** 권한·질문 요청 id. main이 들고 넘겨 같은 창에서 호스트를 바꿔도 id가 이어진다(화면은 같은 id를 버린다) */
   nextRequestId(): number;
 }
@@ -59,6 +68,8 @@ export interface ConversationHost {
   setModel(model: string): Promise<void>;
   /** 대화를 열기 전이면 빈 목록 */
   listModels(): Promise<ModelOption[]>;
+  /** 지금 세션의 비용 요약을 바로 보낸다(시작 잔액을 바꿨을 때 등). 읽기 실패는 경고 한 번 */
+  postCostSummary(): Promise<void>;
   /** 남은 권한 요청은 "deny", 질문은 undefined로 끝내고 대화를 닫는다 */
   close(): Promise<void>;
   readonly sessionId: string | undefined;
@@ -72,7 +83,9 @@ export interface ConversationHost {
 
 export const CONNECT_FAILED_MESSAGE = "연결하지 못했어요. 첫 메시지를 보낼 때 다시 연결합니다";
 export const RECONNECT_FAILED_MESSAGE = "연결하지 못했어요. 메시지를 보내지 않았습니다";
-export const USAGE_RECORD_FAILED_MESSAGE = "사용량을 기록하지 못했습니다";
+export const COST_SUMMARY_FAILED_MESSAGE = "비용 요약을 읽지 못했습니다";
+/** 호출 기록 알림을 모아 비용 요약을 보내는 간격. 첫 알림부터 이만큼 뒤에 한 번 보낸다 */
+export const COST_SUMMARY_DELAY_MS = 1000;
 export const HISTORY_RELOAD_FAILED_MESSAGE = "이전 대화를 다시 읽지 못했어요";
 /** 대기 중인 관계 단계 제안이 있으면 시작 뒤 돌리는 명령(터미널 시작 명령과 같다) */
 const RELATIONSHIP_REVIEW_COMMAND = "/relationship review";
@@ -93,7 +106,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let phase: ScreenPhase = "loading";
   let errorMessage: string | undefined;
   let workspace: WorkspaceInfo | undefined;
-  let totalCostUsd = 0;
+  let projectRoot: string | undefined;
   let latestAction: string | undefined;
   let lastModel: string | undefined;
   /** 시작 질문이 끝났는지. 그 전의 입력은 받지 않는다(화면도 입력창을 막는다) */
@@ -110,6 +123,8 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   /** 교체가 진행되는 동안 사용자가 보낸 말. 교체가 끝나 reset을 보낼 때 새 대화에 남도록 함께 싣는다 */
   let sentWhileReplacing: string[] | undefined;
   let replacing = 0;
+  let costTimer: ReturnType<typeof setTimeout> | undefined;
+  let costWarned = false;
 
   const prompter = requests.prompter;
   const askerFor = requests.askerFor;
@@ -142,10 +157,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       windowId: deps.windowId,
       cwd,
       cwdLabel: workspace?.directory ?? cwd,
+      ...(projectRoot === undefined ? {} : { projectRoot }),
       persona: display(),
       mode: session?.currentPermissionMode ?? initialMode,
-      sessionCostUsd: session?.totalCostUsd ?? 0,
-      totalCostUsd,
       phase,
       migrating: services.migration.inProgress(),
       busy: session?.isBusy ?? false,
@@ -168,6 +182,15 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     postState();
   }
 
+  /** 한 번만 읽는다. 읽지 못하면 비워 두고 화면이 cwd로 대체한다 */
+  async function readProjectRoot(): Promise<void> {
+    try {
+      projectRoot = await deps.projectRoot();
+    } catch {
+      projectRoot = undefined;
+    }
+  }
+
   async function refreshWorkspace(): Promise<void> {
     try {
       workspace = await deps.readWorkspace();
@@ -182,20 +205,50 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     postPersona();
   }
 
-  /** 턴 비용을 누적 사용량에 더하고 브랜치를 다시 읽은 뒤 상태를 보낸다 */
-  async function afterTurn(costUsd: number): Promise<void> {
+  async function postCostSummary(): Promise<void> {
+    if (closed) return;
     try {
-      // 기록 응답 순서가 바뀌어도 누적 비용이 옛 값으로 되돌아가지 않게 더 클 때만 바꾼다.
-      totalCostUsd = Math.max(totalCostUsd, (await addUsage(costUsd, services.configDir)).spentUsd);
+      const cost = await deps.cost.brief(conversation?.session.sessionId);
+      postOpen({ channel: "cost:summary", cost });
     } catch (error) {
-      warn(`${USAGE_RECORD_FAILED_MESSAGE}: ${errorText(error)}`);
+      if (costWarned) return;
+      costWarned = true;
+      warn(`${COST_SUMMARY_FAILED_MESSAGE}: ${errorText(error)}`);
     }
-    await refreshWorkspace();
+  }
+
+  // 이 창 세션의 줄과 세션 밖 줄(오늘·잔액이 바뀐다)만 모아, 첫 알림부터 1초 뒤 한 번 보낸다
+  const unsubscribeUsage = deps.cost.subscribe((call) => {
+    if (closed) return;
+    if (call.sessionId !== undefined && call.sessionId !== conversation?.session.sessionId) return;
+    costTimer ??= setTimeout(() => {
+      costTimer = undefined;
+      void postCostSummary();
+    }, COST_SUMMARY_DELAY_MS);
+  });
+
+  /** 앱 코어의 턴 기록이 끝난 뒤 비용 요약을 보내고, 브랜치를 다시 읽어 상태를 보낸다 */
+  // 같은 턴의 기록 알림(1초 타이머)과 여기서 한 번 더 보낼 수 있다. 값이 같아 의도한 중복이다
+  async function afterTurn(): Promise<void> {
+    const opened = conversation;
+    await Promise.all([
+      opened?.usageAfterTurn().then(postCostSummary, () => undefined),
+      refreshWorkspace(),
+    ]);
     if (!closed) postState();
+  }
+
+  /** 새 파일을 만드는 Write면 그 tool_start보다 먼저 tool:created를 보낸다(동기 확인이라 순서가 지켜진다) */
+  function noteCreated(event: HarnessEvent): void {
+    if (event.type !== "tool_start" || event.name !== "Write") return;
+    const filePath = event.input.file_path;
+    if (typeof filePath !== "string" || filePath === "") return;
+    if (!existsSync(resolve(cwd, filePath))) post({ channel: "tool:created", toolUseId: event.toolUseId });
   }
 
   function handleEvent(event: HarnessEvent): void {
     if (closed) return;
+    noteCreated(event);
     post({ channel: "session:event", event });
     switch (event.type) {
       case "text_delta":
@@ -205,7 +258,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       case "turn_result":
         noteAction(tracker.end());
         postState();
-        void afterTurn(event.costUsd);
+        void afterTurn();
         return;
       case "permission_mode":
         postState();
@@ -317,7 +370,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       return;
     }
     const create =
-      conversation?.commandContext.createPersona ?? deps.createPersona ?? standalonePersonaCreator(services, warn);
+      conversation?.commandContext.createPersona ?? deps.createPersona ?? standalonePersonaCreator(services);
     try {
       await runPersonaCreate(argument, { ask: askerFor("command"), print, signal: closing.signal }, create);
     } finally {
@@ -383,12 +436,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       void services.migration.done.then(() => {
         if (!closed) postState();
       });
-      try {
-        totalCostUsd = (await opened.commandContext.readUsage()).spentUsd;
-      } catch {
-        // 누적 비용은 첫 턴 뒤에 다시 읽는다.
-      }
-      await refreshWorkspace();
+      await Promise.all([refreshWorkspace(), readProjectRoot()]);
       if (closed) return;
       postPersona();
       setPhase("startup");
@@ -404,6 +452,8 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         },
       });
       if (closed) return;
+      // conversation:reset으로 화면이 비용 요약을 비웠다. 세션 id가 정해졌으니 그 세션 합계를 다시 보낸다
+      void postCostSummary();
       setPhase(opened.session.hasRecord || sentInput ? "chat" : "empty");
       // 터미널 chooseStartupCommand와 같다: 답할 사람이 있고(GUI는 늘) 대기 제안이 있으면 검토를 띄운다.
       // 터미널의 시작 /resume 고르기에 해당하는 것은 GUI에 없다(resume id로 여는 것은 미루지 않는다).
@@ -417,6 +467,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       // 기다리던 요청을 id 순서대로 다시 보낸다.
       requests.resend();
       void resendHistory();
+      void postCostSummary();
     },
 
     send,
@@ -501,13 +552,20 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         // 교체 중 보낸 말은 비우기·history가 끝난 뒤 새 대화에 다시 그린다
         if (sent.length > 0) postOpen({ channel: "conversation:resent", texts: sent });
         setPhase(session.hasRecord || sentInput ? "chat" : "empty");
+        // 세션이 바뀌어 이 세션 합계도 바뀐다
+        void postCostSummary();
       }
       return replaced;
     },
 
+    postCostSummary,
+
     async close() {
       if (closed) return;
       closed = true;
+      if (costTimer !== undefined) clearTimeout(costTimer);
+      costTimer = undefined;
+      unsubscribeUsage();
       closing.abort();
       unsubscribePersona?.();
       requests.close();

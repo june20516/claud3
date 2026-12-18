@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,11 +9,12 @@ import type { PermissionDecision, UserQuestionAnswers } from "../src/harness/pro
 import type { Runner } from "../src/harness/runner.js";
 import type { HarnessSession } from "../src/harness/session.js";
 import { createConversationHost, type ConversationHostDeps } from "../src/gui/main/conversationHost.js";
-import { isMainToRenderer, type MainToRenderer, type ScreenPhase } from "../src/gui/shared/ipc.js";
+import { isMainToRenderer, type CostBrief, type MainToRenderer, type ScreenPhase } from "../src/gui/shared/ipc.js";
 import { initialMood, readMood } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import type { PersonaSnapshot } from "../src/persona/runtime.js";
 import type { StartupIo } from "../src/ui/runOptions.js";
+import type { UsageCall } from "../src/usageLog.js";
 import { addUsage, readUsage } from "../src/usageStore.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
@@ -136,6 +137,8 @@ function fakeConversation(configDir: string, options: FakeOptions = {}) {
       calls.push("beforeStart");
       await options.beforeStart?.(io);
     },
+    // 앱 코어는 턴 기록 뒤의 사용량을 돌려준다. 시험은 같은 앱 설정 폴더를 그대로 읽는다.
+    usageAfterTurn: () => readUsage(configDir),
     pendingProposal: options.pendingProposal ?? false,
     bindGrowthAsker,
     close,
@@ -157,6 +160,23 @@ async function setup(options: FakeOptions = {}) {
     openSession: vi.fn(async (_id: string, _inNewWindow: boolean) => undefined),
     openSessionSheet: vi.fn(),
   };
+  const usageListeners = new Set<(call: UsageCall) => void>();
+  const cost = {
+    brief: vi.fn(async (sessionId: string | undefined): Promise<CostBrief> => ({
+      sessionUsd: sessionId === undefined ? 0 : 0.42,
+      todayUsd: 3.1,
+      remainingUsd: 81.2,
+    })),
+    subscribe: (listener: (call: UsageCall) => void) => {
+      usageListeners.add(listener);
+      return () => {
+        usageListeners.delete(listener);
+      };
+    },
+  };
+  const recordUsage = (call: Partial<UsageCall> = {}): void => {
+    for (const listener of usageListeners) listener({ at: new Date().toISOString(), kind: "turn", models: {}, usd: 0.1, ...call });
+  };
   const deps: ConversationHostDeps = {
     windowId: 7,
     cwd: "/work/proj",
@@ -172,8 +192,11 @@ async function setup(options: FakeOptions = {}) {
       return { ok: true, conversation: fake.conversation };
     },
     readWorkspace: async () => ({ directory: "~/proj", branch: "main" }),
+    // 파일 접근과 같은 findProjectRoot 결과(시험은 cwd 위 폴더)
+    projectRoot: async () => "/work",
     showThinking: () => true,
     actions,
+    cost,
     // main이 창마다 들고 새 호스트에 넘기는 요청 id 카운터
     nextRequestId: (() => {
       let seq = 0;
@@ -189,7 +212,7 @@ async function setup(options: FakeOptions = {}) {
     messages.flatMap((message) => (message.channel === "window:state" ? [message.state.phase] : []));
   const of = <C extends MainToRenderer["channel"]>(channel: C): Extract<MainToRenderer, { channel: C }>[] =>
     messages.filter((message): message is Extract<MainToRenderer, { channel: C }> => message.channel === channel);
-  return { host, fake, messages, params, phases, of, actions, deps };
+  return { host, fake, messages, params, phases, of, actions, deps, cost, recordUsage, usageListeners };
 }
 
 describe("createConversationHost", () => {
@@ -212,8 +235,20 @@ describe("createConversationHost", () => {
     expect(ctx.host.openFailed).toBe(false);
     expect(ctx.params().persona).toBe("rapi");
     const state = ctx.of("window:state").at(-1)?.state;
-    expect(state).toMatchObject({ windowId: 7, cwd: "/work/proj", cwdLabel: "~/proj", branch: "main", model: "claude-test", totalCostUsd: 1.5 });
+    expect(state).toMatchObject({ windowId: 7, cwd: "/work/proj", cwdLabel: "~/proj", branch: "main", model: "claude-test" });
     expect(state?.persona.name).toBe("rapi");
+  });
+
+  it("window:state에 프로젝트 루트(projectRoot)를 싣고, 읽지 못하면 싣지 않는다(화면은 cwd로 대체)", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    expect(ctx.of("window:state").at(-1)?.state.projectRoot).toBe("/work");
+    const failing = createConversationHost({ ...ctx.deps, projectRoot: async () => { throw new Error("x"); } });
+    const before = ctx.of("window:state").length;
+    await failing.start();
+    const states = ctx.of("window:state").slice(before);
+    expect(states.length).toBeGreaterThan(0);
+    expect(states.every((message) => message.state.projectRoot === undefined)).toBe(true);
   });
 
   it("성장 질문 창을 묶는다(source ask_user)", async () => {
@@ -536,13 +571,15 @@ describe("createConversationHost", () => {
     expect(ctx.of("session:event").map((message) => message.event.type)).toEqual(["text_delta", "text_delta"]);
   });
 
-  it("permission_mode·turn_result 때 window:state를 보낸다", async () => {
+  it("permission_mode·turn_result 때 window:state를 보낸다. 사용량은 호스트가 더하지 않는다", async () => {
     const ctx = await setup();
     await ctx.host.start();
     const before = ctx.of("window:state").length;
     ctx.fake.state.mode = "plan";
     ctx.fake.emit({ type: "permission_mode", mode: "plan" });
     expect(ctx.of("window:state").at(-1)?.state.mode).toBe("plan");
+    // 턴 금액은 앱 코어가 기록한다(여기서는 같은 사용량 파일에 한 번 더한 것으로 흉내 낸다)
+    await addUsage(0.25, ctx.deps.services.configDir);
     ctx.fake.emit({
       type: "turn_result",
       usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
@@ -552,8 +589,8 @@ describe("createConversationHost", () => {
       isError: false,
     });
     await vi.waitFor(() => expect(ctx.of("window:state").length).toBeGreaterThan(before + 1));
-    // 시작 때 읽은 1.5에 이번 턴 0.25가 같은 사용량 파일에 더해진다
-    await vi.waitFor(() => expect(ctx.of("window:state").at(-1)?.state.totalCostUsd).toBeCloseTo(1.75));
+    // 시작 때 읽은 1.5에 이번 턴 0.25가 같은 사용량 파일에 더해진다. 호스트가 다시 더했다면 2.0이 된다
+    expect((await readUsage(ctx.deps.services.configDir)).spentUsd).toBeCloseTo(1.75);
   });
 
   it("대화를 열지 못하면 phase error와 이유를 보낸다", async () => {
@@ -730,5 +767,127 @@ describe("createConversationHost", () => {
     expect(ctx.host.hasRecord).toBe(false);
     await ctx.host.start();
     expect(ctx.host.hasRecord).toBe(true);
+  });
+});
+
+describe("생성물 판정", () => {
+  function writeEvent(toolUseId: string, filePath: string): HarnessEvent {
+    return { type: "tool_start", toolUseId, name: "Write", summary: filePath, input: { file_path: filePath, content: "x" } };
+  }
+
+  it("새 파일 Write면 tool:created가 session:event보다 먼저", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const dir = tempDir("host-created-");
+    ctx.fake.emit(writeEvent("t1", join(dir, "new.ts")));
+    // 상대 경로는 cwd(/work/proj) 기준이라 없는 파일이다
+    ctx.fake.emit(writeEvent("t2", "src/new.ts"));
+    const channels = ctx.messages
+      .filter((message) => message.channel === "tool:created" || message.channel === "session:event")
+      .map((message) => (message.channel === "tool:created" ? `created:${message.toolUseId}` : `event:${message.channel === "session:event" && message.event.type === "tool_start" ? message.event.toolUseId : "-"}`));
+    expect(channels.filter((name) => name !== "event:-")).toEqual(["created:t1", "event:t1", "created:t2", "event:t2"]);
+  });
+
+  it("있는 파일 Write면 tool:created 없음", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const dir = tempDir("host-created-");
+    const existing = join(dir, "old.ts");
+    writeFileSync(existing, "old");
+    ctx.fake.emit(writeEvent("t1", existing));
+    // Write가 아니거나 경로가 없으면 판정하지 않는다
+    ctx.fake.emit({ type: "tool_start", toolUseId: "t2", name: "Edit", summary: "", input: { file_path: join(dir, "x.ts") } });
+    ctx.fake.emit({ type: "tool_start", toolUseId: "t3", name: "Write", summary: "", input: {} });
+    expect(ctx.of("tool:created")).toEqual([]);
+    expect(ctx.of("session:event").filter((message) => message.event.type === "tool_start")).toHaveLength(3);
+  });
+});
+
+describe("비용 요약 알림", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("새 호스트가 start(resume)로 세션을 열면 그 세션 합계로 cost:summary를 보낸다(reset 뒤 상태 줄을 채움)", async () => {
+    const ctx = await setup();
+    await ctx.host.start("abc");
+    await vi.waitFor(() => expect(ctx.of("cost:summary").length).toBeGreaterThan(0));
+    const resetAt = ctx.messages.findIndex((message) => message.channel === "conversation:reset");
+    const summaryAt = ctx.messages.findIndex((message) => message.channel === "cost:summary");
+    expect(summaryAt).toBeGreaterThan(resetAt);
+    expect(ctx.cost.brief).toHaveBeenLastCalledWith("s1");
+    expect(ctx.of("cost:summary").at(-1)?.cost.sessionUsd).toBe(0.42);
+  });
+
+  it("세션 줄 기록 뒤 1초 안에 cost:summary 한 번", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    vi.useFakeTimers();
+    const before = ctx.of("cost:summary").length;
+    ctx.recordUsage({ sessionId: "s1" });
+    await vi.advanceTimersByTimeAsync(500);
+    ctx.recordUsage({ sessionId: "s1", kind: "persona" });
+    // 세션 밖 줄도 오늘·잔액이 바뀌므로 모은다
+    ctx.recordUsage({});
+    // 다른 창의 세션 줄은 무시한다
+    ctx.recordUsage({ sessionId: "other" });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(ctx.of("cost:summary")).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ctx.of("cost:summary")).toHaveLength(before + 1);
+    expect(ctx.of("cost:summary").at(-1)?.cost).toEqual({ sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 });
+    expect(ctx.cost.brief).toHaveBeenLastCalledWith("s1");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(ctx.of("cost:summary")).toHaveLength(before + 1);
+
+    ctx.recordUsage({ sessionId: "other" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(ctx.of("cost:summary")).toHaveLength(before + 1);
+  });
+
+  it("턴이 끝나면 턴 기록을 기다린 뒤 cost:summary를 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    let finishRecord = (): void => undefined;
+    const recorded = new Promise<void>((resolve) => (finishRecord = resolve));
+    ctx.fake.conversation.usageAfterTurn = async () => {
+      await recorded;
+      return readUsage(ctx.deps.services.configDir);
+    };
+    const before = ctx.of("cost:summary").length;
+    ctx.fake.emit({ type: "turn_result", costUsd: 0.1, totalCostUsd: 0.1, model: "claude-test", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, isError: false });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(ctx.of("cost:summary")).toHaveLength(before);
+    finishRecord();
+    await vi.waitFor(() => expect(ctx.of("cost:summary")).toHaveLength(before + 1));
+  });
+
+  it("닫으면 타이머와 구독을 정리한다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    vi.useFakeTimers();
+    const before = ctx.of("cost:summary").length;
+    ctx.recordUsage({ sessionId: "s1" });
+    await ctx.host.close();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(ctx.of("cost:summary")).toHaveLength(before);
+    expect(ctx.usageListeners.size).toBe(0);
+  });
+
+  it("화면이 다시 구독하거나 세션을 바꾸면 cost:summary를 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const before = ctx.of("cost:summary").length;
+    ctx.host.ready();
+    await vi.waitFor(() => expect(ctx.of("cost:summary")).toHaveLength(before + 1));
+    await ctx.host.replaceSession();
+    await vi.waitFor(() => expect(ctx.of("cost:summary")).toHaveLength(before + 2));
+  });
+
+  it("postCostSummary는 지금 세션의 요약을 바로 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    await ctx.host.postCostSummary();
+    expect(ctx.of("cost:summary").at(-1)?.cost.sessionUsd).toBe(0.42);
   });
 });

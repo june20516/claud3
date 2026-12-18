@@ -7,7 +7,6 @@ import type { AppServices } from "../../app/services.js";
 import { parseInput } from "../../commands.js";
 import type { UserQuestionAnswers } from "../../harness/prompts.js";
 import type { PersonaCreateIo } from "../../persona/create.js";
-import { recordUsageInBackground } from "../../usageStore.js";
 import type { MainToRenderer } from "../shared/ipc.js";
 import { createRequestBridge } from "./requestBridge.js";
 
@@ -38,13 +37,14 @@ export async function runPersonaCreate(argument: string, io: PersonaCreateIo, cr
 }
 
 /** 대화 없이 공용 기능만으로 만드는 인격 만들기(조사 실행기·ModelClient는 공용 기능의 것) */
-export function standalonePersonaCreator(services: AppServices, warn: (message: string) => void): PersonaCreator {
+export function standalonePersonaCreator(services: AppServices): PersonaCreator {
   // 조사 실행기는 만들 때마다 새로 연다(대화가 없으니 묶어 둘 대화가 없다)
   return (name, io) =>
     personaCreator({
       runner: services.researchRunner(),
-      modelClient: services.modelClient,
-      onCost: (usd) => void recordUsageInBackground(usd, warn, services.configDir),
+      modelClient: services.modelClientFor(() => undefined),
+      recordResearch: (models, usd) =>
+        services.recordCall({ at: new Date().toISOString(), kind: "personaResearch", models, usd }),
       personasDir: join(services.configDir, "personas"),
     })(name, io);
 }
@@ -79,7 +79,7 @@ export function createStartCommands(deps: StartCommandsDeps): StartCommands {
   const warn = (text: string): void => deps.post({ channel: "notice", text, level: "warn" });
 
   async function run(argument: string, services: AppServices): Promise<void> {
-    const create = deps.createPersona ?? standalonePersonaCreator(services, warn);
+    const create = deps.createPersona ?? standalonePersonaCreator(services);
     try {
       await runPersonaCreate(argument, { ask: bridge.askerFor("command"), print, signal: closing.signal }, create);
     } catch (error) {

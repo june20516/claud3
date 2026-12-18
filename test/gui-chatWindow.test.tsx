@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HarnessEvent } from "../src/harness/events.js";
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
-import type { AppApi, MainToRenderer, PersonaCard, WindowState } from "../src/gui/shared/ipc.js";
+import { DEFAULT_PANELS, type AppApi, type MainToRenderer, type PersonaCard, type WindowState } from "../src/gui/shared/ipc.js";
 
 afterEach(cleanup);
 
@@ -14,8 +14,6 @@ const baseState: WindowState = {
   cwdLabel: "~/p",
   persona: { name: "a", displayName: "에이", summary: "", color: "#123", face: "(^_^)" },
   mode: "default",
-  sessionCostUsd: 0,
-  totalCostUsd: 0,
   phase: "chat",
   migrating: false,
   busy: false,
@@ -70,6 +68,13 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     setPanels: track("setPanels", undefined),
     findInPage: track("findInPage", undefined),
     stopFindInPage: track("stopFindInPage", undefined),
+    listDir: track("listDir", { entries: [], more: 0 }),
+    readFile: track("readFile", { kind: "error", reason: "unreadable" }),
+    openPath: track("openPath", false),
+    revealPath: track("revealPath", false),
+    pathsExist: track("pathsExist", []),
+    costDetail: track("costDetail", { sessionUsd: 0, todayUsd: 0, monthUsd: 0, startingCreditUsd: 0, remainingUsd: 0, rows: [], readFailed: false }),
+    setStartingCredit: track("setStartingCredit", { ok: true }),
     pathForFile: () => "",
     ...overrides,
   };
@@ -255,19 +260,45 @@ describe("ChatWindow", () => {
     api.emit({ channel: "persona:display", display: baseState.persona });
     api.emit({ channel: "ui:open", target: "togglePersonaPanel" });
     expect(api.setPanels).toHaveBeenCalledTimes(1);
-    expect(api.setPanels).toHaveBeenLastCalledWith({ personaWidth: 280, personaCollapsed: true });
+    expect(api.setPanels).toHaveBeenLastCalledWith({ ...DEFAULT_PANELS, personaCollapsed: true });
     const portrait = screen.getByTestId("persona-portrait");
-    // 접힌 초상화는 대화 스크롤 영역 안 맨 앞에 붙는다(sticky)
-    expect(screen.getByTestId("chat-scroll").firstElementChild).toBe(portrait);
+    // 접힌 초상화는 대화 스크롤 밖, 대화 영역 위에 떠 있다
+    expect(screen.getByTestId("chat-scroll").contains(portrait)).toBe(false);
+    expect(portrait.parentElement?.classList.contains("chat-main")).toBe(true);
     fireEvent.doubleClick(portrait);
     expect(api.setPanels).toHaveBeenCalledTimes(2);
-    expect(api.setPanels).toHaveBeenLastCalledWith({ personaWidth: 280, personaCollapsed: false });
+    expect(api.setPanels).toHaveBeenLastCalledWith({ ...DEFAULT_PANELS, personaCollapsed: false });
+  });
+
+  it("떠 있는 초상화를 옮기면 portrait 비율로 저장하고 Enter로 패널을 편다", () => {
+    // jsdom은 배치를 하지 않으므로 대화 영역 크기를 정해 둔다(초상화 크기는 0)
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    // 입력 영역은 대화 영역 위에서 500px 아래(초상화 아래 경계)
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return DOMRect.fromRect({ x: 0, y: this.classList.contains("chat-bottom") ? 500 : 0, width: 0, height: 0 });
+    });
+    try {
+      const api = setup();
+      api.emit({ channel: "persona:display", display: baseState.persona });
+      api.emit({ channel: "panels:state", panels: { ...DEFAULT_PANELS, personaCollapsed: true, portrait: { x: 0.25, y: 0.5 } } });
+      const portrait = screen.getByTestId("persona-portrait");
+      // ⇧← 는 왼쪽 가장자리 가운데 자리로
+      fireEvent.keyDown(portrait, { key: "ArrowLeft", shiftKey: true });
+      expect(api.setPanels).toHaveBeenLastCalledWith({ ...DEFAULT_PANELS, personaCollapsed: true, portrait: { x: 0, y: 0.5 } });
+      fireEvent.keyDown(portrait, { key: "Enter" });
+      expect(api.setPanels).toHaveBeenLastCalledWith({ ...DEFAULT_PANELS, personaCollapsed: false, portrait: { x: 0, y: 0.5 } });
+    } finally {
+      width.mockRestore();
+      height.mockRestore();
+      rect.mockRestore();
+    }
   });
 
   it("panels:state를 받으면 저장된 폭·접힘으로 그리고 setPanels는 부르지 않는다", () => {
     const api = setup();
     api.emit({ channel: "persona:display", display: baseState.persona });
-    api.emit({ channel: "panels:state", panels: { personaWidth: 320, personaCollapsed: true } });
+    api.emit({ channel: "panels:state", panels: { ...DEFAULT_PANELS, personaWidth: 320, personaCollapsed: true } });
     expect(screen.getByTestId("persona-portrait")).toBeTruthy();
     expect(api.setPanels).not.toHaveBeenCalled();
   });
@@ -281,7 +312,7 @@ describe("ChatWindow", () => {
     expect(api.setPanels).not.toHaveBeenCalled();
     fireEvent.mouseUp(window);
     expect(api.setPanels).toHaveBeenCalledTimes(1);
-    expect(api.setPanels).toHaveBeenCalledWith({ personaWidth: 320, personaCollapsed: false });
+    expect(api.setPanels).toHaveBeenCalledWith({ ...DEFAULT_PANELS, personaWidth: 320, personaCollapsed: false });
   });
 
   it("빈 화면의 새 인격 만들기는 명령 뒤 새로 생긴 인격으로 새 대화를 연다", async () => {
@@ -411,7 +442,7 @@ describe("ChatWindow", () => {
   it("접힌 초상화에도 혼잣말 말풍선을 보인다", () => {
     const api = setup();
     api.emit({ channel: "persona:display", display: baseState.persona });
-    api.emit({ channel: "panels:state", panels: { personaWidth: 280, personaCollapsed: true } });
+    api.emit({ channel: "panels:state", panels: { ...DEFAULT_PANELS, personaCollapsed: true } });
     event(api, { type: "thinking_delta", text: "고민 중" });
     expect(screen.getByTestId("monologue-bubble").textContent).toBe("고민 중");
   });

@@ -1,25 +1,19 @@
 import { isRecord } from "../../harness/guards.js";
 import { readJsonFile, writeFileAtomic } from "../../harness/store/jsonFile.js";
-import type { MainToRenderer } from "../shared/ipc.js";
+import { SIDE_TABS, defaultPanels, isFiniteNumber, isRatio, mergeSummaryBlocks, type MainToRenderer, type PanelsState } from "../shared/ipc.js";
 
 /** GUI만 쓰는 상태. 앱 설정 폴더의 `gui/state.json`에 저장한다(Electron을 모른다). */
 export interface AppState {
   recentProjects: { path: string; lastUsedAt: string; lastPersona?: string }[];
   lastPersona?: string;
-  panels: { personaWidth: number; personaCollapsed: boolean };
+  panels: PanelsState;
   windowBounds?: { x: number; y: number; width: number; height: number };
 }
 
 export const RECENT_PROJECT_LIMIT = 20;
 
-const DEFAULT_PERSONA_WIDTH = 280;
-
 function defaultState(): AppState {
-  return { recentProjects: [], panels: { personaWidth: DEFAULT_PERSONA_WIDTH, personaCollapsed: false } };
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
+  return { recentProjects: [], panels: defaultPanels() };
 }
 
 /** `unknown`을 AppState로 좁힌다. 항목 단위로 버리고 경고하며, 모르는 최상위 키는 버린다. */
@@ -50,6 +44,17 @@ export function parseAppState(raw: unknown, warn: (message: string) => void): Ap
   if (isRecord(raw.panels)) {
     if (isFiniteNumber(raw.panels.personaWidth) && raw.panels.personaWidth > 0) state.panels.personaWidth = raw.panels.personaWidth;
     if (typeof raw.panels.personaCollapsed === "boolean") state.panels.personaCollapsed = raw.panels.personaCollapsed;
+    const { sideWidth, sideCollapsed, sideTab, summaryBlocks, portrait } = raw.panels;
+    if (isFiniteNumber(sideWidth) && sideWidth > 0) state.panels.sideWidth = sideWidth;
+    else if (sideWidth !== undefined) warn("보조 패널 폭이 맞지 않아 기본값을 씁니다");
+    if (typeof sideCollapsed === "boolean") state.panels.sideCollapsed = sideCollapsed;
+    const tab = SIDE_TABS.find((known) => known === sideTab);
+    if (tab !== undefined) state.panels.sideTab = tab;
+    else if (sideTab !== undefined) warn("보조 패널 탭이 맞지 않아 기본값을 씁니다");
+    if (summaryBlocks !== undefined && !Array.isArray(summaryBlocks)) warn("요약 블록 목록이 맞지 않아 기본값을 씁니다");
+    state.panels.summaryBlocks = mergeSummaryBlocks(summaryBlocks);
+    if (isRecord(portrait) && isRatio(portrait.x) && isRatio(portrait.y)) state.panels.portrait = { x: portrait.x, y: portrait.y };
+    else if (portrait !== undefined) warn("초상화 위치가 맞지 않아 기본값을 씁니다");
   }
 
   const bounds = raw.windowBounds;

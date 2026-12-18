@@ -254,37 +254,29 @@ describe("createStageProposalModel", () => {
     request: null,
   };
 
-  it("Haiku·단계 서술 토큰 한도·schema로 부르고 성공 비용을 알린다", async () => {
+  it("Haiku·단계 서술 토큰 한도·schema로 부른다", async () => {
     const { client, requests } = fakeModelClient({ value: { text: "서술", evidence: ["a"] }, costUsd: 0.01 });
-    const costs: number[] = [];
-    const draft = await createStageProposalModel(client, (usd) => costs.push(usd))(input);
+    const draft = await createStageProposalModel(client)(input);
     expect(draft).toEqual({ text: "서술", evidence: ["a"] });
-    expect(costs).toEqual([0.01]);
     expect(requests[0]).toMatchObject({
       model: "claude-haiku-5-5",
       prompt: buildStageProposalPrompt(input),
       schema: STAGE_PROPOSAL_SCHEMA,
       maxTokens: 2048,
+      purpose: "stageProposal",
     });
     expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("실패한 호출의 비용도 알린다", async () => {
-    const { client } = fakeModelClient({ failure: "max_tokens", costUsd: 0.03 });
-    const costs: number[] = [];
-    await expect(createStageProposalModel(client, (usd) => costs.push(usd))(input)).rejects.toBeInstanceOf(ModelCallError);
-    expect(costs).toEqual([0.03]);
-  });
-
   it("해석할 수 없는 출력이면 던진다", async () => {
     const { client } = fakeModelClient({ value: { text: "" }, costUsd: 0 });
-    await expect(createStageProposalModel(client, () => {})(input)).rejects.toThrow("단계 서술 형식이 맞지 않습니다");
+    await expect(createStageProposalModel(client)(input)).rejects.toThrow("단계 서술 형식이 맞지 않습니다");
   });
 
   it("넘긴 signal이 abort되면 호출을 abort한다", async () => {
     const { client, requests } = hangingModelClient();
     const outer = new AbortController();
-    void createStageProposalModel(client, () => {})(input, outer.signal);
+    void createStageProposalModel(client)(input, outer.signal);
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0]!.signal?.aborted).toBe(false);
     outer.abort();
@@ -295,14 +287,14 @@ describe("createStageProposalModel", () => {
     const { client, requests } = fakeModelClient({ value: { text: "서술", evidence: [] }, costUsd: 0 });
     const outer = new AbortController();
     outer.abort();
-    await createStageProposalModel(client, () => {})(input, outer.signal).catch(() => undefined);
+    await createStageProposalModel(client)(input, outer.signal).catch(() => undefined);
     expect(requests[0]!.signal?.aborted).toBe(true);
   });
 
   it("시간 제한이 지나면 abort한다", async () => {
     vi.useFakeTimers();
     const { client, requests } = hangingModelClient();
-    void createStageProposalModel(client, () => {})(input);
+    void createStageProposalModel(client)(input);
     await vi.advanceTimersByTimeAsync(PROPOSAL_TIMEOUT_MS - 1);
     expect(requests[0]!.signal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);

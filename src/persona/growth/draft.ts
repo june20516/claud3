@@ -1,4 +1,3 @@
-import { ModelCallError } from "../../harness/model/client.js";
 import type { ModelClient } from "../../harness/model/client.js";
 import { isRecord } from "../guards.js";
 import type { Experience } from "../memory/experience.js";
@@ -207,12 +206,8 @@ export type GrowthDraftModel = (input: GrowthDraftInput, signal?: AbortSignal) =
 
 /**
  * Haiku 구조화 호출. PROPOSAL_TIMEOUT_MS가 지나거나 signal이 abort되면 중단한다.
- * 비용은 성공·실패 모두 알린다.
  */
-export function createGrowthDraftModel(
-  modelClient: ModelClient,
-  onCost: (usd: number) => void,
-): GrowthDraftModel {
+export function createGrowthDraftModel(modelClient: ModelClient): GrowthDraftModel {
   return async (input, signal) => {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
@@ -225,14 +220,13 @@ export function createGrowthDraftModel(
         prompt: buildGrowthDraftPrompt(input),
         schema: GROWTH_DRAFT_SCHEMA,
         maxTokens: PROPOSAL_MAX_TOKENS,
+        purpose: "growthDraft",
         signal: abortController.signal,
       });
-      onCost(result.costUsd);
       const draft = parseGrowthDraft(result.value);
       if (draft === undefined) throw new Error("성장 초안 형식이 맞지 않습니다");
       return draft;
     } catch (error) {
-      if (error instanceof ModelCallError) onCost(error.costUsd);
       throw error;
     } finally {
       clearTimeout(timer);

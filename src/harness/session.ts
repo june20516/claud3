@@ -834,6 +834,7 @@ export class HarnessSession {
       totalCostUsd: this.accumulatedCostUsd,
       isError: event.isError,
       ...(event.errorMessage === undefined ? {} : { errorMessage: event.errorMessage }),
+      ...(event.usageByModel === undefined ? {} : { usageByModel: event.usageByModel }),
     });
     if (event.isError) {
       this.fireHook({

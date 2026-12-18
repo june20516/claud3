@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { editDiff } from "../../../diffModel.js";
 import { t } from "../messages.js";
+import { OpenSideContext } from "../side/layout.js";
 import { DiffView } from "./DiffView.js";
 import { groupLabel } from "./state.js";
 import type { ToolView } from "./state.js";
@@ -14,18 +15,28 @@ function statusLabel(status: ToolView["status"]): string {
 function ToolRow({ tool }: { tool: ToolView }) {
   const [open, setOpen] = useState(false);
   const diff = editDiff(tool.name, tool.input);
+  const openSide = useContext(OpenSideContext);
   return (
     <div className="tool">
-      <button type="button" className={`tool-line ${tool.status}`} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="tool-name">{tool.name}</span>
-        <span className="tool-target">{tool.summary}</span>
-        {diff === undefined ? null : (
-          <span className="tool-diff-count">{t("diffAdded", { added: diff.added, removed: diff.removed })}</span>
-        )}
-        <span className="tool-status" role="img" aria-label={statusLabel(tool.status)}>
-          {STATUS_MARK[tool.status]}
-        </span>
-      </button>
+      <div className="tool-row">
+        <button type="button" className={`tool-line ${tool.status}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className="tool-name">{tool.name}</span>
+          <span className="tool-target">{tool.summary}</span>
+          {diff === undefined ? null : (
+            <span className="tool-diff-count">{t("diffAdded", { added: diff.added, removed: diff.removed })}</span>
+          )}
+          <span className="tool-status" role="img" aria-label={statusLabel(tool.status)}>
+            {STATUS_MARK[tool.status]}
+          </span>
+        </button>
+        {/* 수정 도구면 보조 패널 diff 탭에서 그 파일·그 수정을 연다 */}
+        {diff !== undefined && openSide !== undefined ? (
+          <button type="button" className="tool-open-side"
+            onClick={() => openSide({ tab: "diff", path: diff.path, toolUseId: tool.toolUseId })}>
+            {t("toolOpenDiff")}
+          </button>
+        ) : null}
+      </div>
       {open ? (
         <div className="tool-detail">
           {diff === undefined ? (

@@ -2,6 +2,9 @@ import { useEffect, useRef } from "react";
 
 import type { PersonaDisplay } from "../../../persona/display.js";
 import { t } from "../messages.js";
+import { Workshop } from "../persona/Workshop.js";
+import type { SideOpenRequest } from "../side/layout.js";
+import type { AgentView } from "../side/state.js";
 import { personaColorStyle } from "../personaColor.js";
 
 export const PANEL_MIN_WIDTH = 200;
@@ -12,10 +15,12 @@ export interface PersonaPanelProps {
   monologueLine?: string;
   /** 설정의 혼잣말 표시 여부(WindowState에는 없어 props로 받는다) */
   showThinking: boolean;
-  collapsed: boolean;
   width: number;
   onResize(width: number): void;
   onToggle(): void;
+  /** 본 대화가 띄운 서브에이전트들(작업장에 쓴다) */
+  agents?: AgentView[];
+  onOpenSide?(request: SideOpenRequest): void;
 }
 
 function clampWidth(width: number): number {
@@ -23,27 +28,9 @@ function clampWidth(width: number): number {
 }
 
 export function PersonaPanel(props: PersonaPanelProps) {
-  const { display, monologueLine, showThinking, collapsed, width, onResize, onToggle } = props;
+  const { display, monologueLine, showThinking, width, onResize, onToggle, agents = [], onOpenSide } = props;
   const dragCleanup = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => dragCleanup.current?.(), []);
-
-  if (collapsed) {
-    return (
-      <div
-        className="persona-portrait"
-        data-testid="persona-portrait"
-        style={personaColorStyle(display.color)}
-        onDoubleClick={onToggle}
-        title={display.displayName}
-      >
-        <span className="persona-face">{display.face}</span>
-        <span className="persona-initial">{Array.from(display.displayName)[0] ?? ""}</span>
-        {showThinking && monologueLine !== undefined && (
-          <span className="persona-bubble" data-testid="monologue-bubble">{monologueLine}</span>
-        )}
-      </div>
-    );
-  }
 
   const startDrag = (event: React.MouseEvent) => {
     event.preventDefault(); // 끄는 동안 글자가 선택되지 않게
@@ -69,6 +56,7 @@ export function PersonaPanel(props: PersonaPanelProps) {
       {showThinking && monologueLine !== undefined && (
         <div className="persona-bubble" data-testid="monologue-bubble">{monologueLine}</div>
       )}
+      {onOpenSide !== undefined && <Workshop agents={agents} onOpenSide={onOpenSide} />}
       <div
         className="persona-resize"
         data-testid="panel-resize"

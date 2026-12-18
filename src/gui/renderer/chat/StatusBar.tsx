@@ -3,11 +3,15 @@ import { useEffect, useRef, useState } from "react";
 import type { PermissionMode } from "../../../harness/events.js";
 import type { ModelOption } from "../../../harness/runner.js";
 import { PERMISSION_MODE_DESCRIPTIONS, PERMISSION_MODES, nextPermissionMode } from "../../../permissionModes.js";
-import type { WindowState } from "../../shared/ipc.js";
+import type { CostBrief, WindowState } from "../../shared/ipc.js";
 import { t } from "../messages.js";
 
 export interface StatusBarProps {
   state: WindowState;
+  /** main이 보낸 비용 요약. 받기 전에는 0으로 보인다 */
+  cost?: CostBrief;
+  /** 비용 금액을 누르면 보조 패널 비용 탭을 연다 */
+  onOpenCost(): void;
   onSetMode(mode: PermissionMode): void;
   onSetModel(model: string): void;
   listModels(): Promise<ModelOption[]>;
@@ -20,13 +24,16 @@ export function nextCycleMode(mode: PermissionMode): PermissionMode {
 
 const SELECTABLE_MODES = PERMISSION_MODES.filter((mode) => mode !== "bypass");
 
-export function formatCost(usd: number): string {
-  return `$${usd.toFixed(2)}`;
+/** 추정 금액 문구: "≈ $0.42", 음수면 "≈ -$1.00". 금액은 늘 추정이라 ≈를 붙인다 */
+export function formatApproxUsd(usd: number): string {
+  const amount = Math.abs(usd).toFixed(2);
+  const sign = usd < 0 && amount !== "0.00" ? "-" : "";
+  return `≈ ${sign}$${amount}`;
 }
 
 type Menu = "mode" | "model" | undefined;
 
-export function StatusBar({ state, onSetMode, onSetModel, listModels }: StatusBarProps) {
+export function StatusBar({ state, cost, onOpenCost, onSetMode, onSetModel, listModels }: StatusBarProps) {
   const [menu, setMenu] = useState<Menu>(undefined);
   const [models, setModels] = useState<ModelOption[] | "failed" | undefined>(undefined);
   const requestId = useRef(0);
@@ -67,6 +74,12 @@ export function StatusBar({ state, onSetMode, onSetModel, listModels }: StatusBa
       <span className="status-cwd">{state.cwdLabel}</span>
       {state.branch !== undefined && <span className="status-branch">{state.branch}</span>}
       <span className="status-spacer" />
+      <button type="button" className="status-cost" data-testid="status-cost" onClick={onOpenCost}
+        {...(cost === undefined ? {} : {
+          title: t("statusCostTitle", { today: formatApproxUsd(cost.todayUsd), remaining: formatApproxUsd(cost.remainingUsd) }),
+        })}>
+        {formatApproxUsd(cost?.sessionUsd ?? 0)} ▸
+      </button>
       <span className="status-menu">
         <button type="button" data-testid="model-button" onClick={openModels}>{state.model ?? t("modelNone")}</button>
         {menu === "model" && (
@@ -99,12 +112,6 @@ export function StatusBar({ state, onSetMode, onSetModel, listModels }: StatusBa
             ))}
           </ul>
         )}
-      </span>
-      <span
-        className="status-cost"
-        title={t("costTitle", { session: formatCost(state.sessionCostUsd), total: `$${state.totalCostUsd.toFixed(4)}` })}
-      >
-        {formatCost(state.sessionCostUsd)}
       </span>
     </div>
   );

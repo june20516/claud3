@@ -81,14 +81,12 @@ describe("summarizeSheet", () => {
 describe("createConditionSheet", () => {
   let dir: string;
   let printed: string[];
-  let costs: number[];
   let saved: unknown[];
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "claud3-condition-create-"));
     await saveProfile(FIXTURE, dir);
     printed = [];
-    costs = [];
     saved = [];
   });
   afterEach(async () => {
@@ -98,7 +96,6 @@ describe("createConditionSheet", () => {
   function deps(modelClient: ModelClient): ConditionCreateDeps {
     return {
       modelClient,
-      onCost: (usd) => costs.push(usd),
       clock: () => new Date("2026-12-14T00:00:00.000Z"),
       dir,
       onSaved: async (sheet) => {
@@ -141,10 +138,9 @@ describe("createConditionSheet", () => {
     expect(saved).toHaveLength(1);
     expect(printed).toContain(`컨디션 시트를 저장했어요: ${file}`);
     expect(await exists(conditionStatePath("rapi", dir))).toBe(false);
-    expect(costs).toEqual([0.02, 0.02]);
     expect(requests).toHaveLength(2);
     CONDITION_SHEET_PART_SCHEMAS.forEach((part, index) => {
-      expect(requests[index]).toMatchObject({ model: "claude-haiku-5-5", schema: part.schema, maxTokens: 4096 });
+      expect(requests[index]).toMatchObject({ model: "claude-haiku-5-5", schema: part.schema, maxTokens: 4096, purpose: "conditionSheet" });
       expect(requests[index]!.prompt).toContain(`이번에는 ${part.label} 만든다.`);
     });
     expect(requests[0]!.signal).toBeInstanceOf(AbortSignal);
@@ -229,22 +225,18 @@ describe("createConditionSheet", () => {
     expect(retry.requests[0]!.prompt).not.toContain("이전 출력의 문제:");
     expect(retry.requests[2]!.prompt).toContain("이전 출력의 문제: rareEvents[0].dailyChance");
     expect(saved).toHaveLength(1);
-    expect(costs).toEqual([0.01, 0.01, 0.02, 0.02]);
 
     printed = [];
-    costs = [];
     const bad = sheetClient({ value: OUT_OF_RANGE, costUsd: 0.01 });
     await createConditionSheet("rapi", io([]).io, deps(bad.client));
     expect(bad.requests).toHaveLength(4);
     expect(printed.at(-1)).toMatch(/^시트 초안을 만들지 못했어요: rareEvents\[0\]\.dailyChance/);
-    expect(costs).toEqual([0.01, 0.01, 0.01, 0.01]);
   });
 
-  it("ModelCallError는 reason을 보이고 비용을 기록한다", async () => {
+  it("ModelCallError는 reason을 보인다", async () => {
     const { client, requests } = fakeModelClient({ failure: "max_tokens", costUsd: 0.03 });
     await createConditionSheet("rapi", io([]).io, deps(client));
     expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 출력 길이 한도 초과");
-    expect(costs).toEqual([0.03]);
     expect(requests).toHaveLength(1);
   });
 
@@ -252,7 +244,6 @@ describe("createConditionSheet", () => {
     const { client, requests } = fakeModelClient({ value: DRAFT, costUsd: 0.02 }, { failure: "max_tokens", costUsd: 0.03 });
     await createConditionSheet("rapi", io([]).io, deps(client));
     expect(requests).toHaveLength(2);
-    expect(costs).toEqual([0.02, 0.03]);
     expect(printed.at(-1)).toBe("시트 초안을 만들지 못했어요: 출력 길이 한도 초과");
   });
 
