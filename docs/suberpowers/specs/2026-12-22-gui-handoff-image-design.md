@@ -147,7 +147,7 @@ export type CarryOver = {
 2. `carry:state { phase: "handoff", toDisplayName }`. 이 턴은 화면에 다른 턴처럼 스트리밍으로 보인다.
 3. `runInjectedTurn(handoffRequest(toDisplayName), { tag: "handoff", blockTools: true })`.
 4. 성공하면 이전 세션에 `handoff_out`을 쓰고 화면에 구분선을 보이게 `carry:handoffDone { toDisplayName }`을 보낸다. 그다음 `switchPersona(entry, persona, { carryOver: { kind: "handoff", fromSessionId, fromPersona, fromDisplayName, text } })`. 예약은 교체 때 잡음으로 바뀐다.
-5. 새 호스트가 세션을 시작하면(`carry_over` → "○○이 남긴 글" 카드) `send({ text: GREETING_REQUEST, source: "injected", tag: "greeting" })`로 첫 마디를 시킨다. 도구는 막지 않는다.
+5. 새 호스트가 세션을 시작하면(`carry_over` → "○○이 남긴 글" 카드) `runInjectedTurn(GREETING_REQUEST, { tag: "greeting", blockTools: false })`로 첫 마디를 시킨다(화면에 보이는 턴, 결과 글은 쓰지 않음). 도구는 막지 않는다.
 6. 실패: 인수인계 글 실패·중단이면 `carry:state { phase: "failed", kind: "handoff" }`과 같은 세 선택지(`retry` / `fresh`: 이어받지 않고 그 인격의 빈 새 세션 / `cancel`: 예약을 풀고 지금 세션 그대로). 첫 마디 실패는 세션을 바꾼 채 두고, 대화의 오류 블록에 "다시 시도"를 보인다. 누르면 `retryGreeting()`이 같은 요청을 다시 보낸다.
 
 **이전 세션에서 다른 인격과 이어가기**: 그 세션을 지금 창에 연 뒤(`openSession`) 위 인수인계 흐름을 탄다. 고를 수 있는 인격은 어느 창에도 열려 있지 않은 인격이다(세션의 원래 인격은 빼고).
@@ -213,6 +213,7 @@ createAttachmentStore({ dir, image: ImageCodec, now })
   - 보내면 이미지 id는 `send`의 `imageIds`로, 이미지가 아닌 파일 경로는 3a처럼 `files`로 보낸다(main이 글 끝에 붙임). 글이 비어 있어도 이미지가 있으면 보낼 수 있다.
   - 보낸 말풍선 위에 썸네일 줄. 다시 연 세션은 기록의 `images` 경로를 `attachmentThumb`로 받는다. 못 받으면 "그림을 찾을 수 없어요" 자리 표시.
   - 3a의 칩 문구 `imageNotYet`("이미지 첨부는 아직 지원하지 않아요")과 이미지를 빼고 보내던 경로를 지운다.
+- "○○이 남긴 글"의 조사는 이름 끝 받침에 따라 이/가를 고른다(받침 없으면 "가").
 - 대화 리듀서(`chat/state.ts`)는 `carry_over`·구분선·이미지 줄·첫 마디 오류 블록을 항목으로 갖는다. 보조 패널 리듀서는 바뀌지 않는다.
 
 ## 8. 터미널
