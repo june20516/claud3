@@ -144,6 +144,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const [showThinking, setShowThinking] = useState(true);
   const [requests, setRequests] = useState<PendingRequest[]>([]);
   const [queued, setQueued] = useState<Queued | undefined>(undefined);
+  /** 멈춤 확인으로 거둔 대기 말. 입력창이 쓰던 글 뒤에 되살린다 */
+  const [restored, setRestored] = useState<Queued | undefined>(undefined);
   const [typed, setTyped] = useState<{ id: number; text: string } | undefined>(undefined);
   const [history, setHistory] = useState<string[]>([]);
   const [loadThumb] = useState(() => thumbLoader(api));
@@ -676,6 +678,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
                 interruptOnEscape={current === undefined}
                 {...(hint === undefined ? {} : { hint })}
                 {...(queued === undefined ? {} : { queued: queuedLabel(queued) })}
+                {...(restored === undefined ? {} : { restore: restored })}
                 onSubmit={submit}
                 onEditQueued={(text) => commitQueued(text === undefined || queued === undefined ? undefined : { ...queued, text })}
                 onInterrupt={() => { api.interrupt().catch(warn); }}
@@ -716,8 +719,11 @@ export function ChatWindow({ api }: { api: AppApi }) {
             <ConfirmStop
               onConfirm={() => {
                 setOverlay(undefined);
-                // 멈춘 턴 끝에 대기 말이 보내지면 대화를 바꾸지 못한다(새 대화·이어가기 모두 턴 중이면 거절된다)
+                // 멈춘 턴 끝에 대기 말이 보내지면 대화를 바꾸지 못한다(새 대화·이어가기 모두 턴 중이면 거절된다).
+                // 버리지 않고 입력창으로 되돌린다
+                const waiting = queuedRef.current;
                 commitQueued(undefined);
+                if (waiting !== undefined) setRestored({ ...waiting });
                 void (async () => {
                   try {
                     await api.interrupt();

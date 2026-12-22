@@ -7,6 +7,13 @@ import { historyNavigator } from "./history.js";
 import { convertToPng as convertWithCanvas, type ConvertToPng } from "./imageConvert.js";
 import { slashSuggestions } from "./slash.js";
 
+/** 밖에서 입력창으로 되돌리는 말(멈춤 확인으로 거둔 대기 말). 새 객체가 올 때마다 한 번 넣는다 */
+export interface RestoredInput {
+  text: string;
+  files: string[];
+  imageIds: string[];
+}
+
 export interface InputBoxProps {
   busy: boolean;
   locked: boolean;
@@ -14,6 +21,8 @@ export interface InputBoxProps {
   blocked?: boolean;
   hint?: "question" | "permission" | "plan";
   queued?: string;
+  /** 쓰던 글 뒤에 줄을 바꿔 잇고, 첨부는 칩으로 되살린다 */
+  restore?: RestoredInput;
   /** busy면 부모가 대기 메시지로 들고 있다. */
   onSubmit(text: string, files: string[], imageIds: string[]): void;
   /** undefined = 대기 취소 */
@@ -50,10 +59,17 @@ export function InputBox(props: InputBoxProps) {
   const nextKey = useRef(0);
   const composing = useRef(false);
   const navigator = useRef(historyNavigator(history));
+  /** 준비한 그림의 이름·미리보기. 되돌린 그림 칩을 같은 모습으로 다시 그린다 */
+  const preparedImages = useRef(new Map<string, { name: string; thumb?: string }>());
 
   useEffect(() => {
     navigator.current = historyNavigator(history);
   }, [history]);
+
+  useEffect(() => {
+    if (props.restore !== undefined) restoreInput(props.restore);
+    // 되돌릴 말이 새로 올 때만 넣는다
+  }, [props.restore]);
 
   // 내용에 맞춰 높이를 늘린다
   useEffect(() => {
@@ -96,9 +112,12 @@ export function InputBox(props: InputBoxProps) {
     commitAttachments([...attachmentsRef.current, { key, name: name ?? t("pastedImage"), kind: "image", state: "preparing" }]);
     const deps = { convertToPng: props.convertToPng ?? convertWithCanvas, prepareAttachment: props.prepareAttachment };
     prepareImage(file, name, deps).then(
-      (result) => settle(key, result.ok
-        ? { state: "ready", id: result.id, thumb: result.thumb }
-        : { state: "failed", reason: result.reason }),
+      (result) => {
+        if (result.ok) preparedImages.current.set(result.id, { name: name ?? t("pastedImage"), thumb: result.thumb });
+        settle(key, result.ok
+          ? { state: "ready", id: result.id, thumb: result.thumb }
+          : { state: "failed", reason: result.reason });
+      },
       () => settle(key, { state: "failed", reason: t("imageUnreadable") }),
     );
   };
@@ -113,6 +132,32 @@ export function InputBox(props: InputBoxProps) {
       const path = props.pathForFile(file);
       commitAttachments([...attachmentsRef.current, { key: nextKey.current++, name: baseName(path), kind: "path", state: "ready", path }]);
     }
+  };
+
+  /** 되돌린 말: 글은 쓰던 글 뒤에 줄을 바꿔 잇고, 경로·그림은 칩으로 다시 단다(그림 장수 상한을 넘는 것은 뺀다) */
+  const restoreInput = (restored: RestoredInput) => {
+    if (restored.text !== "") setText((current) => (current === "" ? restored.text : `${current}\n${restored.text}`));
+    const chips: Attachment[] = restored.files.map((path) => ({
+      key: nextKey.current++, name: baseName(path), kind: "path", state: "ready", path,
+    }));
+    let imageCount = attachmentsRef.current.filter((a) => a.kind === "image" && a.state !== "failed").length;
+    for (const id of restored.imageIds) {
+      if (imageCount >= ATTACHMENT_MAX_PER_MESSAGE) {
+        setOverLimit(true);
+        break;
+      }
+      const known = preparedImages.current.get(id);
+      chips.push({
+        key: nextKey.current++,
+        name: known?.name ?? t("pastedImage"),
+        kind: "image",
+        state: "ready",
+        id,
+        ...(known?.thumb === undefined ? {} : { thumb: known.thumb }),
+      });
+      imageCount += 1;
+    }
+    if (chips.length > 0) commitAttachments([...attachmentsRef.current, ...chips]);
   };
 
   const removeAttachment = (key: number) => {

@@ -684,6 +684,29 @@ describe("ChatWindow 이어가기", () => {
     expect(api.send).not.toHaveBeenCalled();
   });
 
+  it("멈추고 시작을 고르면 대기시킨 말은 보내지 않고 입력창으로 돌아온다", async () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    expect(textarea().value).toBe("");
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    event(api, { ...turnResult, isError: true });
+    await screen.findByTestId("persona-sheet");
+    expect(api.send).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("대기 말");
+    expect(screen.queryByText("대기 중")).toBeNull();
+  });
+
+  it("멈추고 시작할 때 입력창에 쓰던 글이 있으면 그 뒤에 줄을 바꿔 대기 말을 잇는다", async () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    fireEvent.change(textarea(), { target: { value: "쓰던 글" } });
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(textarea().value).toBe("쓰던 글\n대기 말");
+  });
+
   it("이어가기가 시작되면 대기시킨 말을 거둔다", () => {
     const api = setup({ busy: true });
     type("대기 말");
@@ -760,6 +783,27 @@ describe("ChatWindow: 그림", () => {
     fireEvent.click(screen.getByRole("button", { name: "다시 보내기" }));
     await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
     expect(api.send).toHaveBeenLastCalledWith("이거 봐", [], ["id1"]);
+  });
+
+  it("멈추고 시작하면 대기시킨 그림 말의 글과 그림 칩이 입력창으로 돌아온다", async () => {
+    const api = setup({ busy: true }, { prepareAttachment: vi.fn(async () => ready) });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
+    type("이거");
+    expect(document.querySelector(".input-chip img")).toBeNull();
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(api.send).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("이거");
+    const chip = document.querySelector(".input-chip.ready");
+    expect(chip?.querySelector("img")?.getAttribute("src")).toBe("data:,");
+    expect(chip?.textContent).toContain("붙여넣은 그림");
+    // 돌아온 칩은 다음 보내기에 같은 id로 실린다
+    api.emit({ channel: "window:state", state: { ...baseState, busy: false } });
+    fireEvent.click(within(screen.getByTestId("persona-sheet")).getByRole("button", { name: "닫기" }));
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("이거", [], ["id1"]));
   });
 
   it("응답 중에 붙인 그림은 대기했다가 턴이 끝나면 보낸다", async () => {
