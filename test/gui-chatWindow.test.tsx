@@ -582,6 +582,22 @@ describe("ChatWindow 이어가기", () => {
     expect(screen.getAllByRole("status")).toHaveLength(1);
   });
 
+  it("넘긴 뒤 첫 마디 동안은 넘기는 중 문구를 숨기고 입력은 계속 막는다", async () => {
+    const api = setup();
+    carry(api, { phase: "handoff", toDisplayName: "비" });
+    api.emit({ channel: "carry:handoffDone", toDisplayName: "비" });
+    api.emit({ channel: "conversation:reset" });
+    expect(screen.queryByText("비에게 넘기는 중")).toBeNull();
+    type("hello");
+    expect(api.send).not.toHaveBeenCalled();
+    carry(api, { phase: "idle" });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", [], []));
+    event(api, turnResult);
+    carry(api, { phase: "handoff", toDisplayName: "씨" });
+    expect(screen.getByText("씨에게 넘기는 중")).toBeTruthy();
+  });
+
   it.each<CarryState>([{ phase: "summarizing" }, { phase: "failed", kind: "summary" }])(
     "$phase 동안 새 대화·세션 열기·압축을 막는다",
     async (state) => {

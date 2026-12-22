@@ -146,6 +146,9 @@ export function ChatWindow({ api }: { api: AppApi }) {
   /** 이어가기 진행 상태. idle이 아니면 보내기와 대화 바꾸기를 막는다 */
   const [carry, setCarry] = useState<CarryState>({ phase: "idle" });
 
+  /** 이번 인수인계 글을 이미 넘겼다. 남은 것은 새 인격의 첫 마디라 넘기는 중 문구를 숨긴다 */
+  const [handedOff, setHandedOff] = useState(false);
+
   // 메시지가 같은 틱에 이어 와도 최신 값을 보게 바로 바꾸는 사본
   const requestsRef = useRef<PendingRequest[]>([]);
   const queuedRef = useRef<Queued | undefined>(undefined);
@@ -168,6 +171,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const commitCarry = (next: CarryState): void => {
     carryRef.current = next;
     setCarry(next);
+    setHandedOff(false);
     // 열려 있던 시트로 대화를 바꾸지 못하게 닫는다
     if (next.phase !== "idle") setOverlay(undefined);
   };
@@ -454,6 +458,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
         commitCarry(message.state);
         return;
       case "carry:handoffDone":
+        setHandedOff(true);
         dispatchChat({ type: "handoffDone", toDisplayName: message.toDisplayName });
         return;
       case "greeting:failed":
@@ -555,7 +560,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
 
   const carryLabel =
     carry.phase === "summarizing" ? t("summarizing")
-    : carry.phase === "handoff" ? t("carryWriting", { name: carry.toDisplayName })
+    : carry.phase === "handoff" && !handedOff ? t("carryWriting", { name: carry.toDisplayName })
     : undefined;
 
   const line = monologueLine(chat.items);
