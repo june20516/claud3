@@ -183,6 +183,25 @@ describe("첨부 저장소", () => {
     expect(await storedFiles()).toHaveLength(1);
   });
 
+  it("같은 그림의 파일이 이미 있으면 다시 쓰지 않는다", async () => {
+    const { attachments } = store();
+    const bytes = sourceBytes(PNG_HEAD);
+    const first = imageResult(await attachments.prepare({ name: "a.png", bytes }));
+    const path = attachments.resolve(first.id)?.path ?? "";
+    await writeFile(path, "먼저 저장한 내용");
+    const second = imageResult(await attachments.prepare({ name: "a.png", bytes }));
+    expect(attachments.resolve(second.id)?.path).toBe(path);
+    expect(await readFile(path, "utf8")).toBe("먼저 저장한 내용");
+  });
+
+  it("jpeg 원본은 품질 80 jpeg로 저장한다", async () => {
+    const { attachments } = store();
+    const result = imageResult(await attachments.prepare({ name: "a.jpg", bytes: sourceBytes(JPEG_HEAD) }));
+    const image = attachments.resolve(result.id);
+    expect(image?.mediaType).toBe("image/jpeg");
+    expect(await readFile(image?.path ?? "", "utf8")).toBe("jpeg80:1000x800");
+  });
+
   it("모르는 id는 resolve하지 않는다", () => {
     expect(store().attachments.resolve("없는-id")).toBeUndefined();
   });

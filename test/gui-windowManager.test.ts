@@ -155,13 +155,15 @@ describe("창 관리자", () => {
     expect(() => m.releaseReservation(9)).not.toThrow();
   });
 
-  it("다른 창이 잡은 인격은 예약할 수 없고 잡은 창을 돌려준다", () => {
+  it("다른 창이 잡은 인격은 예약할 수 없고 잡은 창을 돌려주며, 이 창의 앞 예약은 그대로 둔다", () => {
     const m = createWindowManager();
     const w2 = win(2);
     m.add(win(1));
     m.add(w2);
+    m.reservePersona(1, "mio");
     m.claimPersona(2, "yuri");
     expect(m.reservePersona(1, "yuri")).toEqual({ ok: false, holder: w2 });
+    expect(m.holderOfPersona("mio")?.id).toBe(1);
   });
 
   it("한 창의 예약은 하나라 새 예약이 앞 예약을 바꾼다", () => {

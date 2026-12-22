@@ -5,6 +5,8 @@ import type { PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
 import { parsePermissionMode } from "../../permissionModes.js";
 import {
+  ATTACHMENT_MAX_PER_MESSAGE,
+  ATTACHMENT_MAX_SOURCE_BYTES,
   CREDIT_MAX_USD,
   SIDE_TABS,
   isPositiveNumber,
@@ -13,7 +15,6 @@ import {
   type CarryChoice,
   type PanelsState,
 } from "../shared/ipc.js";
-import { ATTACHMENT_LIMITS } from "./attachments.js";
 
 const DECISIONS: readonly PermissionDecision[] = ["allow", "deny", "always", "allowAcceptEdits"];
 const CARRY_CHOICES: readonly CarryChoice[] = ["retry", "fresh", "cancel"];
@@ -46,7 +47,7 @@ export function parseStringArg(args: unknown[]): string | undefined {
 export function parseSendArgs(args: unknown[]): { text: string; files: string[]; imageIds: string[] } | undefined {
   const [text, files, imageIds] = args;
   if (typeof text !== "string" || !isStringArray(files) || !isStringArray(imageIds)) return undefined;
-  if (imageIds.length > ATTACHMENT_LIMITS.maxPerMessage) return undefined;
+  if (imageIds.length > ATTACHMENT_MAX_PER_MESSAGE) return undefined;
   return { text, files, imageIds };
 }
 
@@ -100,7 +101,7 @@ export function parsePrepareAttachmentArgs(args: unknown[]): { name?: string; by
   const [input] = args;
   if (!isRecord(input)) return undefined;
   const { name, bytes } = input;
-  if (!(bytes instanceof Uint8Array) || bytes.length > ATTACHMENT_LIMITS.maxSourceBytes) return undefined;
+  if (!(bytes instanceof Uint8Array) || bytes.length > ATTACHMENT_MAX_SOURCE_BYTES) return undefined;
   if (name === undefined) return { bytes };
   return typeof name === "string" ? { name, bytes } : undefined;
 }

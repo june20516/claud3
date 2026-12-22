@@ -24,7 +24,7 @@ export interface WindowManager {
   releasePersona(id: number): void;
   /**
    * 잡은 인격은 둔 채 다른 인격을 예약한다. 창마다 하나라 앞 예약은 바뀐다.
-   * 다른 창이 쓰는 중이면 그 창을 돌려주고 예약하지 않는다
+   * 다른 창이 쓰는 중이면 그 창을 돌려주고 예약하지 않는다. 이때 이 창의 앞 예약은 그대로 남는다
    */
   reservePersona(id: number, persona: string): ClaimResult;
   /** 없는 창이면 무시한다 */
