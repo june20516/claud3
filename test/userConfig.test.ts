@@ -213,7 +213,7 @@ describe("readUserConfig", () => {
           bad: { input: -1, output: 1, cacheRead: 1, cacheWrite: 1 },
         },
         shortcuts: { find: "CmdOrCtrl+G", focusInput: "", nope: 3 },
-        keys: { api: { changedOn: "2026-12-03" }, admin: { changedOn: "어제" } },
+        keys: { api: { changedOn: "2026-12-03", changedAt: "2026-12-03T05:10:00.000Z" }, admin: { changedOn: "어제" } },
         costSync: { apiKeyId: "apikey_01" },
       }),
     );
@@ -222,7 +222,7 @@ describe("readUserConfig", () => {
     expect(config.uiLanguage).toBe("en");
     expect(config.prices).toEqual({ "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 } });
     expect(config.shortcuts).toEqual({ find: "CmdOrCtrl+G", focusInput: "" });
-    expect(config.keys).toEqual({ api: { changedOn: "2026-12-03" } });
+    expect(config.keys).toEqual({ api: { changedOn: "2026-12-03", changedAt: "2026-12-03T05:10:00.000Z" } });
     expect(config.costSync).toEqual({ apiKeyId: "apikey_01" });
     const prefix = `${join(dir, "config.json")}: `;
     expect(warnings).toEqual([
@@ -230,6 +230,14 @@ describe("readUserConfig", () => {
       `${prefix}shortcuts.nope 값을 무시했습니다: 3`,
       `${prefix}keys.admin 값을 무시했습니다`,
     ]);
+  });
+
+  it("키를 바꾼 시각이 시각이 아니면 그 값만 경고하고 날짜는 둔다", async () => {
+    await writeConfig(JSON.stringify({ keys: { api: { changedOn: "2026-12-03", changedAt: "어제 오후" } } }));
+    expect(await readUserConfig(dir)).toEqual({
+      config: { keys: { api: { changedOn: "2026-12-03" } } },
+      warnings: [`${join(dir, "config.json")}: keys.api.changedAt 값을 무시했습니다`],
+    });
   });
 
   it("uiLanguage가 목록 밖이면 경고하고 키를 넣지 않는다", async () => {

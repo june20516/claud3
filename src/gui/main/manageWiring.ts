@@ -1,7 +1,6 @@
 // 관리 창 처리기를 앱에 잇는 조립(spec 3c-1). 공용 기능이 없어도(시작 오류 화면) 관리 창이 돌게
 // 설정 읽기를 파일로 대신하고, API 키를 저장하면 시작 단계를 다시 돈다. Electron을 모른다.
 import type { AppServices } from "../../app/services.js";
-import { deleteKey, readApiKey, readKey, writeKey } from "../../auth.js";
 import { allSources } from "../../harness/import/sources/index.js";
 import { pendingCount, scanSources } from "../../harness/import/status.js";
 import { createOnceWarning } from "../../harness/session.js";
@@ -180,6 +179,8 @@ export interface ManageRuntimeParams {
   configDir: string;
   services(): AppServices | undefined;
   fetch: FetchLike;
+  /** 키체인(앱은 `auth.ts`의 readKey·writeKey·deleteKey, 테스트는 가짜) */
+  keychain: ManageHostDeps["keychain"];
   appState: ManageHostDeps["appState"];
   isOpen(): boolean;
   onSettingsChanged(): void;
@@ -196,7 +197,7 @@ export interface ManageRuntime {
   host: ManageHost;
 }
 
-/** 앱 설정 접근·확정 금액 동기화·관리 창 처리기를 실제 키체인·파일·API로 만든다 */
+/** 앱 설정 접근·확정 금액 동기화·관리 창 처리기를 넘겨받은 키체인·API와 설정 폴더의 파일로 만든다 */
 export function createManageRuntime(params: ManageRuntimeParams): ManageRuntime {
   const { configDir, services, onWarning } = params;
   const config = createAppConfigAccess({
@@ -208,14 +209,15 @@ export function createManageRuntime(params: ManageRuntimeParams): ManageRuntime 
   // host는 아래에서 만든다. 동기화 알림은 만든 뒤에만 오므로 늦게 읽는다
   let host: ManageHost | undefined;
   const costSync = createCostSync({
-    adminKey: () => readKey("admin"),
-    appKey: () => services()?.keys.api() ?? readApiKey(),
+    adminKey: () => params.keychain.read("admin"),
+    appKey: async () => services()?.keys.api() ?? params.keychain.read("api"),
     fetch: params.fetch,
     dir: configDir,
     now: () => new Date(),
     startedOn: async () => (await readUsage(configDir)).startedOn,
     readKeyId: () => config.read().costSync?.apiKeyId,
     writeKeyId: (id) => writeCostSyncKeyId(config, id),
+    apiKeyChangedAt: () => config.read().keys?.api?.changedAt,
     onChange: (status) => {
       params.onSyncChange(status);
       void host?.refreshState();
@@ -225,7 +227,7 @@ export function createManageRuntime(params: ManageRuntimeParams): ManageRuntime 
   host = createManageWiring({
     services,
     config,
-    keychain: { read: (kind) => readKey(kind), write: (kind, value) => writeKey(kind, value), delete: (kind) => deleteKey(kind) },
+    keychain: params.keychain,
     checkKey: (kind, key) => checkKey(kind, key, params.fetch),
     costSync,
     usage: { read: () => readUsage(configDir) },

@@ -18,7 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { openConversation } from "../../app/conversation.js";
 import { createAppServices, waitForMigrationBeforeExit, type AppServices } from "../../app/services.js";
-import { readApiKey } from "../../auth.js";
+import { deleteKey, readApiKey, readKey, writeKey } from "../../auth.js";
 import type { CarryOver } from "../../harness/carryOver.js";
 import { findProjectRoot } from "../../harness/config/rulebook.js";
 import { createOnceWarning } from "../../harness/session.js";
@@ -52,7 +52,7 @@ import { createAttachmentStore, type DecodedImage, type ImageCodec } from "./att
 import { createCarryFlow, type CarryFlow } from "./carryFlow.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";
 import { createCostReader, dayKey } from "./costSummary.js";
-import { readConfirmed } from "./costSync.js";
+import { readConfirmed, usableConfirmed } from "./costSync.js";
 import { createManageRuntime, createMenuSettings, syncStateOf } from "./manageWiring.js";
 import { uiSettings, type UiSettings } from "./uiSettings.js";
 import { createFileAccess, type FileAccess } from "./fileAccess.js";
@@ -183,14 +183,13 @@ const {
   services: () => services,
   // 키 값은 헤더로만 간다
   fetch: (url, init) => fetch(url, init),
+  keychain: { read: (kind) => readKey(kind), write: (kind, value) => writeKey(kind, value), delete: (kind) => deleteKey(kind) },
   appState: appStateStore,
   isOpen: () => manageEntry() !== undefined,
   onSettingsChanged: applySettings,
   onStateChanged: (state) => postToManage({ channel: "manage:state", state }),
-  onSyncChange: (status) => {
-    // 확정 금액이 바뀌었을 수 있으니 열린 창의 비용 요약을 다시 보낸다
-    if (status.state !== "running") void refreshCostSummaries();
-  },
+  // 확정 금액이나 그것을 쓸지(동기화 상태, spec D12)가 바뀌었을 수 있으니 열린 창의 비용 요약을 다시 보낸다
+  onSyncChange: () => void refreshCostSummaries(),
   retryStartup: () => void retryStartup(),
   onWarning: warn,
 });
@@ -215,7 +214,12 @@ const costReader = createCostReader({
   onWarning: warn,
   priceTable: () => resolvePriceTable(appConfig.read().prices),
   // 깨진 confirmed.json 경고는 읽을 때마다가 아니라 한 번
-  readConfirmed: () => readConfirmed(configRoot, confirmedWarning),
+  // Admin 키가 없거나 키 id가 파일과 다르면(키를 바꾼 뒤 다음 동기화 전) 확정을 쓰지 않는다
+  readConfirmed: async () =>
+    usableConfirmed(await readConfirmed(configRoot, confirmedWarning), {
+      status: costSync.status(),
+      apiKeyId: appConfig.read().costSync?.apiKeyId,
+    }),
   syncState: () => syncStateOf(costSync.status()),
 });
 

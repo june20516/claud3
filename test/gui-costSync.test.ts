@@ -8,6 +8,7 @@ import {
   createCostSync,
   matchKeyHint,
   readConfirmed,
+  usableConfirmed,
   type ConfirmedFile,
 } from "../src/gui/main/costSync.js";
 import type { FetchLike } from "../src/gui/main/keyCheck.js";
@@ -87,6 +88,8 @@ interface Overrides {
   startedOn?: string | undefined;
   route: Route;
   setTimer?: (fn: () => void, ms: number) => () => void;
+  apiKeyChangedAt?: string;
+  appKey?: () => Promise<string>;
 }
 
 function makeSync(o: Overrides) {
@@ -99,11 +102,12 @@ function makeSync(o: Overrides) {
   });
   const sync = createCostSync({
     adminKey: async () => ("adminKey" in o ? o.adminKey : ADMIN_KEY),
-    appKey: async () => APP_KEY,
+    appKey: o.appKey ?? (async () => APP_KEY),
     fetch,
     dir,
     now: () => NOW,
     startedOn: async () => ("startedOn" in o ? o.startedOn : "2026-12-01"),
+    apiKeyChangedAt: () => o.apiKeyChangedAt,
     readKeyId: () => keyId,
     writeKeyId,
     onChange: (s) => changes.push(s),
@@ -321,6 +325,63 @@ describe("createCostSync", () => {
     const file = await confirmedJson();
     expect(file.hours).toEqual({});
     expect(file.syncedAt).toBe(NOW.toISOString());
+  });
+
+  it("앞 범위를 이었는데 응답에 기준 시각이 없으면 기준 시각을 이번 범위 시작으로 둔다", async () => {
+    // 앞 기준 시각(12/20)을 이으면 [12/1, 12/20)이 행 없는 확정 0이 된다
+    await writeConfirmed({
+      apiKeyId: "apikey_01",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2026-11-01T00:00:00.000Z",
+      hours: { "2026-11-10T01:00:00.000Z": 5 },
+    });
+    const { sync } = makeSync({ keyId: "apikey_01", route: () => ({ status: 200, body: { data: [], data_refreshed_at: null, has_more: false, next_page: null } }) });
+    await sync.syncNow();
+    const file = await confirmedJson();
+    const start = new Date(Math.floor(new Date(2026, 11, 1).getTime() / HOUR) * HOUR).toISOString();
+    expect(file.refreshedAt).toBe(start);
+    // 이번 범위 앞의 앞 묶음은 그대로 확정이다
+    expect(file.coveredFrom).toBe("2026-11-01T00:00:00.000Z");
+    expect(file.hours).toEqual({ "2026-11-10T01:00:00.000Z": 5 });
+  });
+
+  it("API 키를 바꾼 시각이 있으면 받은 범위는 그 시각(정각으로 올림)부터다", async () => {
+    // 바꾸기 전 시간은 옛 키로 쓴 것이라 새 키의 빈 행으로 확정 0이 되면 안 된다
+    const { sync } = makeSync({
+      keyId: "apikey_01",
+      apiKeyChangedAt: "2026-12-15T09:20:00.000Z",
+      route: () => costPage([{ start: "2026-12-15T11:00:00Z", amount: "100" }]),
+    });
+    await sync.syncNow();
+    const file = await confirmedJson();
+    expect(file.coveredFrom).toBe("2026-12-15T10:00:00.000Z");
+    expect(file.hours).toEqual({ "2026-12-15T11:00:00.000Z": 1 });
+  });
+
+  it("같은 키로 앞 범위를 이어도 받은 범위는 키를 바꾼 시각보다 이르지 않다", async () => {
+    await writeConfirmed({
+      apiKeyId: "apikey_01",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2026-11-01T00:00:00.000Z",
+      hours: { "2026-11-10T01:00:00.000Z": 5 },
+    });
+    const { sync } = makeSync({ keyId: "apikey_01", apiKeyChangedAt: "2026-11-20T00:00:00.000Z", route: () => costPage([]) });
+    await sync.syncNow();
+    expect((await confirmedJson()).coveredFrom).toBe("2026-11-20T00:00:00.000Z");
+  });
+
+  it("앱 API 키를 읽지 못하면 키 id를 찾을 수 없어 needsKeyChoice", async () => {
+    const { sync, fetch } = makeSync({
+      keyId: undefined,
+      appKey: async () => {
+        throw new Error("키 없음");
+      },
+      route: route(),
+    });
+    expect(await sync.syncNow()).toEqual({ state: "needsKeyChoice" });
+    expect(costUrls(fetch)).toHaveLength(0);
   });
 
   it("범위 밖의 앞 묶음은 남기고, 365일보다 오래된 묶음은 지운다", async () => {
@@ -708,5 +769,33 @@ describe("readConfirmed", () => {
     await sync.syncNow();
     expect(warnings.filter((w) => w.includes("confirmed.json"))).toHaveLength(1);
     expect((await confirmedJson()).apiKeyId).toBe("apikey_01");
+  });
+});
+
+describe("usableConfirmed", () => {
+  const file: ConfirmedFile = {
+    apiKeyId: "apikey_01",
+    refreshedAt: "2026-12-20T00:00:00Z",
+    syncedAt: "2026-12-20T00:00:00Z",
+    coveredFrom: "2026-12-01T00:00:00.000Z",
+    hours: {},
+  };
+  const idle: CostSyncStatus = { state: "idle" };
+
+  it("동기화가 돌고 파일의 키 id가 지금 키 id와 같을 때만 쓴다", () => {
+    expect(usableConfirmed(file, { status: idle, apiKeyId: "apikey_01" })).toBe(file);
+    expect(usableConfirmed(file, { status: { state: "running" }, apiKeyId: "apikey_01" })).toBe(file);
+    expect(usableConfirmed(file, { status: { state: "idle", lastError: "network" }, apiKeyId: "apikey_01" })).toBe(file);
+  });
+
+  it("Admin 키가 없거나(disabled) 키 id를 모르면(needsKeyChoice) 쓰지 않는다", () => {
+    expect(usableConfirmed(file, { status: { state: "disabled" }, apiKeyId: "apikey_01" })).toBeUndefined();
+    expect(usableConfirmed(file, { status: { state: "needsKeyChoice" }, apiKeyId: "apikey_01" })).toBeUndefined();
+  });
+
+  it("키를 바꿔 키 id가 없거나 다르면 옛 키의 파일을 쓰지 않는다", () => {
+    expect(usableConfirmed(file, { status: idle, apiKeyId: undefined })).toBeUndefined();
+    expect(usableConfirmed(file, { status: idle, apiKeyId: "apikey_02" })).toBeUndefined();
+    expect(usableConfirmed(undefined, { status: idle, apiKeyId: "apikey_01" })).toBeUndefined();
   });
 });

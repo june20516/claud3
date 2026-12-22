@@ -44,7 +44,8 @@ export interface ConfirmedFile {
 
 export interface CostSyncDeps {
   adminKey(): Promise<string | undefined>;
-  appKey(): Promise<string>;
+  /** 앱 API 키. 없으면 undefined(키 id를 hint로 찾지 못해 고르게 한다) */
+  appKey(): Promise<string | undefined>;
   fetch: FetchLike;
   dir: string;
   now(): Date;
@@ -52,6 +53,8 @@ export interface CostSyncDeps {
   startedOn(): Promise<string | undefined>;
   readKeyId(): string | undefined;
   writeKeyId(id: string | undefined): Promise<void>;
+  /** API 키를 마지막으로 바꾼 시각(ISO). 그 앞 시간은 옛 키로 쓴 것이라 확정으로 보지 않는다 */
+  apiKeyChangedAt?(): string | undefined;
   onChange(status: CostSyncStatus): void;
   onWarning(text: string): void;
   /** fn을 ms마다 부르고 멈추는 함수를 돌려준다(기본 setInterval) */
@@ -93,6 +96,19 @@ export async function readConfirmed(dir: string, onWarning?: (text: string) => v
   const result = await readJsonFile<ConfirmedFile | undefined>(confirmedPath(dir), validateConfirmed, undefined);
   for (const warning of result.warnings) onWarning?.(warning);
   return result.value;
+}
+
+/**
+ * 화면 금액에 쓸 확정 파일(spec D12). Admin 키가 없거나(disabled) 키 id를 모르면(needsKeyChoice) 쓰지 않고,
+ * 파일의 키 id가 지금 설정의 키 id와 다르면(키를 바꾼 뒤 다음 동기화 전) 옛 키의 파일이라 쓰지 않는다
+ */
+export function usableConfirmed(
+  file: ConfirmedFile | undefined,
+  current: { status: CostSyncStatus; apiKeyId: string | undefined },
+): ConfirmedFile | undefined {
+  if (current.status.state === "disabled" || current.status.state === "needsKeyChoice") return undefined;
+  if (file === undefined || current.apiKeyId === undefined || file.apiKeyId !== current.apiKeyId) return undefined;
+  return file;
 }
 
 /** `partial_key_hint`(앞부분 `...` 뒷부분)가 앱 키의 앞뒤와 맞는지 */
@@ -279,7 +295,9 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
   async function resolveKeyId(adminKey: string, myEpoch: number): Promise<string | undefined> {
     const saved = deps.readKeyId();
     if (saved) return saved;
-    const appKey = await deps.appKey();
+    // 앱 키를 읽지 못하면 hint로 찾을 수 없다. 키 id를 고르게 한다
+    const appKey = await deps.appKey().catch(() => undefined);
+    if (appKey === undefined) return undefined;
     const matches = (await fetchKeys(adminKey)).filter((key) => matchKeyHint(appKey, key.hint));
     if (matches.length !== 1) return undefined;
     // 기다리는 사이 키가 바뀌었으면 옛 키로 찾은 id를 남기지 않는다
@@ -340,12 +358,16 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
       }
       for (const [hour, cents] of fetched) hours.set(hour, cents / 100);
       // 남긴 묶음은 keepFrom 뒤 정각부터라 받은 범위도 그보다 이르지 않다
-      const coveredFrom = extended ? Math.max(Math.min(previousFrom, start), ceilHour(keepFrom)) : start;
+      const joinedFrom = extended ? Math.max(Math.min(previousFrom, start), ceilHour(keepFrom)) : start;
+      // API 키를 바꾼 시각 앞은 옛 키로 쓴 시간이다. 새 키의 빈 행으로 확정 0이 되지 않게 받은 범위에서 뺀다
+      const keyChangedAt = Date.parse(deps.apiKeyChangedAt?.() ?? "");
+      const coveredFrom = Number.isNaN(keyChangedAt) ? joinedFrom : Math.max(joinedFrom, ceilHour(keyChangedAt));
       const file: ConfirmedFile = {
         apiKeyId: keyId,
-        // 응답에 기준 시각이 없으면(아직 내보낸 데이터 없음) 앞 범위를 이을 때는 앞 기준을 잇고,
-        // 아니면 범위 시작으로 둔다 — 기준 시각 앞의 확정이 없으니 모두 추정으로 보게 된다
-        refreshedAt: refreshedAt ?? (extended ? extended.refreshedAt : new Date(start).toISOString()),
+        // 응답에 기준 시각이 없으면(아직 내보낸 데이터 없음) 범위 시작으로 둔다. 이번 범위는 추정으로 보고,
+        // 앞 범위를 이었으면 그 앞(이번 범위 시작 앞)의 남긴 묶음만 확정이다. 앞 기준 시각을 이으면
+        // [범위 시작, 앞 기준 시각)이 행 없는 확정 0이 된다
+        refreshedAt: refreshedAt ?? new Date(start).toISOString(),
         syncedAt: new Date(now).toISOString(),
         coveredFrom: new Date(coveredFrom).toISOString(),
         hours: sortedHours(hours),

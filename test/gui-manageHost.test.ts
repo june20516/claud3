@@ -8,6 +8,7 @@ import { ConfigBrokenError, type UserConfig } from "../src/userConfig.js";
 
 const API_KEY = "sk-ant-api03-SECRETVALUE-abcd";
 const TODAY = "2026-12-22";
+const NOW_ISO = "2026-12-22T03:00:00.000Z";
 
 interface Fixture {
   host: ReturnType<typeof createManageHost>;
@@ -154,7 +155,8 @@ describe("saveKey", () => {
     });
     const status = await host.saveKey("api", `  ${API_KEY}  `);
     expect(keychain.get("api")).toBe(API_KEY);
-    expect(disk.value).toEqual({ showThinking: false, keys: { api: { changedOn: TODAY } } });
+    // 바꾼 시각도 적는다. 비용 동기화가 그 앞 시간을 확정으로 보지 않는다
+    expect(disk.value).toEqual({ showThinking: false, keys: { api: { changedOn: TODAY, changedAt: NOW_ISO } } });
     expect(log).toEqual([
       "keychain.write:api", "stop", "reload", "write", "invalidate:api", "reload", "keysChanged", "keysChangedEvent:api", "checkKey",
     ]);
@@ -170,7 +172,7 @@ describe("saveKey", () => {
     await host.saveKey("admin", "sk-ant-admin01-xyz");
     expect(disk.value).toEqual({
       costSync: { apiKeyId: "k1" },
-      keys: { api: { changedOn: "2026-12-01" }, admin: { changedOn: TODAY } },
+      keys: { api: { changedOn: "2026-12-01" }, admin: { changedOn: TODAY, changedAt: NOW_ISO } },
     });
     expect(log).toEqual(["keychain.write:admin", "reload", "write", "invalidate:admin", "reload", "keysChanged", "keysChangedEvent:admin", "checkKey"]);
   });
@@ -238,7 +240,7 @@ describe("deleteKey·checkKey", () => {
     const { host, disk, log } = setup({ keys: { api: API_KEY }, config: { costSync: { apiKeyId: "k1" } } });
     const status = await host.deleteKey("api");
     expect(status).toEqual({ registered: false, changedOn: TODAY });
-    expect(disk.value).toEqual({ keys: { api: { changedOn: TODAY } } });
+    expect(disk.value).toEqual({ keys: { api: { changedOn: TODAY, changedAt: NOW_ISO } } });
     expect(log).toEqual(["keychain.delete:api", "stop", "reload", "write", "invalidate:api", "reload", "keysChanged", "keysChangedEvent:api"]);
   });
 

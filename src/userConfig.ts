@@ -33,9 +33,11 @@ export function isUiLanguage(value: unknown): value is UiLanguage {
 /** 가격표 한 칸의 상한 */
 const PRICE_MAX = 1000;
 
-/** 키를 마지막으로 바꾼 로컬 날짜(`YYYY-MM-DD`). 키 값은 여기 두지 않는다. */
+/** 키를 마지막으로 바꾼 로컬 날짜(`YYYY-MM-DD`)와 시각(ISO). 키 값은 여기 두지 않는다. */
 export interface KeyInfo {
   changedOn: string;
+  /** 비용 동기화가 이 시각 앞을 옛 키의 시간으로 본다. 이 값이 없던 옛 파일에는 없다 */
+  changedAt?: string;
 }
 
 /** claud3 전용 설정. Claude Code 설정(~/.claude)과 따로 둔다. */
@@ -273,7 +275,10 @@ function readKeys(value: unknown, filePath: string, warnings: string[]): UserCon
       continue;
     }
     if (isRecord(info) && typeof info.changedOn === "string" && isDateKey(info.changedOn)) {
-      keys[kind] = { changedOn: info.changedOn };
+      const { changedAt } = info;
+      const validAt = typeof changedAt === "string" && !Number.isNaN(Date.parse(changedAt));
+      if (changedAt !== undefined && !validAt) warnings.push(`${filePath}: keys.${kind}.changedAt 값을 무시했습니다`);
+      keys[kind] = validAt ? { changedOn: info.changedOn, changedAt } : { changedOn: info.changedOn };
     } else {
       warnings.push(`${filePath}: keys.${kind} 값을 무시했습니다`);
     }

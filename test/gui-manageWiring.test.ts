@@ -1,8 +1,13 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { KeyKind } from "../src/auth.js";
 import type { AppState } from "../src/gui/main/appState.js";
+import type { FetchLike } from "../src/gui/main/keyCheck.js";
 import {
   createAppConfigAccess,
+  createManageRuntime,
   createManageWiring,
   createMenuSettings,
   syncStateOf,
@@ -266,5 +271,66 @@ describe("createMenuSettings", () => {
     const { settings, deps } = menu({ results: [new Error("잠금을 얻지 못했습니다")] });
     await settings.toggleShowThinking();
     expect(deps.onWarning).toHaveBeenCalledWith("설정을 저장하지 못했습니다: 잠금을 얻지 못했습니다");
+  });
+});
+
+describe("createManageRuntime", () => {
+  async function runtime(keys: Partial<Record<KeyKind, string>>, fetch: FetchLike = vi.fn(async () => ({ status: 200, json: async () => ({}) }))) {
+    const dir = await mkdtemp(join(tmpdir(), "manage-runtime-"));
+    const keychain = new Map<KeyKind, string>(Object.entries(keys) as [KeyKind, string][]);
+    let appState: AppState = { recentProjects: [], panels: defaultPanels() };
+    const onStateChanged = vi.fn();
+    const onSyncChange = vi.fn();
+    const made = createManageRuntime({
+      configDir: dir,
+      services: () => undefined,
+      fetch,
+      keychain: {
+        read: vi.fn(async (kind: KeyKind) => keychain.get(kind)),
+        write: vi.fn(async (kind: KeyKind, value: string) => void keychain.set(kind, value)),
+        delete: vi.fn(async (kind: KeyKind) => void keychain.delete(kind)),
+      },
+      appState: { read: async () => appState, update: async (patch) => (appState = patch(appState)) },
+      isOpen: () => true,
+      onSettingsChanged: vi.fn(),
+      onStateChanged,
+      onSyncChange,
+      retryStartup: vi.fn(),
+      onWarning: vi.fn(),
+    });
+    return { ...made, dir, onStateChanged, onSyncChange, fetch, cleanup: () => rm(dir, { recursive: true, force: true }) };
+  }
+
+  it("동기화 상태가 바뀌면 알리고 관리 창 상태를 다시 보낸다", async () => {
+    const r = await runtime({});
+    try {
+      r.costSync.start();
+      await vi.waitFor(() => expect(r.onSyncChange).toHaveBeenCalledWith({ state: "disabled" }));
+      await vi.waitFor(() => expect(r.onStateChanged).toHaveBeenCalled());
+      expect(vi.mocked(r.fetch)).not.toHaveBeenCalled();
+    } finally {
+      r.costSync.stop();
+      await r.cleanup();
+    }
+  });
+
+  it("주입한 키체인의 Admin 키로 동기화하고, 설정의 API 키 교체 시각부터 확정으로 받는다", async () => {
+    const fetch = vi.fn(async (_url: string, init?: { headers?: Record<string, string> }) => {
+      expect(init?.headers?.["x-api-key"]).toBe("sk-ant-admin01-fake");
+      return {
+        status: 200,
+        json: async () => ({ data: [], data_refreshed_at: "2026-12-22T00:00:00Z", has_more: false, next_page: null }),
+      };
+    });
+    const r = await runtime({ admin: "sk-ant-admin01-fake" }, fetch);
+    try {
+      const changedAt = new Date(Date.now() - 2 * 3_600_000 - 60_000).toISOString();
+      r.config.setFallback({ costSync: { apiKeyId: "apikey_01" }, keys: { api: { changedOn: "2026-12-22", changedAt } } });
+      await r.costSync.syncNow();
+      const file = JSON.parse(await readFile(join(r.dir, "usage", "confirmed.json"), "utf8")) as { coveredFrom: string };
+      expect(file.coveredFrom).toBe(new Date(Math.ceil(Date.parse(changedAt) / 3_600_000) * 3_600_000).toISOString());
+    } finally {
+      await r.cleanup();
+    }
   });
 });

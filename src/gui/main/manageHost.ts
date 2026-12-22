@@ -260,7 +260,8 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
     generations.set(kind, generationOf(kind) + 1);
     checks.delete(kind);
     const current = await freshConfig();
-    const patch: Partial<UserConfig> = { keys: { ...current.keys, [kind]: { changedOn: deps.today() } } };
+    const changed = { changedOn: deps.today(), changedAt: deps.now().toISOString() };
+    const patch: Partial<UserConfig> = { keys: { ...current.keys, [kind]: changed } };
     if (kind === "api") {
       const restSync = { ...current.costSync };
       delete restSync.apiKeyId;

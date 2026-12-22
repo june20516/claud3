@@ -180,7 +180,7 @@ type UiLanguage = "system" | "ko" | "en";
 - `uiLanguage?: UiLanguage`
 - `prices?: Record<string, ModelPrice>`(네 칸 모두 0 이상 유한수인 항목만)
 - `shortcuts?: Record<string, string>`(표에 있는 동작 id, 빈 글 = 해제)
-- `keys?: { api?: { changedOn: string }; admin?: { changedOn: string } }`
+- `keys?: { api?: { changedOn: string; changedAt?: string }; admin?: { changedOn: string; changedAt?: string } }`(`changedAt`은 바꾼 시각 ISO, 틀리면 그 값만 버림)
 - `costSync?: { apiKeyId?: string }`
 
 ### 6.2 키체인 (`src/auth.ts` 확장)
@@ -199,12 +199,13 @@ type UiLanguage = "system" | "ko" | "en";
 ```ts
 createCostSync({
   adminKey: () => Promise<string | undefined>,
-  appKey: () => Promise<string>,
+  appKey: () => Promise<string | undefined>,
   fetch: FetchLike,             // 테스트는 가짜
   dir: string, now: () => Date,
   startedOn: () => Promise<string | undefined>,
   readKeyId: () => string | undefined,   // costSync.apiKeyId
   writeKeyId: (id: string | undefined) => Promise<void>,
+  apiKeyChangedAt?: () => string | undefined,  // keys.api.changedAt
   onChange: (status: CostSyncStatus) => void,
   onWarning: (text: string) => void,
   setTimer?,
@@ -213,7 +214,7 @@ createCostSync({
 
 - 키 id 찾기(D10): hint의 앞부분(`...` 앞)과 뒷부분(뒤)이 앱 키의 접두어·접미어와 같은 active 키. 키 목록은 `limit=1000`으로 쪽마다 `after_id`.
 - 비용 호출: `GET https://api.anthropic.com/v1/organizations/analytics/cost`, 헤더 `x-api-key`(Admin 키)·`anthropic-version: 2026-10-21`·`anthropic-beta: analytics-usage-cost-2026-08-24`, 쿼리 `starting_at`·`ending_at`·`time_bucket_width=1h`·`api_key_ids[]=<id>`. 응답 행의 `cost.amount`(센트 단위 소수 문자열) ÷ 100 = USD, `currency`가 `USD`가 아니면 그 행을 버리고 한 번 경고.
-- `usage/confirmed.json`: `{ apiKeyId, refreshedAt, syncedAt, coveredFrom, hours: { "<ISO 시각(UTC 정각)>": usd } }`(임시 파일 → rename). 키 id가 바뀌면 `hours`를 비운다. 앞 범위는 같은 키이고 앞 파일의 확정(앞 기준 시각까지)이 이번 범위 시작에 닿을 때만 잇는다. 아니면 앞 묶음을 버리고 `coveredFrom`을 이번 범위 시작으로 둔다. `coveredFrom`이 없는 파일은 확정으로 쓰지 않는다. 키를 저장·삭제하거나 멈추기 전에 시작한 동기화는 결과를 쓰지 않는다. 365일보다 오래된 묶음은 지운다.
+- `usage/confirmed.json`: `{ apiKeyId, refreshedAt, syncedAt, coveredFrom, hours: { "<ISO 시각(UTC 정각)>": usd } }`(임시 파일 → rename). 키 id가 바뀌면 `hours`를 비운다. 앞 범위는 같은 키이고 앞 파일의 확정(앞 기준 시각까지)이 이번 범위 시작에 닿을 때만 잇는다. 아니면 앞 묶음을 버리고 `coveredFrom`을 이번 범위 시작으로 둔다. `coveredFrom`이 없는 파일은 확정으로 쓰지 않는다. API 키를 바꾸면 관리 창이 `keys.api.changedAt`(바꾼 시각)을 적고, 동기화의 `coveredFrom`은 그 시각(정각으로 올림)보다 이르지 않다 — 그 앞은 옛 키로 쓴 시간이라 새 키의 빈 행으로 확정 0이 되지 않고 추정으로 남는다. 응답에 기준 시각이 없으면 `refreshedAt`은 이번 범위 시작이다(앞 범위를 이었으면 그 앞의 남긴 묶음만 확정). 화면 금액은 동기화가 `disabled`·`needsKeyChoice`가 아니고 파일의 `apiKeyId`가 설정의 `costSync.apiKeyId`와 같을 때만 이 파일을 쓴다(D12, 키를 바꾼 뒤 다음 동기화 전에는 옛 키 파일을 쓰지 않음). 앱 API 키를 읽지 못하면 hint로 찾지 못하므로 `needsKeyChoice`다. 키를 저장·삭제하거나 멈추기 전에 시작한 동기화는 결과를 쓰지 않는다. 365일보다 오래된 묶음은 지운다.
 - 410(쪽 커서 만료, 데이터가 그사이 갱신됨)은 그 구간을 첫 쪽부터 한 번 다시 받는다. 두 번째도 410이면 "연결 실패"로 보고 다음 시각에 다시.
 - 금액은 그 달이 끝나고 약 7일까지 바뀔 수 있으므로 동기화는 늘 범위 전체를 다시 받아 덮어쓴다(늘어난 부분만 받지 않는다).
 - 실패: 401·403은 "인증 실패", 네트워크·5xx는 "연결 실패"(다음 시각에 다시), 형식이 틀리면 "응답 형식 오류". 실패해도 앞의 확정 값은 그대로 둔다. Admin 키 값은 오류 문구·경고에 넣지 않는다.
