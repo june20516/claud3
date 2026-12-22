@@ -2,10 +2,10 @@ import { styleText } from "node:util";
 import { isRecord } from "./harness/guards.js";
 import type { RecordEntry } from "./harness/record/types.js";
 import { summarizeToolInput } from "./harness/toolSummary.js";
-import { isVisibleEntry, userText, visibleEntries } from "./historyFilter.js";
+import { userText, visibleEntries } from "./historyFilter.js";
 import { renderMarkdownLine } from "./markdown.js";
 
-export { isVisibleEntry, userText };
+export { userText };
 
 /** resume할 때 보여 줄 이전 대화 줄 수. */
 export const HISTORY_LINE_LIMIT = 100;

@@ -387,9 +387,12 @@ export class HarnessSession {
     });
   }
 
-  /** 이 세션을 다른 인격에게 넘긴 것을 기록하고 쓰기를 기다린다. 기록 파일이 없는 세션은 남기지 않는다 */
+  /**
+   * 이 세션을 다른 인격에게 넘긴 것을 기록하고 쓰기를 기다린다. 기록 파일이 없는 세션은 남기지 않는다.
+   * 교체 중이거나 연결이 없으면 쓰지 않는다(옛 기록 파일을 다시 열어 새 세션 항목이 섞이지 않게)
+   */
   async recordHandoffOut(entry: { toPersona: string; toDisplayName?: string; toSessionId?: string }): Promise<void> {
-    if (this.closed || !this.recordExists) return;
+    if (this.closed || this.replacing || this.connection === undefined || !this.recordExists) return;
     this.record({ type: "handoff_out", id: randomUUID(), at: now(), ...entry });
     await this.writer?.flush();
   }
@@ -519,9 +522,10 @@ export class HarnessSession {
     return this.connection.runnerSession;
   }
 
+  /** 턴 중이거나 교체가 옮길 기록을 읽는 중이면 바쁨 */
   private requireIdleConnection(): RunnerSession {
     const runnerSession = this.requireConnection();
-    if (this.busy) throw new Error(BUSY_MESSAGE);
+    if (this.busy || this.replacing) throw new Error(BUSY_MESSAGE);
     return runnerSession;
   }
 
@@ -948,7 +952,7 @@ export class HarnessSession {
     });
     this.busy = false;
     // 다음 입력을 보내기 전에 끝내야 그 턴의 도구를 막거나 글을 섞지 않는다.
-    this.settleInjectedTurn(event.isError);
+    this.settleInjectedTurn(event.isError, event.errorMessage);
     this.emit({
       type: "turn_result",
       usage: event.usage,
@@ -984,10 +988,12 @@ export class HarnessSession {
     return turn;
   }
 
-  private settleInjectedTurn(isError: boolean): void {
+  /** 오류 턴의 원인 문구가 있으면 실패 사유에 붙인다 */
+  private settleInjectedTurn(isError: boolean, errorMessage: string | undefined): void {
     const turn = this.takeInjectedTurn();
     if (turn === undefined) return;
-    if (isError || turn.interrupted) turn.reject(new Error(INJECTED_TURN_FAILED_MESSAGE));
+    if (isError && errorMessage !== undefined) turn.reject(new Error(`${INJECTED_TURN_FAILED_MESSAGE}: ${errorMessage}`));
+    else if (isError || turn.interrupted) turn.reject(new Error(INJECTED_TURN_FAILED_MESSAGE));
     else if (turn.text.trim() === "") turn.reject(new Error(INJECTED_TURN_EMPTY_MESSAGE));
     else turn.resolve(turn.text);
   }

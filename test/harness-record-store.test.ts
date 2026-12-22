@@ -208,6 +208,23 @@ describe("list", () => {
     const byId = Object.fromEntries((await store.list(CWD, 10)).map((s) => [s.sessionId, s.title]));
     expect(byId).toEqual({ a: "가".repeat(50), b: "지정 제목", c: "" });
   });
+
+  it("제목 대체값은 사람 입력만 보고, 글 없이 그림만 보냈으면 \"그림 N장\"", async () => {
+    const store = makeStore();
+    const a = store.create(headerOf("a"));
+    a.append({ type: "user", id: "1", at: "t", text: "요약해 주세요", source: "injected", tag: "carrySummary" });
+    a.append(userEntry("2", "사람 말"));
+    await a.flush();
+    const b = store.create(headerOf("b"));
+    b.append({ type: "user", id: "1", at: "t", text: "", source: "human", images: ["/x/1.png", "/x/2.png"] });
+    await b.flush();
+    const c = store.create(headerOf("c"));
+    c.append({ type: "user", id: "1", at: "t", text: "인수인계", source: "injected", tag: "handoff" });
+    await c.flush();
+
+    const byId = Object.fromEntries((await store.list(CWD, 10)).map((s) => [s.sessionId, s.title]));
+    expect(byId).toEqual({ a: "사람 말", b: "그림 2장", c: "" });
+  });
 });
 
 describe("findBySdkSessionId", () => {

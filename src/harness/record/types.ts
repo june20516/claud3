@@ -78,8 +78,11 @@ function isOptionalStringArray(value: unknown): boolean {
   return value === undefined || isStringArray(value);
 }
 
+/** 값 목록은 InjectedTag 타입 하나에서 온다. 타입에 값이 늘거나 줄면 여기서 컴파일 오류가 난다 */
+const INJECTED_TAGS: Record<InjectedTag, true> = { carrySummary: true, handoff: true, greeting: true };
+
 function isInjectedTag(value: unknown): value is InjectedTag {
-  return value === "carrySummary" || value === "handoff" || value === "greeting";
+  return typeof value === "string" && Object.hasOwn(INJECTED_TAGS, value);
 }
 
 function isUsage(value: unknown): value is TokenUsage {

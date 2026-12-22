@@ -83,6 +83,7 @@ describe("parseRecordLine", () => {
     expect(parseRecordLine(JSON.stringify(full))).toEqual(full);
     expect(parseRecordLine(JSON.stringify({ ...full, images: ["a.png", 3] }))).toStrictEqual({ ...user, tag: "handoff" });
     expect(parseRecordLine(JSON.stringify({ ...full, tag: "zzz" }))).toStrictEqual({ ...user, images: ["a.png"] });
+    expect(parseRecordLine(JSON.stringify({ ...full, tag: "toString" }))).toStrictEqual({ ...user, images: ["a.png"] });
   });
 
   it("handoff_out은 toPersona가 글이어야 한다", () => {

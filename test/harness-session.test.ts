@@ -117,8 +117,8 @@ class FakeRecordStore implements RecordStore {
   readonly written: WrittenRecord[] = [];
   readonly saved = new Map<string, SessionRecord>();
   failAppend = false;
-  /** writer.flush가 불릴 때 */
-  onFlush: () => void = () => {};
+  /** writer.flush가 불릴 때. 약속을 돌려주면 flush가 그것을 기다린다 */
+  onFlush: () => void | Promise<void> = () => {};
 
   create(header: RecordHeader): RecordWriter {
     return this.writer(header, false);
@@ -171,7 +171,7 @@ class FakeRecordStore implements RecordStore {
         record.entries.push(entry);
       },
       flush: async () => {
-        this.onFlush();
+        await this.onFlush();
       },
     };
   }
@@ -1041,12 +1041,21 @@ describe("교체와 닫기", () => {
     session.send("하나");
     runner.last.emit(turnEnd());
     await tick();
-    let flushed = 0;
-    records.onFlush = () => {
-      flushed += 1;
-    };
+    let releaseFlush: () => void = () => {};
+    records.onFlush = () =>
+      new Promise<void>((resolve) => {
+        releaseFlush = resolve;
+      });
+    let done = false;
 
-    await session.recordHandoffOut({ toPersona: "yuri", toDisplayName: "유리", toSessionId: "n1" });
+    const recording = session.recordHandoffOut({ toPersona: "yuri", toDisplayName: "유리", toSessionId: "n1" }).then(() => {
+      done = true;
+    });
+    await tick();
+    // 쓰기가 끝나기 전에는 끝나지 않는다
+    expect(done).toBe(false);
+    releaseFlush();
+    await recording;
 
     expect(records.last.entries.at(-1)).toMatchObject({
       type: "handoff_out",
@@ -1054,7 +1063,35 @@ describe("교체와 닫기", () => {
       toDisplayName: "유리",
       toSessionId: "n1",
     });
-    expect(flushed).toBe(1);
+  });
+
+  it("교체가 기록을 읽는 동안의 recordHandoffOut은 쓰지 않는다(옛 기록 파일을 다시 열지 않음)", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s2", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.start();
+    session.send("하나");
+    runner.last.emit(turnEnd());
+    await tick();
+    const release = holdOpen(records);
+    const replacing = session.replace("s2");
+    await session.recordHandoffOut({ toPersona: "yuri" });
+    release();
+    await replacing;
+    const handoffs = records.written.flatMap((record) => record.entries).filter((entry) => entry.type === "handoff_out");
+    expect(handoffs).toEqual([]);
+  });
+
+  it("교체가 기록을 읽는 동안 compact·setModel은 바쁨으로 거절한다", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s2", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.start();
+    const release = holdOpen(records);
+    const replacing = session.replace("s2");
+    await expect(session.compact()).rejects.toThrow(BUSY_MESSAGE);
+    await expect(session.setModel("m2")).rejects.toThrow(BUSY_MESSAGE);
+    release();
+    await replacing;
+    expect(runner.sessions[0]?.compact).not.toHaveBeenCalled();
   });
 
   it("기록 파일이 없는 세션의 recordHandoffOut은 아무것도 쓰지 않는다", async () => {
@@ -2215,6 +2252,20 @@ describe("앱이 넣는 턴", () => {
     await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(NOT_CONNECTED_MESSAGE);
     await replacing;
     expect(runner.last.sent).toEqual([]);
+    // 새 대화로 바꾸는 중(옛 연결을 닫는 중)에도 같다
+    const first = runner.last;
+    const fresh = session.replace();
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(NOT_CONNECTED_MESSAGE);
+    await fresh;
+    expect(first.sent).toEqual([]);
+    expect(runner.last.sent).toEqual([]);
+  });
+
+  it("isError turn_end에 오류 문구가 있으면 실패 사유에 붙인다", async () => {
+    const { runner, session } = await started();
+    const failed = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit({ ...turnEnd(), isError: true, errorMessage: "요금 한도" } as RunnerEvent);
+    await expect(failed).rejects.toThrow(`${INJECTED_TURN_FAILED_MESSAGE}: 요금 한도`);
   });
 
   it("턴 중에 보낸 사람 입력은 주입 턴이 끝난 뒤 보낸다", async () => {
