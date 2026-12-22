@@ -43,7 +43,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 | D4 | 요약 턴과 인수인계 턴은 도구를 쓰지 못하게 막는다 | 글만 쓰는 턴이다. 이 턴에서 파일을 바꾸면 사용자가 모른다 |
 | D5 | 이어받은 글은 새 세션 시스템 지침(`systemAppend`) 끝의 `## 이어받은 대화` 문단으로 넣고, 기록 머리 `RecordHeader.carryOver`에도 남긴다. 다시 열면 머리에서 읽어 같은 문단을 다시 넣는다 | 압축해도 사라지지 않고, 다시 열어도 같은 맥락이다 |
 | D6 | 앱이 넣은 입력에 종류 `tag`(`carrySummary`·`handoff`·`greeting`)를 붙여 기록한다. `carrySummary` 턴은 응답 글까지 화면·이전 대화·기억 구간에서 뺀다 | 다시 열어도 숨은 요약이 보이지 않게 한다 |
-| D7 | 인수인계를 마친 이전 세션 기록 끝에 `handoff_out` 항목(받은 인격·새 세션 id)을 남긴다. 이전 대화를 다시 그릴 때 구분선 "○○에게 넘겼어요"를 그린다 | 이전 세션만 열어도 어디로 넘어갔는지 보인다 |
+| D7 | 인수인계를 마친 이전 세션 기록 끝에 `handoff_out` 항목(받은 인격과 그 표시 이름)을 남긴다. 타입에는 새 세션 id 자리 `toSessionId`가 있지만 지금은 채우지 않는다. 이전 대화를 다시 그릴 때 구분선 "○○에게 넘겼어요"를 그린다 | 이전 세션만 열어도 어디로 넘어갔는지 보인다 |
 | D8 | 다른 인격으로 넘길 때 인수인계 턴을 시작하기 전에 그 인격을 이 창 몫으로 예약한다. 이미 다른 창이 잡았으면 시작하지 않고 그 창으로 옮긴다 | 글을 다 쓴 뒤에 인격을 못 잡는 일을 막는다 |
 | D9 | 이미지는 보낼 때 앱 설정 폴더 `attachments/`에 복사본을 두고(내용 지문 이름), 기록에는 그 경로만 남긴다 | 원본이 옮겨져도 다시 연 세션의 썸네일이 남는다(2026-12-18 사용자 결정) |
 | D10 | 이미지 준비(형식 확인·줄이기·복사)는 main이 하고, 화면은 바이트를 넘긴다(gif·webp만 화면이 먼저 png로 바꾼다, 7절). 보낼 때 화면은 main이 준 첨부 id만 넘기고, main은 자기가 만든 첨부만 받는다 | 붙여넣은 스크린샷에는 경로가 없다. 화면이 임의 경로를 보내지 못하게 한다 |
@@ -76,7 +76,8 @@ runInjectedTurn(text: string, options: { tag: InjectedTag; blockTools: boolean }
 
 - `{ text, source: "injected", tag }`로 보낸다. 턴 중이면 던진다(`BUSY_MESSAGE`). 부르는 쪽이 먼저 멈춘다.
 - 그 턴의 본 대화(서브에이전트 아닌) 응답 글을 이어 resolve한다. 글이 비었으면 reject.
-- isError `turn_end`, 중단(interrupt), 연결 끊김, 세션 닫힘이면 reject한다(이유 문구를 담은 `Error`).
+- isError `turn_end`, 중단(interrupt), 연결 끊김, 세션 닫힘이면 reject한다(이유 문구를 담은 `Error`). isError `turn_end`에 오류 문구가 있으면 "요청한 턴을 마치지 못했습니다: <원인>"으로 붙인다.
+- 교체가 옮길 기록을 읽는 동안(`replacing`)에는 `compact()`·`setModel()`도 바쁨으로 거절하고, `recordHandoffOut`은 교체 중이거나 연결이 없으면 쓰지 않는다.
 - `blockTools`면 그 턴 동안 분배기 맨 앞 PreToolUse 처리기가 모든 도구를 `block`한다. 사유는 `INJECTED_TOOLS_BLOCKED_MESSAGE` = "이 요청에서는 도구를 쓰지 않습니다. 글로만 답해 주세요". 이 처리기는 생성자에서 맨 앞에 한 번 등록하고, 턴 표시가 없으면 아무것도 하지 않는다.
 
 ### 4.3 이어받은 글 (`CarryOver`)
@@ -96,7 +97,7 @@ export type CarryOver = {
 - 다시 연 세션은 머리의 `carryOver`로 같은 문단을 만든다.
 - `carryOverSection`(순수 함수, `src/harness/carryOver.ts`):
   - summary: `## 이어받은 대화\n\n이전 세션에서 이어지는 대화입니다. 아래는 이전 대화의 요약입니다.\n\n<text>`
-  - handoff: `## 이어받은 대화\n\n<fromDisplayName ?? fromPersona ?? "이전 담당">이 남긴 인수인계 글입니다. 이 글을 바탕으로 일을 이어받습니다.\n\n<text>`
+  - handoff: `## 이어받은 대화\n\n<fromDisplayName ?? fromPersona ?? "이전 담당"><subjectParticle: 이/가> 남긴 인수인계 글입니다. 이 글을 바탕으로 일을 이어받습니다.\n\n<text>`
 - 세션은 연결할 때(새 세션·다시 연 세션 모두) `carryOver`가 있으면 `history`(다시 연 경우) 다음에 `{ type: "carry_over"; carryOver }` 이벤트를 낸다.
 
 ### 4.4 기록 (`src/harness/record/types.ts`)
@@ -135,7 +136,7 @@ export type CarryOver = {
 
 **같은 인격 이어받기** (`newConversation(persona === 지금, carry: true)`)
 
-1. 턴 중이면 화면이 먼저 `ConfirmStop`으로 멈춘다(3a와 같음). 세션에 기록이 없으면(`hasRecord` 거짓) 이어받기는 비활성이라 오지 않는다.
+1. 턴 중이면 화면이 먼저 `ConfirmStop`으로 멈춘다(3a와 같음). 멈추고 시작을 고르면 화면은 대기시킨 말을 거둔다(멈춘 턴 끝에 보내지면 흐름이 바쁨으로 실패한다). 세션에 기록이 없으면(`window:state`의 `hasRecord` 거짓) 이어받기는 비활성이고, 그래도 이어받기 요청이 오면 main은 이어받지 않는 새 대화로 연다. 이어가기가 도는 동안 main은 같은 창의 새 대화·세션 열기를 무시한다.
 2. 호스트를 "숨은 턴" 상태로 두고 `carry:state { phase: "summarizing" }`을 보낸다. 이 동안 호스트는 이 세션의 `session:event`를 화면에 보내지 않는다(비용 기록·인격 런타임은 그대로 받음).
 3. `runInjectedTurn(SUMMARY_REQUEST, { tag: "carrySummary", blockTools: true })`.
 4. 성공하면 `conversation:reset`을 보낸 뒤 `replaceSession(undefined, { carryOver: { kind: "summary", fromSessionId, text } })`. 새 세션이 `carry_over`를 내고 화면은 맨 위에 "이전 대화 요약" 카드를 그린다. 인격은 첫 마디를 하지 않는다. `carry:state { phase: "idle" }`.
@@ -150,7 +151,7 @@ export type CarryOver = {
 5. 새 호스트가 세션을 시작하면(`carry_over` → "○○이 남긴 글" 카드) `runInjectedTurn(GREETING_REQUEST, { tag: "greeting", blockTools: false })`로 첫 마디를 시킨다(화면에 보이는 턴, 결과 글은 쓰지 않음). 도구는 막지 않는다.
 6. 실패: 인수인계 글 실패·중단이면 `carry:state { phase: "failed", kind: "handoff" }`과 같은 세 선택지(`retry` / `fresh`: 이어받지 않고 그 인격의 빈 새 세션 / `cancel`: 예약을 풀고 지금 세션 그대로). 첫 마디 실패는 세션을 바꾼 채 두고, 대화의 오류 블록에 "다시 시도"를 보인다. 누르면 `retryGreeting()`이 같은 요청을 다시 보낸다.
 
-**이전 세션에서 다른 인격과 이어가기**: 그 세션을 지금 창에 연 뒤(`openSession`) 위 인수인계 흐름을 탄다. 고를 수 있는 인격은 어느 창에도 열려 있지 않은 인격이다(세션의 원래 인격은 빼고).
+**이전 세션에서 다른 인격과 이어가기**: 넘길 인격이 다른 창에 있으면 세션을 열기 전에 그 창으로 옮기고 멈춘다. 아니면 그 세션을 지금 창에 연 뒤(`openSession`) 위 인수인계 흐름을 탄다(연 세션이 이미 그 인격이면 멈춘다). 고를 수 있는 인격은 어느 창에도 열려 있지 않은 인격이다(세션의 원래 인격은 빼고).
 
 요청 글(`src/app/carryPrompts.ts`, 순수):
 
@@ -166,14 +167,14 @@ export type CarryOver = {
 ### 6.3 이미지 준비 (`src/gui/main/attachments.ts`, Electron을 모름)
 
 ```ts
-createAttachmentStore({ dir, image: ImageCodec, now })
+createAttachmentStore({ dir, codec: ImageCodec, now })
   prepare(input: { name?: string; bytes: Uint8Array }): Promise<AttachmentResult>   // name이 없으면(붙여넣기) "붙여넣은 그림"
   resolve(id: string): InputImage | undefined   // 이번 실행에서 prepare가 만든 것만
   thumbnail(path: string): Promise<string | undefined>  // data URL, dir 안 실제 경로만
 ```
 
 - `ImageCodec`은 주입한다(`index.ts`가 Electron `nativeImage`로 만들고, 시험은 가짜): 디코드 → 크기, 줄이기, png·jpeg 인코드.
-- 순서: 원본 크기(20MB) → 확장자·파일 머리로 형식 확인(png·jpeg·gif·webp) → 디코드(빈 그림이면 "읽을 수 없는 그림이에요") → 긴 변 1568px 초과면 비율 유지로 줄임 → jpeg는 jpeg, 그 밖은 png로 인코드 → 3.75MB 초과면 JPEG 80 → 그래도 초과면 "그림이 너무 커요".
+- 순서: 원본 크기(20MB) → 파일 머리로 형식 확인(png·jpeg·gif·webp) → 디코드(빈 그림이면 "읽을 수 없는 그림이에요") → 긴 변 1568px 초과면 비율 유지로 줄임 → jpeg는 jpeg, 그 밖은 png로 인코드 → 3.75MB 초과면 JPEG 80 → 그래도 초과면 "그림이 너무 커요".
 - 저장: `<configDir>/attachments/<YYYY-MM>/<sha256 앞 16자>.<png|jpg>`(같은 내용은 한 파일). 쓰기는 임시 파일 → rename.
 - 결과(`AttachmentResult`, `gui/shared/ipc.ts`): `{ ok: true; kind: "image"; id; name; thumb }` 또는 `{ ok: false; name; reason }`. `thumb`는 긴 변 160px png data URL. 화면도 쓰는 상한 `ATTACHMENT_MAX_SOURCE_BYTES`·`ATTACHMENT_MAX_EDGE`·`ATTACHMENT_MAX_PER_MESSAGE`도 `gui/shared/ipc.ts`에 둔다.
 - 지우지 않는다(세션 기록이 가리킨다).
@@ -192,7 +193,8 @@ createAttachmentStore({ dir, image: ImageCodec, now })
 
 `MainToRenderer`:
 
-- `carry:state` — `{ phase: "idle" } | { phase: "summarizing" } | { phase: "handoff"; toDisplayName } | { phase: "failed"; kind: "summary" | "handoff" }`
+- `carry:state` — `{ phase: "idle" } | { phase: "summarizing" } | { phase: "handoff"; toDisplayName } | { phase: "failed"; kind: "summary" | "handoff" }`. 화면을 다시 불러오면(`ready()`) 호스트가 흐름의 지금 상태(`CarryFlow.state()`)를 다시 보내고, history 뒤에 지금 세션의 `carry_over`도 다시 보낸다.
+- `conversation:resent` — `{ items: { text; images? }[] }`. 교체 중 보낸 말을 그림 경로와 함께 다시 그린다.
 - `carry:handoffDone` — `{ toDisplayName }`
 - `greeting:failed` — 첫 마디 실패(오류 블록에 다시 시도)
 
@@ -201,6 +203,7 @@ createAttachmentStore({ dir, image: ImageCodec, now })
 ## 7. 화면
 
 - **새 대화 시트**: "지금 대화 이어받기" 토글(기본 꺼짐). 세션 기록이 없으면 꺼진 채 비활성, 새 창 모드에서는 보이지 않는다.
+- **인격 시트**: 이 창이 쓰는 인격에는 "다른 창에서 대화 중" 배지를 붙이지 않는다. "다른 인격과 이어가기"에서 고를 인격이 없으면 "이어갈 다른 인격이 없어요".
 - **진행 줄**: `summarizing`이면 "요약 중"(압축 중과 같은 진행 줄 모양). 이어가는 동안(`summarizing`·`handoff`) 입력창은 보내기를 막고 "이어가는 중이에요"를 보인다. Esc는 `interrupt`(→ 실패 시트).
 - **실패 시트**: "요약하지 못했어요" / "인수인계를 쓰지 못했어요"와 세 버튼(다시 시도 / 이어받지 않고 새 세션 / 취소).
 - **구분선**: `carry:handoffDone`과 이전 대화의 `handoff_out` 항목은 가는 헤어라인 사이 "○○에게 넘겼어요".
@@ -209,7 +212,8 @@ createAttachmentStore({ dir, image: ImageCodec, now })
 - **첨부**
   - 3a 입력창(`InputBox.tsx`)의 끌어 놓기·칩을 넓힌다. 끌어 놓기, 붙여넣기(클립보드 그림), 📎 버튼. 📎는 화면의 숨은 `<input type="file" multiple>`이다. 이미지는 바이트를 읽어 `prepareAttachment`(gif·webp는 화면이 canvas로 긴 변 1568px 이하 png로 바꾼 뒤), 이미지가 아닌 파일은 3a처럼 `pathForFile` 경로. 클립보드에 글과 그림이 함께 있으면(표·문서 복사) 글을 붙인다. 붙여넣은 그림은 파일 이름을 넘기지 않는다.
   - 그림이 있던 턴의 "다시 보내기"는 같은 첨부 id를 함께 다시 보낸다(main의 id는 프로세스 동안 유효).
-  - 입력창 위 칩: 썸네일(이미지가 아니면 파일 기호)·이름·✕. 준비 중이면 흐린 칩, 실패하면 이유와 ✕만.
+  - 입력창 위 칩: 썸네일(이미지가 아니면 파일 기호)·이름·✕. 준비 중이면 흐린 칩, 실패하면 이유와 ✕만. 준비 중인 그림은 첨부를 싣는 보내기만 막는다(질문의 답·`/` 명령은 보낸다). 원본이 20MB를 넘는 그림은 형식과 상관없이 화면에서 먼저 "그림이 너무 커요" 칩이 된다.
+  - 응답 중에 그림만 대기시키면 대기 칩에 "그림 N장"을 보인다. 보내기가 main에 닿지 않으면 그 말의 그림 기다림 표시를 지운다.
   - 5장을 넘는 이미지는 칩을 만들지 않고 "그림은 한 번에 5장까지 보낼 수 있어요".
   - 보내면 이미지 id는 `send`의 `imageIds`로, 이미지가 아닌 파일 경로는 3a처럼 `files`로 보낸다(main이 글 끝에 붙임). 글이 비어 있어도 이미지가 있으면 보낼 수 있다.
   - 보낸 말풍선 위에 썸네일 줄. 다시 연 세션은 기록의 `images` 경로를 `attachmentThumb`로 받는다. 못 받으면 "그림을 찾을 수 없어요" 자리 표시.
