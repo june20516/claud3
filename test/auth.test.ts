@@ -76,6 +76,12 @@ describe("writeKey", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("이스케이프로 가장 길어지는 값도 security -i 한 줄 한도(4096바이트) 안이다", async () => {
+    const run = fakeRunner();
+    await writeKey("admin", '"\\'.repeat(250), run);
+    expect(Buffer.byteLength(run.mock.calls[0][2] ?? "")).toBeLessThan(4096);
+  });
+
   it("실패 오류에는 종료 코드만 담고 키 값이 없다", async () => {
     const error: unknown = await writeKey("api", "sk-ant-secret", fakeRunner(1, "sk-ant-secret")).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(KeychainError);
@@ -106,11 +112,21 @@ describe("normalizeKeyInput", () => {
     expect(normalizeKeyInput("  sk-ant-x \n")).toBe("sk-ant-x");
   });
 
-  it("빈 글·줄바꿈 포함·2000자 초과는 undefined", () => {
+  it("빈 글·줄바꿈 포함은 undefined", () => {
     expect(normalizeKeyInput("   ")).toBeUndefined();
     expect(normalizeKeyInput("a\nb")).toBeUndefined();
     expect(normalizeKeyInput("a\rb")).toBeUndefined();
-    expect(normalizeKeyInput("a".repeat(2001))).toBeUndefined();
-    expect(normalizeKeyInput("a".repeat(2000))).toHaveLength(2000);
+  });
+
+  it("출력 가능한 ASCII가 아닌 글자(한글·NUL·탭·DEL)가 있으면 undefined", () => {
+    expect(normalizeKeyInput("sk-ant-한글")).toBeUndefined();
+    expect(normalizeKeyInput("sk-ant\0x")).toBeUndefined();
+    expect(normalizeKeyInput("sk-ant\tx")).toBeUndefined();
+    expect(normalizeKeyInput("sk-ant\x7fx")).toBeUndefined();
+  });
+
+  it("500자까지 허용한다", () => {
+    expect(normalizeKeyInput("a".repeat(500))).toHaveLength(500);
+    expect(normalizeKeyInput("a".repeat(501))).toBeUndefined();
   });
 });

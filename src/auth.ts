@@ -10,7 +10,9 @@ const KEYCHAIN_SERVICES: Record<KeyKind, string> = {
 
 /** security 명령이 "항목 없음"을 알리는 종료 코드 */
 const ITEM_NOT_FOUND_EXIT_CODE = 44;
-const MAX_KEY_LENGTH = 2000;
+const MAX_KEY_LENGTH = 500;
+/** `security -i`는 한 줄이 약 4096바이트를 넘으면 나머지를 별도 명령으로 실행한다 */
+const MAX_STDIN_LINE_BYTES = 4000;
 
 export type CommandRunner = (
   command: string,
@@ -69,8 +71,9 @@ export async function readApiKey(run: CommandRunner = runCommand): Promise<strin
 /** 붙여 넣은 키를 다듬는다. 저장할 수 없는 값이면 undefined */
 export function normalizeKeyInput(raw: string): string | undefined {
   const value = raw.trim();
-  const isStorable = value !== "" && !/[\r\n]/.test(value) && value.length <= MAX_KEY_LENGTH;
-  return isStorable ? value : undefined;
+  // 출력 가능한 ASCII만 받는다. 줄바꿈은 별도 명령이 되고, NUL 뒤는 잘린 채 저장된다.
+  const isPrintableAscii = /^[\x20-\x7e]+$/.test(value);
+  return isPrintableAscii && value.length <= MAX_KEY_LENGTH ? value : undefined;
 }
 
 /** `security -i` 문법의 큰따옴표 인자 */
@@ -81,7 +84,7 @@ function quoteArgument(value: string): string {
 /** 값이 프로세스 인자에 보이지 않도록 `security -i`의 stdin으로 넘긴다 */
 export async function writeKey(kind: KeyKind, value: string, run: CommandRunner = runCommand): Promise<void> {
   const key = normalizeKeyInput(value);
-  // 줄바꿈이 남으면 다음 줄이 별도 명령으로 실행되므로 여기서도 막는다.
+  // 부르는 쪽이 다듬지 않았어도 저장할 수 없는 값은 실행하지 않는다.
   if (key === undefined) {
     throw new Error("저장할 수 없는 키 형식입니다");
   }
@@ -91,7 +94,11 @@ export async function writeKey(kind: KeyKind, value: string, run: CommandRunner 
     `-s ${KEYCHAIN_SERVICES[kind]}`,
     `-w ${quoteArgument(key)}`,
   ].join(" ");
-  const { exitCode } = await run("security", ["-i"], `${command}\n`);
+  const line = `${command}\n`;
+  if (Buffer.byteLength(line) > MAX_STDIN_LINE_BYTES) {
+    throw new Error("키체인 명령이 너무 깁니다");
+  }
+  const { exitCode } = await run("security", ["-i"], line);
   if (exitCode !== 0) {
     throw new KeychainError(exitCode);
   }
