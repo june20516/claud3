@@ -1,5 +1,6 @@
 /** 하네스 이벤트 타입 (spec 4절). SDK 타입을 import하지 않는다. */
 
+import type { CarryOver } from "./carryOver.js";
 import type { RecordEntry } from "./record/types.js";
 
 /** 하네스의 권한 모드. 문구·순환은 `permissionModes.ts`를 따른다. */
@@ -61,7 +62,8 @@ export type RunnerEvent =
 /** 화면이 받는 이벤트 */
 export type HarnessEvent =
   | { type: "session_start"; sessionId: string; runner: string; model: string }
-  | { type: "input"; entryId: string; text: string; source: "human" | "injected" }
+  /** images: 함께 보낸 그림의 저장 경로 */
+  | { type: "input"; entryId: string; text: string; source: "human" | "injected"; images?: string[] }
   | Exclude<RunnerEvent, { type: "turn_end" | "runner_state" | "model_reported" }>
   | { type: "todo_update"; items: { text: string; status: TodoStatus }[] }
   | {
@@ -77,5 +79,7 @@ export type HarnessEvent =
     }
   | { type: "permission_mode"; mode: PermissionMode }
   | { type: "history"; entries: RecordEntry[] }
+  /** 이 세션이 이어받은 글. 연결할 때(`history` 다음) 한 번 낸다 */
+  | { type: "carry_over"; carryOver: CarryOver }
   /** resumable: 기록 파일이 만들어져 `--resume`으로 이어갈 수 있는 세션인지 */
   | { type: "session_closed"; sessionId: string; totalCostUsd: number; resumable: boolean };

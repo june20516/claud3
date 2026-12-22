@@ -14,6 +14,7 @@ const SHARED_DIR = join(SRC_DIR, "gui", "shared");
 const ALLOWED_FILES = [
   "permissionModes.ts",
   "harness/toolSummary.ts",
+  "harness/carryOver.ts",
   "harness/guards.ts",
   "harness/record/types.ts",
   "historyFilter.ts",

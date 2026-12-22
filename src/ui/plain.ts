@@ -104,7 +104,7 @@ function isSubagentDetail(event: HarnessEvent): boolean {
 }
 
 /** plain이 그리지 않는 이벤트. 입력은 readline이 이미 보였고, 생각·토큰 진행은 그리지 않는다. */
-const SILENT_EVENTS: readonly HarnessEvent["type"][] = ["input", "thinking_delta", "token_usage"];
+const SILENT_EVENTS: readonly HarnessEvent["type"][] = ["input", "thinking_delta", "token_usage", "carry_over"];
 
 function drawsNothing(event: HarnessEvent): boolean {
   if (event.type === "agent_end") return !event.isError;
@@ -290,6 +290,7 @@ export function formatEvent(event: HarnessEvent, { width, depth = 0, label = "" 
     case "input":
     case "thinking_delta":
     case "token_usage":
+    case "carry_over":
       return "";
     case "agent_end":
       return `${styleText("red", formatAgentErrorLine(AGENT_FAILED_TEXT, { depth, label }))}\n`;

@@ -9,7 +9,19 @@ export type RunnerLimit = { item: string; note: string };
 /** 실행기가 정한 이어가기 상태. 하네스는 내용을 해석하지 않는다. */
 export type RunnerState = { runnerId: string; value: unknown };
 
-export type UserInput = { text: string; source: "human" | "injected" };
+/** 앱이 넣은 입력의 종류. `source`가 injected일 때만 붙인다 */
+export type InjectedTag = "carrySummary" | "handoff" | "greeting";
+
+/** 입력에 싣는 그림 파일. 준비할 때 png나 jpeg로 저장한다 */
+export type InputImage = { path: string; mediaType: "image/png" | "image/jpeg" };
+
+export type UserInput = {
+  text: string;
+  source: "human" | "injected";
+  /** GUI만 넘긴다. 터미널은 넘기지 않는다 */
+  images?: InputImage[];
+  tag?: InjectedTag;
+};
 
 export type ModelOption = { id: string; label: string; description?: string };
 

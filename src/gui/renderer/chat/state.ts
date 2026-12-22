@@ -328,6 +328,7 @@ function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatSt
       return withoutProgress(closeStreaming(state));
     case "input":
     case "permission_mode":
+    case "carry_over":
       return state;
   }
 }
