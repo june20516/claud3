@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { MissingApiKeyError, readApiKey } from "../src/auth.js";
+import { userInfo } from "node:os";
+import {
+  deleteKey,
+  KeychainError,
+  MissingApiKeyError,
+  normalizeKeyInput,
+  readApiKey,
+  readKey,
+  writeKey,
+  type CommandRunner,
+} from "../src/auth.js";
 
 describe("readApiKey", () => {
   it("키체인 값을 앞뒤 공백·줄바꿈 제거해 반환", async () => {
@@ -22,5 +32,85 @@ describe("readApiKey", () => {
 
   it("MissingApiKeyError 메시지에 등록 명령을 포함", () => {
     expect(new MissingApiKeyError().message).toContain('security add-generic-password -a "$USER" -s anthropic-api -w');
+  });
+});
+
+function fakeRunner(exitCode = 0, stdout = "") {
+  return vi.fn<CommandRunner>(async () => ({ exitCode, stdout }));
+}
+
+describe("readKey", () => {
+  it("admin 키는 admin 서비스에서 읽는다", async () => {
+    const run = fakeRunner(0, "sk-ant-admin01-x\n");
+    expect(await readKey("admin", run)).toBe("sk-ant-admin01-x");
+    expect(run).toHaveBeenCalledWith("security", ["find-generic-password", "-s", "anthropic-admin-api", "-w"]);
+  });
+
+  it("없거나 빈 값이면 undefined", async () => {
+    expect(await readKey("admin", fakeRunner(44))).toBeUndefined();
+    expect(await readKey("api", fakeRunner(0, "  \n"))).toBeUndefined();
+  });
+});
+
+describe("writeKey", () => {
+  it("값을 stdin으로만 넘긴다", async () => {
+    const run = fakeRunner();
+    await writeKey("admin", 'sk-ant-admin01-a"b\\c', run);
+    const [command, args, stdin] = run.mock.calls[0];
+    expect(command).toBe("security");
+    expect(args).toEqual(["-i"]);
+    expect(stdin).toBe(
+      `add-generic-password -U -a "${userInfo().username}" -s anthropic-admin-api -w "sk-ant-admin01-a\\"b\\\\c"\n`,
+    );
+  });
+
+  it("앞뒤 공백은 잘라 저장한다", async () => {
+    const run = fakeRunner();
+    await writeKey("api", "  sk-ant-x y \n", run);
+    expect(run.mock.calls[0][2]).toContain('-s anthropic-api -w "sk-ant-x y"\n');
+  });
+
+  it("줄바꿈이 남는 값은 명령을 실행하지 않고 거절한다", async () => {
+    const run = fakeRunner();
+    await expect(writeKey("api", "sk-ant-a\ndelete-keychain", run)).rejects.toThrow();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("실패 오류에는 종료 코드만 담고 키 값이 없다", async () => {
+    const error: unknown = await writeKey("api", "sk-ant-secret", fakeRunner(1, "sk-ant-secret")).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(KeychainError);
+    expect(error).toMatchObject({ exitCode: 1 });
+    const { message, stack } = error as KeychainError;
+    expect(`${message} ${stack} ${JSON.stringify(error)}`).not.toContain("sk-ant");
+  });
+});
+
+describe("deleteKey", () => {
+  it("서비스 항목을 지운다", async () => {
+    const run = fakeRunner();
+    await deleteKey("admin", run);
+    expect(run).toHaveBeenCalledWith("security", ["delete-generic-password", "-s", "anthropic-admin-api"]);
+  });
+
+  it("항목이 없어도(44) 성공", async () => {
+    await expect(deleteKey("api", fakeRunner(44))).resolves.toBeUndefined();
+  });
+
+  it("그 밖의 실패는 KeychainError", async () => {
+    await expect(deleteKey("api", fakeRunner(36))).rejects.toBeInstanceOf(KeychainError);
+  });
+});
+
+describe("normalizeKeyInput", () => {
+  it("앞뒤 공백을 자른다", () => {
+    expect(normalizeKeyInput("  sk-ant-x \n")).toBe("sk-ant-x");
+  });
+
+  it("빈 글·줄바꿈 포함·2000자 초과는 undefined", () => {
+    expect(normalizeKeyInput("   ")).toBeUndefined();
+    expect(normalizeKeyInput("a\nb")).toBeUndefined();
+    expect(normalizeKeyInput("a\rb")).toBeUndefined();
+    expect(normalizeKeyInput("a".repeat(2001))).toBeUndefined();
+    expect(normalizeKeyInput("a".repeat(2000))).toHaveLength(2000);
   });
 });
