@@ -194,6 +194,44 @@ describe("createCostReader", () => {
     );
   });
 
+  it("모델 금액은 modelUsd가 있으면 그 값, 없으면 지금 가격표로 어림한다", async () => {
+    const price = { input: 1000, output: 0, cacheRead: 0, cacheWrite: 0 };
+    let table = { [MODEL]: price };
+    await write(NOW, [
+      call({ at: iso(2026, 12, 17, 9), sessionId: "s1", modelUsd: { [MODEL]: 0.25 } }),
+      call({ at: iso(2026, 12, 17, 10), sessionId: "s1" }),
+    ]);
+    const r = reader({ priceTable: () => table });
+    const rows = (await r.detail("s1")).rows;
+    expect(rows[0].models[0].usd).toBe(0.25);
+    expect(rows[1].models[0].usd).toBeCloseTo(1);
+    table = { [MODEL]: { ...price, input: 2000 } };
+    const after = (await r.detail("s1")).rows;
+    expect(after[0].models[0].usd).toBe(0.25);
+    expect(after[1].models[0].usd).toBeCloseTo(2);
+  });
+
+  it("기록한 금액이 어림이 아니었으면 가격표에서 그 모델이 빠져도 어림 표시를 붙이지 않는다", async () => {
+    await write(NOW, [
+      call({
+        at: iso(2026, 12, 17),
+        sessionId: "s1",
+        models: { "my-model": { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, webSearchRequests: 0 } },
+        modelUsd: { "my-model": 0.5 },
+      }),
+      call({
+        at: iso(2026, 12, 17, 10),
+        sessionId: "s1",
+        approx: "maxPrice",
+        models: { "gpt-x": { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, webSearchRequests: 0 } },
+        modelUsd: { "gpt-x": 0.5 },
+      }),
+    ]);
+    const rows = (await reader({ priceTable: () => ({ "gpt-x": { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } }) }).detail("s1")).rows;
+    expect("approx" in rows[0].models[0]).toBe(false);
+    expect(rows[1].models[0].approx).toBe("maxPrice");
+  });
+
   it("기록이 없으면 0이고, 읽을 수 없으면 readFailed", async () => {
     const empty = await reader().detail("s1");
     expect(empty.sessionUsd).toBe(0);

@@ -8,6 +8,7 @@ import type { PermissionPrompter, UserQuestionPrompter } from "../src/harness/pr
 import type { Runner, RunnerOpenParams } from "../src/harness/runner.js";
 import type { RunnerEvent } from "../src/harness/events.js";
 import { openPersona } from "../src/persona/bootstrap.js";
+import { resolvePriceTable } from "../src/harness/pricing.js";
 import { onUsageCall, type UsageCall } from "../src/usageLog.js";
 import { addUsage, readUsage } from "../src/usageStore.js";
 import { fakeModelClient } from "./fakeModelClient.js";
@@ -292,6 +293,45 @@ describe("턴 사용량 기록", () => {
     }
   });
 
+  it("바꾼 가격표로 턴 금액과 modelUsd를 적는다", async () => {
+    const driven = drivenRunner();
+    const { services } = makeServices({ chatRunner: () => driven.runner });
+    const calls: UsageCall[] = [];
+    const off = onUsageCall((call) => calls.push(call));
+    try {
+      const table = resolvePriceTable({ "claude-sonnet-5-5": { input: 4, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } });
+      const result = await openConversation(services, {
+        cwd: tempDir("app-cwd-"),
+        prompter,
+        asker,
+        initialMode: "default",
+        interactive: false,
+        priceTable: () => table,
+      });
+      if (!result.ok) throw new Error(result.message);
+      const { conversation } = result;
+      const seen: number[] = [];
+      conversation.session.onEvent((event) => {
+        if (event.type === "turn_result") seen.push(event.costUsd);
+      });
+      await conversation.session.start();
+      const usageByModel = {
+        "claude-sonnet-5-5": { input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0, webSearchRequests: 0 },
+        "claude-haiku-5-5": { ...usage, webSearchRequests: 1 },
+      };
+      driven.emit({ type: "turn_end", usage, model: "claude-sonnet-5-5", isError: false, usageByModel });
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      await conversation.usageAfterTurn();
+      const turn = calls.find((call) => call.kind === "turn");
+      expect(turn?.modelUsd?.["claude-sonnet-5-5"]).toBe(4);
+      expect(Object.values(turn?.modelUsd ?? {}).reduce((sum, usd) => sum + usd, 0)).toBe(turn?.usd);
+      expect(seen).toEqual([turn?.usd]);
+      await conversation.close();
+    } finally {
+      off();
+    }
+  });
+
   it("화면이 구독한 리스너 안에서 turn_result 직후 동기로 부른 usageAfterTurn이 이번 턴 금액을 포함한다", async () => {
     const driven = drivenRunner();
     const { services } = makeServices({ chatRunner: () => driven.runner });
@@ -425,6 +465,7 @@ describe("사용량 기록", () => {
       expect(call?.sessionId).toBe(conversation.session.sessionId);
       expect(call?.models["claude-opus-5-5"]).toMatchObject({ output: 25000, webSearchRequests: 0 });
       expect(call?.usd).toBeCloseTo(0.5);
+      expect(call?.modelUsd).toEqual({ "claude-opus-5-5": call?.usd });
       await conversation.close();
     } finally {
       off();

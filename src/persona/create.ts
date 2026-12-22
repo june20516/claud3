@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ModelCallError } from "../harness/model/client.js";
 import type { ModelClient } from "../harness/model/client.js";
-import { WEB_SEARCH_USD_PER_REQUEST, estimateCostUsd } from "../harness/pricing.js";
+import { WEB_SEARCH_USD_PER_REQUEST, estimateCostUsd, type PriceTable } from "../harness/pricing.js";
 import type { RunnerEvent, TokenUsage, UsageByModel } from "../harness/events.js";
 import type { Runner, ToolPermissionDecision } from "../harness/runner.js";
 import { createSubmitResearchTool } from "../harness/tools.js";
@@ -28,6 +28,8 @@ export interface PersonaCreateDeps {
   /** 조사 세션 사용량 보고: 끝난 턴마다 한 번, 끝날 때 아직 보고하지 않은 진행 중 사용량이 있으면 한 번 */
   onResearchCost: (models: UsageByModel, usd: number) => void;
   clock: () => Date;
+  /** 조사 비용 추정(보고·한도) 가격표. 계산할 때마다 읽는다. 없으면 기본 가격표 */
+  priceTable?: () => PriceTable;
   /** 인격 디렉터리. 기본값은 personasDir(). */
   dir?: string;
 }
@@ -364,8 +366,10 @@ export async function researchPersona(
   let lastModel = "claude-opus-5-5";
   /** 이미 보고한 웹 검색 요청 수 */
   let reportedSearches = 0;
+  /** 그때의 가격표로 낸 토큰 비용 */
+  const tokenUsd = (model: string, usage: TokenUsage): number => estimateCostUsd(model, usage, deps.priceTable?.());
   const estimatedUsd = (): number =>
-    settledUsd + (liveUsage === undefined ? 0 : estimateCostUsd(lastModel, liveUsage)) + searches * WEB_SEARCH_USD_PER_REQUEST;
+    settledUsd + (liveUsage === undefined ? 0 : tokenUsd(lastModel, liveUsage)) + searches * WEB_SEARCH_USD_PER_REQUEST;
   /** 보고하지 않은 웹 검색과 함께 `usage`(없으면 토큰 0)를 한 번 보고한다 */
   const report = (model: string, usage: TokenUsage | undefined): void => {
     const newSearches = searches - reportedSearches;
@@ -379,7 +383,7 @@ export async function researchPersona(
       cacheWrite: usage?.cacheWrite ?? 0,
       output: usage?.output ?? 0,
     };
-    const usd = (usage === undefined ? 0 : estimateCostUsd(model, tokens)) + newSearches * WEB_SEARCH_USD_PER_REQUEST;
+    const usd = (usage === undefined ? 0 : tokenUsd(model, tokens)) + newSearches * WEB_SEARCH_USD_PER_REQUEST;
     deps.onResearchCost({ [model]: { ...tokens, webSearchRequests: newSearches } }, usd);
   };
   const checkBudget = (): void => {
@@ -422,7 +426,7 @@ export async function researchPersona(
         checkBudget();
       } else if (event.type === "turn_end") {
         const model = event.model === "" ? lastModel : event.model;
-        settledUsd += estimateCostUsd(model, event.usage);
+        settledUsd += tokenUsd(model, event.usage);
         lastModel = model;
         report(model, event.usage);
         liveUsage = undefined;

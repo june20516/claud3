@@ -14,6 +14,8 @@ export interface UsageCall {
   purpose?: PersonaPurpose;
   models: UsageByModel;
   usd: number;
+  /** 기록할 때의 가격표로 낸 모델별 금액(웹 검색 포함). 옛 줄에는 없다 */
+  modelUsd?: Record<string, number>;
   approx?: CostApprox;
 }
 
@@ -57,6 +59,13 @@ function parseModels(value: unknown): UsageByModel | undefined {
   return models;
 }
 
+/** 숫자가 아닌 값의 키는 버린다. 남는 것이 없으면 undefined */
+function parseModelUsd(value: unknown): Record<string, number> | undefined {
+  if (!isRecord(value)) return undefined;
+  const entries = Object.entries(value).filter((entry): entry is [string, number] => isNumber(entry[1]));
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+}
+
 function parseCall(value: unknown): UsageCall | undefined {
   if (!isRecord(value)) return undefined;
   const { at, sessionId, kind, purpose, models, usd, approx } = value;
@@ -66,6 +75,8 @@ function parseCall(value: unknown): UsageCall | undefined {
   const parsedModels = parseModels(models);
   if (!parsedModels) return undefined;
   const call: UsageCall = { at, kind: kind as UsageKind, models: parsedModels, usd };
+  const modelUsd = parseModelUsd(value.modelUsd);
+  if (modelUsd) call.modelUsd = modelUsd;
   if (sessionId !== undefined) {
     if (typeof sessionId !== "string") return undefined;
     call.sessionId = sessionId;

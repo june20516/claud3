@@ -325,6 +325,22 @@ describe("입력과 턴", () => {
     expect(session.totalCostUsd).toBeCloseTo(expected);
   });
 
+  it("가격표를 받으면 턴마다 다시 읽어 비용을 낸다(모델별 사용량이 있든 없든)", async () => {
+    const price = { input: 1000, output: 0, cacheRead: 0, cacheWrite: 0 };
+    let table = { "claude-opus-5-5": price };
+    const { runner, events, session } = setup({ priceTable: () => table });
+    await session.start();
+    session.send("질문");
+    runner.last.emit(turnEnd());
+    await tick();
+    table = { "claude-opus-5-5": { ...price, input: 2000 } };
+    session.send("또");
+    const usageByModel = { "claude-opus-5-5": { ...USAGE, webSearchRequests: 0 } };
+    runner.last.emit({ type: "turn_end", usage: USAGE, model: "claude-opus-5-5", isError: false, usageByModel });
+    await tick();
+    expect(ofType(events, "turn_result").map((event) => event.costUsd)).toEqual([1, 2]);
+  });
+
   it("turn_result는 실행기의 usageByModel을 싣고, 없으면 싣지 않는다", async () => {
     const { runner, events, session } = setup();
     await session.start();

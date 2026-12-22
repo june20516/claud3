@@ -237,6 +237,14 @@ describe("createPersona", () => {
     return { runner: queries.runner, modelClient: queries.modelClient, onResearchCost: (_models, usd) => costs.push(usd), clock: () => new Date("2026-11-06T00:00:00.000Z"), dir };
   }
 
+  it("가격표를 받으면 조사 비용을 그 가격으로 보고한다", async () => {
+    const queries = fakeQueries([{ submit: { summary: "x" } }, turnEnd(1000)]);
+    const table = { "claude-opus-5-5": { input: 0, output: 100, cacheRead: 0, cacheWrite: 0 } };
+    const { ask } = scriptedAsk({ "참고 자료": "나루토", ...SURVEY_ANSWERS });
+    await createPersona("naruto", io(ask), { ...deps(queries), priceTable: () => table });
+    expect(costs).toEqual([expect.closeTo(0.1)]);
+  });
+
   async function savedProfile(name: string): Promise<unknown> {
     return JSON.parse(await readFile(join(dir, `${name}.json`), "utf8"));
   }

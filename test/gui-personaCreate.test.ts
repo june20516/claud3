@@ -194,6 +194,7 @@ describe("standalonePersonaCreator 사용량 기록", () => {
     expect(research).toHaveLength(1);
     expect(research[0]?.sessionId).toBeUndefined();
     expect(research[0]?.usd).toBeCloseTo(0.5);
+    expect(research[0]?.modelUsd).toEqual({ "claude-opus-5-5": research[0]?.usd });
   });
 
   it("생성 호출은 sessionId 없는 persona·personaGenerate로 기록한다", async () => {

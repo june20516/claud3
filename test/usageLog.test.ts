@@ -52,6 +52,19 @@ describe("usageLog", () => {
     expect(r.consumed).toBe(Buffer.byteLength(text));
   });
 
+  it("modelUsd는 숫자가 아닌 값의 키만 버리고, 객체가 아니거나 남는 것이 없으면 뺀다", () => {
+    const onBroken = vi.fn();
+    const lines = [
+      { ...call(), modelUsd: { a: 0.1, b: "1", c: null } },
+      { ...call(), modelUsd: [1] },
+      { ...call(), modelUsd: { a: "x" } },
+    ];
+    const r = parseUsageLines(lines.map((line) => `${JSON.stringify(line)}\n`).join(""), onBroken);
+    expect(r.calls.map((item) => item.modelUsd)).toEqual([{ a: 0.1 }, undefined, undefined]);
+    expect(r.calls.every((item, i) => i === 0 || !("modelUsd" in item))).toBe(true);
+    expect(onBroken).not.toHaveBeenCalled();
+  });
+
   it("반쯤 쓴 끝 줄은 consumed에 넣지 않고 경고하지 않는다", () => {
     const onBroken = vi.fn();
     const line = JSON.stringify(call()) + "\n";

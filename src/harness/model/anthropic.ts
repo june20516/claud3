@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import type { TokenUsage } from "../events.js";
 import { isRecord } from "../guards.js";
-import { estimateCostUsd } from "../pricing.js";
+import { estimateCostUsd, type PriceTable } from "../pricing.js";
 import { ModelCallError, type ModelClient, type StructuredRequest, type StructuredResult } from "./client.js";
 
 export type MessagesCreate = (
@@ -91,7 +91,12 @@ function createDefaultMessagesCreate(apiKey: string): MessagesCreate {
   return (body, options) => client.messages.create(body, options);
 }
 
-export function createAnthropicModelClient(deps: { apiKey: string; createMessage?: MessagesCreate }): ModelClient {
+export function createAnthropicModelClient(deps: {
+  apiKey: string;
+  createMessage?: MessagesCreate;
+  /** 비용 추정 가격표. 호출마다 읽는다. 없으면 기본 가격표 */
+  priceTable?: () => PriceTable;
+}): ModelClient {
   // 기본 클라이언트는 첫 호출 때 한 번만 만든다(주입된 테스트에서는 만들지 않음)
   let createMessage = deps.createMessage;
 
@@ -108,7 +113,7 @@ export function createAnthropicModelClient(deps: { apiKey: string; createMessage
       const message = await createMessage(body, request.signal === undefined ? undefined : { signal: request.signal });
 
       const usage = toTokenUsage(message.usage);
-      const costUsd = estimateCostUsd(request.model, usage);
+      const costUsd = estimateCostUsd(request.model, usage, deps.priceTable?.());
       if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") {
         throw new ModelCallError(message.stop_reason, costUsd, usage);
       }

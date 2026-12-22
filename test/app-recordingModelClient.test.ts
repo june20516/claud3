@@ -43,7 +43,30 @@ describe("createRecordingModelClient", () => {
       purpose: "toneJudge",
       models: { "claude-haiku-5-5": { ...u(10, 5), webSearchRequests: 0 } },
       usd: estimateCost("claude-haiku-5-5", u(10, 5)).usd,
+      modelUsd: { "claude-haiku-5-5": estimateCost("claude-haiku-5-5", u(10, 5)).usd },
     });
+  });
+
+  it("가격표를 받으면 성공·응답 전 끊김 금액에 쓰고 modelUsd를 같은 값으로 적는다", async () => {
+    const table = { "claude-haiku-5-5": { input: 0, output: 1000, cacheRead: 0, cacheWrite: 0 } };
+    let fail = false;
+    const record = vi.fn<(call: UsageCall) => void>();
+    const client = createRecordingModelClient(
+      {
+        structured: async () => {
+          if (fail) throw new Error("끊김");
+          return { value: 1, usage: u(1, 1000), costUsd: 0 };
+        },
+      },
+      { sessionId: () => "s1", record, priceTable: () => table },
+    );
+    await client.structured(req());
+    fail = true;
+    await expect(client.structured(req({ maxTokens: 2000 }))).rejects.toThrow("끊김");
+    expect(record.mock.calls.map(([call]) => [call.usd, call.modelUsd])).toEqual([
+      [1, { "claude-haiku-5-5": 1 }],
+      [2, { "claude-haiku-5-5": 2 }],
+    ]);
   });
 
   it("rulebookMerge는 kind rulebookMerge, purpose 없음", async () => {

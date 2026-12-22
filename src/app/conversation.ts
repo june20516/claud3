@@ -3,7 +3,7 @@ import type { CommandContext } from "../commands.js";
 import { projectSettingFiles, type ResolvedHarnessConfig } from "../harness/config/resolve.js";
 import { findProjectRoot } from "../harness/config/rulebook.js";
 import type { PermissionMode } from "../harness/events.js";
-import { estimateModelUsageCost } from "../harness/pricing.js";
+import { DEFAULT_PRICE_TABLE, estimateModelUsageCostByModel, type PriceTable } from "../harness/pricing.js";
 import type { AllowScope } from "../harness/permissionRules/alwaysAllow.js";
 import { saveAllowRules } from "../harness/permissionRules/save.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "../harness/prompts.js";
@@ -21,7 +21,7 @@ import { countGlobalRules, runStartupFlow } from "../startupFlow.js";
 import type { StartupIo } from "../ui/runOptions.js";
 import type { UsageCall } from "../usageLog.js";
 import { readUsage, type UsageSnapshot } from "../usageStore.js";
-import { personaCreator } from "./personaCreator.js";
+import { personaCreator, researchUsageCall } from "./personaCreator.js";
 import type { AppServices } from "./services.js";
 
 export interface ChatSessionParams {
@@ -47,6 +47,8 @@ export interface ChatSessionParams {
   configWarning?: (message: string) => void;
   /** 참이면 실행기가 생각 요약을 받는다(GUI). 터미널은 넘기지 않는다 */
   thinkingSummary?: boolean;
+  /** 비용 추정 가격표 */
+  priceTable?: () => PriceTable;
 }
 
 /** 본 대화 하네스 세션. 화면은 이것만 본다. */
@@ -71,6 +73,7 @@ export function createChatSession(params: ChatSessionParams): HarnessSession {
     onWarning: params.onWarning,
     ...(params.configWarning === undefined ? {} : { configWarning: params.configWarning }),
     ...(params.thinkingSummary === undefined ? {} : { thinkingSummary: params.thinkingSummary }),
+    ...(params.priceTable === undefined ? {} : { priceTable: params.priceTable }),
   });
 }
 
@@ -85,6 +88,8 @@ export interface OpenConversationParams {
   interactive: boolean;
   /** 참이면 실행기가 생각 요약을 받는다(GUI 혼잣말). 터미널은 넘기지 않는다 */
   thinkingSummary?: boolean;
+  /** 비용 추정 가격표. 계산할 때마다 읽는다. 없으면 기본 가격표 */
+  priceTable?: () => PriceTable;
 }
 
 export interface Conversation {
@@ -117,6 +122,7 @@ export async function openConversation(
   const { cwd } = params;
   const { harnessStore, records, notices, migration, configDir, homeDir, userConfig } = services;
   const warn = services.onWarning;
+  const priceTable = params.priceTable ?? (() => DEFAULT_PRICE_TABLE);
   const personasDir = join(configDir, "personas");
   // 인격을 세션보다 먼저 열므로 세션 id는 호출 때 늦게 읽는다.
   let chatSession: HarnessSession | undefined;
@@ -162,6 +168,7 @@ export async function openConversation(
     onWarning: warn,
     configWarning: services.configWarning,
     ...(params.thinkingSummary === undefined ? {} : { thinkingSummary: params.thinkingSummary }),
+    priceTable,
   });
   chatSession = session;
   // /import와 첫 실행 가져오기가 같은 의존성을 쓴다.
@@ -174,13 +181,14 @@ export async function openConversation(
   session.onEvent((event) => {
     if (event.type !== "turn_result") return;
     const models = event.usageByModel ?? { [event.model]: { ...event.usage, webSearchRequests: 0 } };
-    const { usd, approx } = estimateModelUsageCost(models);
+    const { usd, approx, byModel } = estimateModelUsageCostByModel(models, priceTable());
     const call: UsageCall = {
       at: new Date().toISOString(),
       sessionId: session.sessionId,
       kind: "turn",
       models,
       usd,
+      modelUsd: byModel,
       ...(approx === undefined ? {} : { approx }),
     };
     lastTurnRecord = lastTurnRecord.catch(() => undefined).then(() => services.recordCall(call));
@@ -217,14 +225,9 @@ export async function openConversation(
       runner: researchRunner,
       modelClient,
       recordResearch: (models, usd) =>
-        services.recordCall({
-          at: new Date().toISOString(),
-          sessionId: session.sessionId,
-          kind: "personaResearch",
-          models,
-          usd,
-        }),
+        services.recordCall({ ...researchUsageCall(models, usd), sessionId: session.sessionId }),
       personasDir,
+      priceTable,
     }),
   };
 

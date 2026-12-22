@@ -1,6 +1,11 @@
 import { open, stat } from "node:fs/promises";
 import { basename } from "node:path";
-import { estimateCost, WEB_SEARCH_USD_PER_REQUEST, type CostApprox } from "../../harness/pricing.js";
+import {
+  estimateCost,
+  WEB_SEARCH_USD_PER_REQUEST,
+  type CostApprox,
+  type PriceTable,
+} from "../../harness/pricing.js";
 import { parseUsageLines, usageLogPath, type UsageCall } from "../../usageLog.js";
 import { readUsage, remainingCreditUsd } from "../../usageStore.js";
 import type { CostBrief, CostDetail, CostRow } from "../shared/ipc.js";
@@ -37,6 +42,8 @@ interface CostReaderParams {
   now: () => Date;
   onWarning: (message: string) => void;
   fs?: CostFs;
+  /** 모델별 금액이 없는 옛 줄을 어림하는 가격표. 계산할 때마다 읽는다. 없으면 기본 가격표 */
+  priceTable?: () => PriceTable;
 }
 
 export interface CostReader {
@@ -72,16 +79,24 @@ function sum(calls: UsageCall[]): number {
   return calls.reduce((total, call) => total + call.usd, 0);
 }
 
-function modelEntries(call: UsageCall): CostRow["models"] {
+/** 금액은 기록한 `modelUsd`를 쓰고, 없는 옛 줄만 지금 가격표로 어림한다 */
+function modelEntries(call: UsageCall, table: PriceTable | undefined): CostRow["models"] {
+  const only = Object.keys(call.models).length === 1;
   return Object.entries(call.models).map(([model, usage]) => {
-    const cost = estimateCost(model, usage);
+    const cost = estimateCost(model, usage, table);
+    const recorded = call.modelUsd?.[model];
     const entry: CostRow["models"][number] = {
       model,
       sent: usage.input + usage.cacheRead + usage.cacheWrite,
       received: usage.output,
-      usd: cost.usd + usage.webSearchRequests * WEB_SEARCH_USD_PER_REQUEST,
+      usd: recorded ?? cost.usd + usage.webSearchRequests * WEB_SEARCH_USD_PER_REQUEST,
     };
-    if (cost.approx) entry.approx = cost.approx;
+    // 기록한 금액의 어림 여부는 기록 때의 것을 따른다. 그 뒤 가격표가 바뀌어도 정확했던 금액에 표시를 붙이지 않는다.
+    let approx = cost.approx;
+    if (recorded !== undefined) {
+      approx = call.approx === undefined ? undefined : (cost.approx ?? (only ? call.approx : undefined));
+    }
+    if (approx) entry.approx = approx;
     return entry;
   });
 }
@@ -103,14 +118,14 @@ function personaGroup(calls: UsageCall[]): NonNullable<CostRow["persona"]> {
 }
 
 /** 세션 줄 → 턴별 목록. 턴 앞에 쌓인 인격 호출은 그 턴 줄에, 마지막 턴 뒤의 것은 빈 마지막 줄에 묶는다. */
-function buildRows(sessionCalls: UsageCall[]): CostRow[] {
+function buildRows(sessionCalls: UsageCall[], table: PriceTable | undefined): CostRow[] {
   const rows: CostRow[] = [];
   let pending: UsageCall[] = [];
   for (const call of sessionCalls) {
     if (call.kind !== "turn") {
       pending.push(call);
     } else {
-      const row: CostRow = { at: call.at, models: modelEntries(call), usd: call.usd };
+      const row: CostRow = { at: call.at, models: modelEntries(call, table), usd: call.usd };
       if (call.approx) row.approx = call.approx as CostApprox;
       if (pending.length > 0) row.persona = personaGroup(pending);
       pending = [];
@@ -185,7 +200,7 @@ export function createCostReader(params: CostReaderParams): CostReader {
       startingCreditUsd: usage.startingCreditUsd,
       remainingUsd: remainingCreditUsd(usage),
       ...(usage.startedOn ? { startedOn: usage.startedOn } : {}),
-      rows: buildRows(sortByAt(sessionCalls)),
+      rows: buildRows(sortByAt(sessionCalls), params.priceTable?.()),
       readFailed: previous.failed || current.failed,
     };
   }

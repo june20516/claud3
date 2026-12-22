@@ -68,6 +68,21 @@ describe("createAnthropicModelClient", () => {
     expect(result.costUsd).toBe(estimateCostUsd("claude-haiku-5-5", usage));
   });
 
+  it("가격표를 받으면 호출마다 다시 읽어 비용을 낸다(실패 비용도)", async () => {
+    const price = { input: 1000, output: 0, cacheRead: 0, cacheWrite: 0 };
+    let table = { "claude-haiku-5-5": price };
+    let message = reply();
+    const client = createAnthropicModelClient({
+      apiKey: "test-key",
+      createMessage: async () => message,
+      priceTable: () => table,
+    });
+    expect((await client.structured(request)).costUsd).toBeCloseTo(0.1);
+    table = { "claude-haiku-5-5": { ...price, input: 2000 } };
+    message = reply({ stop_reason: "refusal" });
+    await expect(client.structured(request)).rejects.toMatchObject({ costUsd: 0.2 });
+  });
+
   it("캐시 토큰이 null이면 0으로 센다", async () => {
     const message = reply();
     message.usage.cache_read_input_tokens = null;

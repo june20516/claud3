@@ -22,7 +22,7 @@ import type { AllowScope } from "./permissionRules/alwaysAllow.js";
 import { matchedDenyRule, preToolUseDecision, ruleDeniedMessage } from "./permissionRules/decide.js";
 import { collectRules, type RuleContext } from "./permissionRules/match.js";
 import { createPermissionGate, PLAN_BLOCKED_TOOLS, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "./permissions.js";
-import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
+import { estimateCostUsd, estimateModelUsageCostUsd, type PriceTable } from "./pricing.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
 import type { RecordStore, RecordWriter, SessionRecord } from "./record/store.js";
 import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./record/types.js";
@@ -69,6 +69,8 @@ export interface HarnessSessionDeps {
   rulebookNames?: readonly string[];
   /** 참이면 실행기 구성 `thinkingSummary`로 넘긴다(GUI가 생각 요약을 받음) */
   thinkingSummary?: boolean;
+  /** 비용 추정 가격표. 턴이 끝날 때마다 읽는다. 없으면 기본 가격표 */
+  priceTable?: () => PriceTable;
   /** 테스트용. 없으면 `os.homedir()` */
   homeDir?: string;
   /** 기록 머리에 남길 인격 이름 */
@@ -936,10 +938,11 @@ export class HarnessSession {
     this.flushAllText();
     this.preToolUses.clear();
     // 모델별 사용량이 없으면(이어가기의 첫 턴 등) 본 대화 토큰으로 추정한다.
+    const table = this.deps.priceTable?.();
     const costUsd =
       event.usageByModel === undefined
-        ? estimateCostUsd(event.model, event.usage)
-        : estimateModelUsageCostUsd(event.usageByModel);
+        ? estimateCostUsd(event.model, event.usage, table)
+        : estimateModelUsageCostUsd(event.usageByModel, table);
     this.accumulatedCostUsd += costUsd;
     this.record({
       type: "turn_end",
