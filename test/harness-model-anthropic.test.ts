@@ -29,7 +29,7 @@ const schema = { type: "object", properties: { ok: { type: "boolean" } } };
 function setup(message: Message) {
   const calls: Array<{ body: Record<string, unknown>; options: { signal?: AbortSignal } | undefined }> = [];
   const client = createAnthropicModelClient({
-    apiKey: "test-key",
+    apiKey: async () => "test-key",
     createMessage: async (body, options) => {
       calls.push({ body: body as unknown as Record<string, unknown>, options });
       return message;
@@ -39,6 +39,40 @@ function setup(message: Message) {
 }
 
 const request = { model: "claude-haiku-5-5", system: "시스템", prompt: "질문", schema, maxTokens: 500, purpose: "toneJudge" as const };
+
+describe("createAnthropicModelClient 키", () => {
+  it("부를 때마다 키를 읽고, 키가 바뀌었을 때만 클라이언트를 새로 만든다", async () => {
+    let key = "k1";
+    const made: string[] = [];
+    const client = createAnthropicModelClient({
+      apiKey: async () => key,
+      createClient: (apiKey) => {
+        made.push(apiKey);
+        return async () => reply();
+      },
+    });
+    await client.structured(request);
+    await client.structured(request);
+    expect(made).toEqual(["k1"]);
+    key = "k2";
+    await client.structured(request);
+    expect(made).toEqual(["k1", "k2"]);
+  });
+
+  it("키를 읽지 못하면 그 오류로 던지고 다음 호출에서 다시 읽는다", async () => {
+    let fail = true;
+    const client = createAnthropicModelClient({
+      apiKey: async () => {
+        if (fail) throw new Error("키 없음");
+        return "k";
+      },
+      createClient: () => async () => reply(),
+    });
+    await expect(client.structured(request)).rejects.toThrow("키 없음");
+    fail = false;
+    await expect(client.structured(request)).resolves.toMatchObject({ value: { ok: true } });
+  });
+});
 
 describe("createAnthropicModelClient", () => {
   it("모델·max_tokens·system·사용자 메시지·구조화 출력 schema를 요청에 담는다", async () => {
@@ -73,7 +107,7 @@ describe("createAnthropicModelClient", () => {
     let table = { "claude-haiku-5-5": price };
     let message = reply();
     const client = createAnthropicModelClient({
-      apiKey: "test-key",
+      apiKey: async () => "test-key",
       createMessage: async () => message,
       priceTable: () => table,
     });
@@ -121,7 +155,7 @@ describe("createAnthropicModelClient", () => {
   it("클라이언트가 던진 오류는 그대로 다시 던진다", async () => {
     const failure = new Error("network");
     const client = createAnthropicModelClient({
-      apiKey: "test-key",
+      apiKey: async () => "test-key",
       createMessage: async () => {
         throw failure;
       },

@@ -3,7 +3,7 @@ import type { CommandContext } from "../commands.js";
 import { projectSettingFiles, type ResolvedHarnessConfig } from "../harness/config/resolve.js";
 import { findProjectRoot } from "../harness/config/rulebook.js";
 import type { PermissionMode } from "../harness/events.js";
-import { DEFAULT_PRICE_TABLE, estimateModelUsageCostByModel, type PriceTable } from "../harness/pricing.js";
+import { estimateModelUsageCostByModel, type PriceTable } from "../harness/pricing.js";
 import type { AllowScope } from "../harness/permissionRules/alwaysAllow.js";
 import { saveAllowRules } from "../harness/permissionRules/save.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "../harness/prompts.js";
@@ -88,8 +88,6 @@ export interface OpenConversationParams {
   interactive: boolean;
   /** 참이면 실행기가 생각 요약을 받는다(GUI 혼잣말). 터미널은 넘기지 않는다 */
   thinkingSummary?: boolean;
-  /** 비용 추정 가격표. 계산할 때마다 읽는다. 없으면 기본 가격표 */
-  priceTable?: () => PriceTable;
 }
 
 export interface Conversation {
@@ -120,9 +118,11 @@ export async function openConversation(
   params: OpenConversationParams,
 ): Promise<OpenConversationResult> {
   const { cwd } = params;
-  const { harnessStore, records, notices, migration, configDir, homeDir, userConfig } = services;
+  const { harnessStore, records, notices, migration, configDir, homeDir } = services;
+  // 대화를 여는 때의 앱 설정. 가격표는 계산할 때마다 공용 기능에서 읽는다(관리 창에서 바꾸면 다음 턴부터)
+  const userConfig = services.userConfig();
   const warn = services.onWarning;
-  const priceTable = params.priceTable ?? (() => DEFAULT_PRICE_TABLE);
+  const priceTable = (): PriceTable => services.priceTable();
   const personasDir = join(configDir, "personas");
   // 인격을 세션보다 먼저 열므로 세션 id는 호출 때 늦게 읽는다.
   let chatSession: HarnessSession | undefined;

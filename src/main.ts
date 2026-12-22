@@ -201,9 +201,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     return exitCode;
   }
 
-  let apiKey: string;
+  // 키가 있는지 먼저 확인한다. 공용 기능은 쓸 때 다시 읽는다
   try {
-    apiKey = await readApiKey();
+    await readApiKey();
   } catch (error) {
     if (error instanceof MissingApiKeyError) {
       console.error(error.message);
@@ -220,7 +220,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const cwd = process.cwd();
   const warn = (message: string): void => console.error(message);
   // 저장소·기록·모델 클라이언트·알림 채널을 만들고 이전 대화 옮기기를 백그라운드로 시작한다.
-  const services = createAppServices({ apiKey, userConfig, onWarning: warn });
+  const services = createAppServices({ apiKey: () => readApiKey(), userConfig, onWarning: warn });
   // 시작 질문(첫 실행 가져오기·처음 여는 프로젝트)·관계 검토·성장 승인 질문은 답할 사람이 있을 때만 띄운다.
   const interactive = isInteractive({ stdinIsTty: process.stdin.isTTY === true, stdoutIsTty: process.stdout.isTTY === true });
   const prompts = lateBoundUiPrompts();

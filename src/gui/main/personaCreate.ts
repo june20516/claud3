@@ -45,6 +45,7 @@ export function standalonePersonaCreator(services: AppServices): PersonaCreator 
       modelClient: services.modelClientFor(() => undefined),
       recordResearch: (models, usd) => services.recordCall(researchUsageCall(models, usd)),
       personasDir: join(services.configDir, "personas"),
+      priceTable: () => services.priceTable(),
     })(name, io);
 }
 

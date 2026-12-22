@@ -21,6 +21,7 @@ import { createAppServices, waitForMigrationBeforeExit, type AppServices } from 
 import { readApiKey } from "../../auth.js";
 import type { CarryOver } from "../../harness/carryOver.js";
 import { findProjectRoot } from "../../harness/config/rulebook.js";
+import { resolvePriceTable } from "../../harness/pricing.js";
 import { createHistorySaver, HISTORY_SIZE, loadHistory } from "../../inputHistory.js";
 import { personaColor, type PersonaDisplay } from "../../persona/display.js";
 import { faceFor } from "../../persona/face.js";
@@ -155,7 +156,13 @@ let noticesSubscribed = false;
 let lastRequestId = 0;
 
 /** 비용 기록 읽기. 파일 캐시를 창끼리 나눠 쓰게 프로세스에 하나 */
-const costReader = createCostReader({ dir: configRoot, now: () => new Date(), onWarning: warn });
+const costReader = createCostReader({
+  dir: configRoot,
+  now: () => new Date(),
+  onWarning: warn,
+  // 공용 기능을 만들기 전에는 기본 가격표
+  priceTable: () => services?.priceTable() ?? resolvePriceTable(),
+});
 
 const appStateStore = createAppStateStore({ file: join(configRoot, "gui", "state.json"), onWarning: warn });
 const saveHistory = createHistorySaver(historyFile, (error) => warn(`입력 기록을 저장하지 못했습니다: ${errorText(error)}`));
@@ -985,9 +992,9 @@ function loadServices(): Promise<void> {
     const result = await loadAppServicesSteps({
       readApiKey: () => readApiKey(),
       readUserConfig: () => readUserConfig(configRoot),
-      create: (apiKey, config) =>
+      create: (keys, config) =>
         createAppServices({
-          apiKey,
+          apiKey: keys.api,
           userConfig: config,
           onWarning: warn,
           configDir: configRoot,

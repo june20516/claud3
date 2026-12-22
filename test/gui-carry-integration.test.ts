@@ -42,7 +42,7 @@ function makeServices(): AppServices {
     throw new Error("시험에서는 열지 않습니다");
   };
   const services = createAppServices({
-    apiKey: "sk-test",
+    apiKey: async () => "sk-test",
     userConfig: {},
     onWarning: () => undefined,
     homeDir: tempDir("carry-home-"),

@@ -1,16 +1,32 @@
 import { describe, expect, it, vi } from "vitest";
 import { MissingApiKeyError } from "../src/auth.js";
-import { loadAppServicesSteps, retryAction } from "../src/gui/main/startup.js";
+import { loadAppServicesSteps, retryAction, type StartupKeys } from "../src/gui/main/startup.js";
 
 describe("loadAppServicesSteps", () => {
   it("키 → 설정 → 공용 기능 순서로 돌고 결과를 돌려준다", async () => {
-    const create = vi.fn((apiKey: string, config: { showThinking?: boolean }) => ({ apiKey, config }));
+    const create = vi.fn((_keys: StartupKeys, config: { showThinking?: boolean }) => ({ config }));
     const result = await loadAppServicesSteps({
       readApiKey: async () => "k",
       readUserConfig: async () => ({ config: { showThinking: false }, warnings: ["w"] }),
       create,
     });
-    expect(result).toEqual({ ok: true, services: { apiKey: "k", config: { showThinking: false } }, config: { showThinking: false }, warnings: ["w"] });
+    expect(result).toEqual({ ok: true, services: { config: { showThinking: false } }, config: { showThinking: false }, warnings: ["w"] });
+  });
+
+  it("공용 기능에는 키 값이 아니라 키를 그때그때 읽는 함수를 넘긴다", async () => {
+    let key = "k1";
+    const readApiKey = vi.fn(async () => key);
+    let keys: StartupKeys | undefined;
+    await loadAppServicesSteps({
+      readApiKey,
+      readUserConfig: async () => ({ config: {}, warnings: [] }),
+      create: (received) => {
+        keys = received;
+        return 1;
+      },
+    });
+    key = "k2";
+    expect(await keys?.api()).toBe("k2");
   });
 
   it("키가 없으면 키 안내 문구", async () => {

@@ -49,7 +49,7 @@ function tempDir(prefix: string): string {
 const openedServices: AppServices[] = [];
 function makeServices(): AppServices {
   const services = createAppServices({
-    apiKey: "sk-test",
+    apiKey: async () => "sk-test",
     userConfig: {},
     onWarning: () => undefined,
     homeDir: tempDir("host-home-"),

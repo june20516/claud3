@@ -8,9 +8,9 @@ import type { PermissionPrompter, UserQuestionPrompter } from "../src/harness/pr
 import type { Runner, RunnerOpenParams } from "../src/harness/runner.js";
 import type { RunnerEvent } from "../src/harness/events.js";
 import { openPersona } from "../src/persona/bootstrap.js";
-import { resolvePriceTable } from "../src/harness/pricing.js";
 import { onUsageCall, type UsageCall } from "../src/usageLog.js";
 import { addUsage, readUsage } from "../src/usageStore.js";
+import type { UserConfig } from "../src/userConfig.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
 /** openConversation은 세션을 시작하지 않으므로 실행기를 열지 않는다. 열면 시험이 실패한다. */
@@ -35,7 +35,7 @@ function tempDir(prefix: string): string {
 }
 
 const openedServices: AppServices[] = [];
-function makeServices(options: { persona?: string; chatRunner?: () => Runner } = {}): {
+function makeServices(options: { persona?: string; chatRunner?: () => Runner; userConfig?: UserConfig } = {}): {
   services: AppServices;
   configDir: string;
   warnings: string[];
@@ -54,8 +54,8 @@ function makeServices(options: { persona?: string; chatRunner?: () => Runner } =
   // 인격의 백그라운드 판단이 실제 API를 부르지 않게 가짜 클라이언트를 넣는다
   const model = fakeModelClient({ failure: "시험에서는 부르지 않음" });
   const services = createAppServices({
-    apiKey: "sk-test",
-    userConfig: {},
+    apiKey: async () => "sk-test",
+    userConfig: options.userConfig ?? {},
     onWarning: (message) => warnings.push(message),
     homeDir,
     configDir,
@@ -293,20 +293,21 @@ describe("턴 사용량 기록", () => {
     }
   });
 
-  it("바꾼 가격표로 턴 금액과 modelUsd를 적는다", async () => {
+  it("앱 설정에서 바꾼 가격표(services.priceTable)로 턴 금액과 modelUsd를 적는다", async () => {
     const driven = drivenRunner();
-    const { services } = makeServices({ chatRunner: () => driven.runner });
+    const { services } = makeServices({
+      chatRunner: () => driven.runner,
+      userConfig: { prices: { "claude-sonnet-5-5": { input: 4, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } } },
+    });
     const calls: UsageCall[] = [];
     const off = onUsageCall((call) => calls.push(call));
     try {
-      const table = resolvePriceTable({ "claude-sonnet-5-5": { input: 4, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } });
       const result = await openConversation(services, {
         cwd: tempDir("app-cwd-"),
         prompter,
         asker,
         initialMode: "default",
         interactive: false,
-        priceTable: () => table,
       });
       if (!result.ok) throw new Error(result.message);
       const { conversation } = result;
@@ -433,7 +434,7 @@ describe("사용량 기록", () => {
       }),
     });
     const research = createAppServices({
-      apiKey: "sk-test",
+      apiKey: async () => "sk-test",
       userConfig: {},
       onWarning: () => undefined,
       homeDir: tempDir("app-home-"),
