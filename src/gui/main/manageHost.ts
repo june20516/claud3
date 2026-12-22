@@ -104,8 +104,14 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
   const { config } = deps;
   /** 마지막 연결 확인 결과. 키를 바꾸거나 지우면 지운다 */
   const checks = new Map<KeyKind, Pick<KeyStatus, "check" | "checkedAt">>();
+  /** 키 종류별 세대. 키를 저장·삭제할 때 올려, 그 전에 시작한 연결 확인의 늦은 결과를 버린다 */
+  const generations = new Map<KeyKind, number>();
+  const generationOf = (kind: KeyKind): number => generations.get(kind) ?? 0;
 
-  // 설정 쓰기는 앞의 것이 끝난 뒤 지금 값에 합쳐 쓴다(keys·prices·shortcuts는 객체째 바꾸므로)
+  // 설정 쓰기는 앞의 것이 끝난 뒤 지금 값에 합쳐 쓴다(keys·prices·shortcuts는 객체째 바꾸므로).
+  // 한계: 합치는 바탕은 쓰기 직전에 다시 읽은 값(`freshConfig`)이지만, 다시 읽기와 쓰기 사이에 다른 프로세스
+  // (터미널 등)가 같은 키를 바꾸면 그 변경은 덮인다. `writeUserConfig`의 잠금은 patch 한 번만 감싸므로
+  // 읽고-합치고-쓰기 전체를 잠그려면 config 계약(update 함수)을 바꿔야 한다.
   let chain: Promise<unknown> = Promise.resolve();
   function serial<T>(task: () => Promise<T>): Promise<T> {
     const run = chain.then(task);
@@ -123,6 +129,16 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
     }
     await reload();
     return "ok";
+  }
+
+  /** 합치기 바탕으로 쓸 설정. 다시 읽기가 실패하면 들고 있던 값을 쓴다(경고는 쓰기 뒤 다시 읽기가 낸다) */
+  async function freshConfig(): Promise<UserConfig> {
+    try {
+      await config.reload();
+    } catch {
+      // 들고 있던 값으로 합친다
+    }
+    return config.read();
   }
 
   async function reload(): Promise<void> {
@@ -151,10 +167,12 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
 
   async function keyStatus(kind: KeyKind): Promise<KeyStatus> {
     const changedOn = config.read().keys?.[kind]?.changedOn;
+    const registered = await isRegistered(kind);
     return {
-      registered: await isRegistered(kind),
+      registered,
       ...(changedOn === undefined ? {} : { changedOn }),
-      ...checks.get(kind),
+      // 키가 없으면 앞의 연결 결과는 뜻이 없다
+      ...(registered ? checks.get(kind) : {}),
     };
   }
 
@@ -236,8 +254,9 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
    */
   async function afterKeyChanged(kind: KeyKind): Promise<KeyConfigOutcome> {
     if (kind === "api") deps.costSync.stop();
+    generations.set(kind, generationOf(kind) + 1);
     checks.delete(kind);
-    const current = config.read();
+    const current = await freshConfig();
     const patch: Partial<UserConfig> = { keys: { ...current.keys, [kind]: { changedOn: deps.today() } } };
     if (kind === "api") {
       const restSync = { ...current.costSync };
@@ -262,13 +281,15 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
     return outcome;
   }
 
-  async function runCheck(kind: KeyKind, key: string): Promise<void> {
+  /** 연결을 확인해 기억한다. 확인하는 사이 키가 바뀌었으면(세대가 다르면) 결과를 버린다 */
+  async function runCheck(kind: KeyKind, key: string, generation: number): Promise<void> {
     let check: KeyCheckResult;
     try {
       check = await deps.checkKey(kind, key);
     } catch {
       check = "failed";
     }
+    if (generation !== generationOf(kind)) return;
     checks.set(kind, { check, checkedAt: deps.now().toISOString() });
   }
 
@@ -282,7 +303,7 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
         return { ...(await keyStatus(kind)), error: "keychain" };
       }
       const outcome = await afterKeyChanged(kind);
-      await runCheck(kind, key);
+      await runCheck(kind, key, generationOf(kind));
       const status = await keyStatus(kind);
       await refreshState();
       return outcome === "ok" ? status : { ...status, error: outcome };
@@ -304,13 +325,15 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
   }
 
   async function checkKey(kind: KeyKind): Promise<KeyStatus> {
+    // 키를 읽기 전의 세대: 읽은 뒤 저장·삭제가 끼어들면 이 확인은 옛 키의 것이다
+    const generation = generationOf(kind);
     let key: string | undefined;
     try {
       key = await deps.keychain.read(kind);
     } catch {
       key = undefined;
     }
-    if (key !== undefined) await runCheck(kind, key);
+    if (key !== undefined) await runCheck(kind, key, generation);
     const status = await keyStatus(kind);
     await refreshState();
     return status;
@@ -342,11 +365,13 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
       const next = generalPatch(patch);
       if (next === undefined) return { ok: false, reason: "invalid" };
       if (Object.keys(next).length === 0) return { ok: true };
-      const before = general(config.read());
+      // 쓰기 전 값과 patch로 비교한다(쓰기 뒤 다시 읽기가 실패해도 알림이 가게)
+      const before = general(await freshConfig());
       if ((await writeConfig(next)) === "configBroken") return { ok: false, reason: "configBroken" };
-      const after = general(config.read());
       const shown =
-        before.showThinking !== after.showThinking || before.theme !== after.theme || before.uiLanguage !== after.uiLanguage;
+        (patch.showThinking !== undefined && patch.showThinking !== before.showThinking) ||
+        (patch.theme !== undefined && patch.theme !== before.theme) ||
+        (patch.uiLanguage !== undefined && patch.uiLanguage !== before.uiLanguage);
       if (shown) deps.onSettingsChanged();
       await refreshState();
       return { ok: true };
@@ -355,7 +380,7 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
 
   function setPrice(model: string, price: ModelPrice | null): Promise<SettingsResult> {
     return serial(async () => {
-      const prices = { ...config.read().prices };
+      const prices = { ...(await freshConfig()).prices };
       const defaultPrice = DEFAULT_PRICE_TABLE[model];
       if (price === null || (defaultPrice !== undefined && samePrice(price, defaultPrice))) delete prices[model];
       else prices[model] = { ...price };
@@ -381,7 +406,7 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
 
   function setAppKeyId(id: string): Promise<void> {
     return serial(async () => {
-      const outcome = await writeConfig({ costSync: { ...config.read().costSync, apiKeyId: id } });
+      const outcome = await writeConfig({ costSync: { ...(await freshConfig()).costSync, apiKeyId: id } });
       if (outcome === "configBroken") throw new Error("설정 파일이 깨져 앱 키 ID를 저장하지 않았습니다");
       // 키 id가 정해졌으니 동기화를 처음부터 다시 한다
       deps.costSync.keysChanged();
@@ -389,9 +414,12 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
     });
   }
 
-  /** 바꾼 단축키를 쓴다. 기본값과 같으면 설정에서 지운다 */
-  async function writeShortcuts(changes: Partial<Record<ShortcutAction, string>>): Promise<ShortcutResult> {
-    const shortcuts = { ...config.read().shortcuts };
+  /** 바탕(base)에 바꾼 단축키를 합쳐 쓴다. 기본값과 같으면 설정에서 지운다 */
+  async function writeShortcuts(
+    base: UserConfig["shortcuts"],
+    changes: Partial<Record<ShortcutAction, string>>,
+  ): Promise<ShortcutResult> {
+    const shortcuts = { ...base };
     for (const spec of SHORTCUT_ACTIONS) {
       const key = changes[spec.action];
       if (key === undefined) continue;
@@ -417,9 +445,10 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
     return serial(async () => {
       const resolved = resolveShortcut(action, key);
       if (!("key" in resolved)) return resolved;
-      const conflict = findConflict(effectiveShortcuts(config.read().shortcuts), action, resolved.key);
+      const { shortcuts } = await freshConfig();
+      const conflict = findConflict(effectiveShortcuts(shortcuts), action, resolved.key);
       if (conflict !== undefined) return { conflict };
-      return writeShortcuts({ [action]: resolved.key });
+      return writeShortcuts(shortcuts, { [action]: resolved.key });
     });
   }
 
@@ -428,9 +457,11 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
       if (key === null) return { reject: "invalid" };
       const resolved = resolveShortcut(action, key);
       if (!("key" in resolved)) return resolved;
-      const conflict = findConflict(effectiveShortcuts(config.read().shortcuts), action, resolved.key);
+      const { shortcuts } = await freshConfig();
+      const conflict = findConflict(effectiveShortcuts(shortcuts), action, resolved.key);
       // 상대 동작은 단축키 없음(빈 글)으로 둔다(spec D18)
-      return writeShortcuts(conflict === undefined ? { [action]: resolved.key } : { [conflict]: "", [action]: resolved.key });
+      const changes = conflict === undefined ? { [action]: resolved.key } : { [conflict]: "", [action]: resolved.key };
+      return writeShortcuts(shortcuts, changes);
     });
   }
 

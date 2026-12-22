@@ -156,7 +156,7 @@ describe("saveKey", () => {
     expect(keychain.get("api")).toBe(API_KEY);
     expect(disk.value).toEqual({ showThinking: false, keys: { api: { changedOn: TODAY } } });
     expect(log).toEqual([
-      "keychain.write:api", "stop", "write", "invalidate:api", "reload", "keysChanged", "keysChangedEvent:api", "checkKey",
+      "keychain.write:api", "stop", "reload", "write", "invalidate:api", "reload", "keysChanged", "keysChangedEvent:api", "checkKey",
     ]);
     expect(deps.checkKey).toHaveBeenCalledWith("api", API_KEY);
     expect(status).toEqual({ registered: true, changedOn: TODAY, check: "ok", checkedAt: "2026-12-22T03:00:00.000Z" });
@@ -172,7 +172,7 @@ describe("saveKey", () => {
       costSync: { apiKeyId: "k1" },
       keys: { api: { changedOn: "2026-12-01" }, admin: { changedOn: TODAY } },
     });
-    expect(log).toEqual(["keychain.write:admin", "write", "invalidate:admin", "reload", "keysChanged", "keysChangedEvent:admin", "checkKey"]);
+    expect(log).toEqual(["keychain.write:admin", "reload", "write", "invalidate:admin", "reload", "keysChanged", "keysChangedEvent:admin", "checkKey"]);
   });
 
   it("다듬을 수 없는 값이면 저장하지 않고 invalid", async () => {
@@ -239,7 +239,7 @@ describe("deleteKey·checkKey", () => {
     const status = await host.deleteKey("api");
     expect(status).toEqual({ registered: false, changedOn: TODAY });
     expect(disk.value).toEqual({ keys: { api: { changedOn: TODAY } } });
-    expect(log).toEqual(["keychain.delete:api", "stop", "write", "invalidate:api", "reload", "keysChanged", "keysChangedEvent:api"]);
+    expect(log).toEqual(["keychain.delete:api", "stop", "reload", "write", "invalidate:api", "reload", "keysChanged", "keysChangedEvent:api"]);
   });
 
   it("Admin 키 삭제는 costSync.keysChanged를 부른다", async () => {
@@ -273,6 +273,30 @@ describe("deleteKey·checkKey", () => {
     expect((await host.manageState()).keys.admin).toEqual(status);
   });
 
+  it("확인하는 사이 키를 바꾸면 옛 확인의 늦은 결과를 버린다", async () => {
+    const { host, deps } = setup({ keys: { api: API_KEY } });
+    let releaseOld: (result: "unauthorized") => void = () => undefined;
+    deps.checkKey = vi.fn(async (_kind: KeyKind, key: string) => {
+      if (key === API_KEY) return new Promise<"unauthorized">((resolve) => (releaseOld = resolve));
+      return "ok" as const;
+    });
+    const oldCheck = host.checkKey("api");
+    await vi.waitFor(() => expect(deps.checkKey).toHaveBeenCalledTimes(1));
+    const saved = await host.saveKey("api", "sk-ant-api03-NEWKEY");
+    expect(saved.check).toBe("ok");
+    releaseOld("unauthorized");
+    await oldCheck;
+    expect((await host.manageState()).keys.api.check).toBe("ok");
+  });
+
+  it("키가 없으면 앞의 연결 결과를 붙이지 않는다", async () => {
+    const { host, keychain } = setup({ keys: { admin: "sk-ant-admin01-xyz" } });
+    await host.checkKey("admin");
+    // 밖(다른 도구)에서 지웠다
+    keychain.delete("admin");
+    expect((await host.manageState()).keys.admin).toEqual({ registered: false });
+  });
+
   it("등록되지 않은 키는 확인하지 않는다", async () => {
     const { host, deps } = setup();
     expect(await host.checkKey("api")).toEqual({ registered: false });
@@ -286,8 +310,18 @@ describe("setGeneral", () => {
     const result = await host.setGeneral({ theme: "dark", showThinking: false, uiLanguage: "en", permissionMode: "plan" });
     expect(result).toEqual({ ok: true });
     expect(disk.value).toEqual({ guiTheme: "dark", showThinking: false, uiLanguage: "en", permissionMode: "plan" });
-    expect(log).toEqual(["write", "reload", "settingsChanged"]);
+    expect(log).toEqual(["reload", "write", "reload", "settingsChanged"]);
     expect(deps.config.read().guiTheme).toBe("dark");
+  });
+
+  it("쓰기 뒤 다시 읽기가 실패해도 바뀐 화면 설정을 알린다", async () => {
+    const { host, deps } = setup();
+    deps.config.reload = vi.fn(async () => {
+      throw new Error("읽기 실패");
+    });
+    expect(await host.setGeneral({ uiLanguage: "en" })).toEqual({ ok: true });
+    expect(deps.onSettingsChanged).toHaveBeenCalledTimes(1);
+    expect(deps.onWarning).toHaveBeenCalled();
   });
 
   it("화면 설정이 바뀌지 않았으면 알리지 않는다", async () => {
@@ -310,6 +344,14 @@ describe("setGeneral", () => {
     }
   });
 
+  it("합치기 바탕은 쓰기 직전에 다시 읽은 값이다(밖에서 바뀐 키를 덮지 않는다)", async () => {
+    const { host, disk } = setup({ config: { prices: { "a-model": { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } } } });
+    // 처리기가 들고 있는 값과 달리, 디스크에 다른 모델 가격이 더해졌다
+    disk.value = { prices: { ...disk.value.prices, "b-model": { input: 2, output: 2, cacheRead: 2, cacheWrite: 2 } } };
+    await host.setPrice("c-model", { input: 3, output: 3, cacheRead: 3, cacheWrite: 3 });
+    expect(Object.keys(disk.value.prices ?? {})).toEqual(["a-model", "b-model", "c-model"]);
+  });
+
   it("기본 룰북 이름이면 키를 지우고, 아니면 중복 없이 적는다", async () => {
     const { host, disk } = setup({ config: { rulebookNames: ["CLAUDE.md"] } });
     await host.setGeneral({ rulebookNames: ["AGENTS.md", "CLAUDE.md"] });
@@ -330,7 +372,8 @@ describe("setGeneral", () => {
   it("깨진 설정 파일이면 configBroken", async () => {
     const { host, deps } = setup({ broken: true });
     expect(await host.setGeneral({ showThinking: false })).toEqual({ ok: false, reason: "configBroken" });
-    expect(deps.config.reload).not.toHaveBeenCalled();
+    // 합치기 바탕을 읽는 한 번뿐, 쓰기 뒤 다시 읽지 않는다
+    expect(deps.config.reload).toHaveBeenCalledTimes(1);
     expect(deps.onSettingsChanged).not.toHaveBeenCalled();
   });
 
@@ -350,7 +393,7 @@ describe("가격", () => {
     const { host, disk, log } = setup();
     expect(await host.setPrice("claude-opus-5-5", price)).toEqual({ ok: true });
     expect(disk.value).toEqual({ prices: { "claude-opus-5-5": price } });
-    expect(log).toEqual(["write", "reload"]);
+    expect(log).toEqual(["reload", "write", "reload"]);
   });
 
   it("기본값과 같은 가격이나 null이면 키를 지운다", async () => {
@@ -400,7 +443,7 @@ describe("단축키", () => {
     const { host, disk, log } = setup();
     expect(await host.setShortcut("find", "CmdOrCtrl+Shift+J")).toEqual({ ok: true });
     expect(disk.value).toEqual({ shortcuts: { find: "Shift+CmdOrCtrl+J" } });
-    expect(log).toEqual(["write", "reload", "settingsChanged"]);
+    expect(log).toEqual(["reload", "write", "reload", "settingsChanged"]);
   });
 
   it("기본값과 같은 키나 null은 설정에서 지운다", async () => {
@@ -424,6 +467,12 @@ describe("단축키", () => {
     expect(deps.onSettingsChanged).toHaveBeenCalledTimes(1);
     const state = await host.manageState();
     expect(state.shortcuts.find((row) => row.action === "openSessions")?.key).toBe("");
+  });
+
+  it("forceShortcut은 겹침이 없으면 그 동작만 저장한다", async () => {
+    const { host, disk } = setup({ config: { shortcuts: { focusInput: "CmdOrCtrl+M" } } });
+    expect(await host.forceShortcut("find", "CmdOrCtrl+J")).toEqual({ ok: true });
+    expect(disk.value).toEqual({ shortcuts: { focusInput: "CmdOrCtrl+M", find: "CmdOrCtrl+J" } });
   });
 
   it("forceShortcut은 key가 null이면 거절한다", async () => {
@@ -456,7 +505,14 @@ describe("비용 동기화", () => {
     const { host, disk, log } = setup({ config: { keys: { admin: { changedOn: "2026-12-01" } } } });
     await host.setAppKeyId("k1");
     expect(disk.value).toEqual({ keys: { admin: { changedOn: "2026-12-01" } }, costSync: { apiKeyId: "k1" } });
-    expect(log).toEqual(["write", "reload", "keysChanged"]);
+    expect(log).toEqual(["reload", "write", "reload", "keysChanged"]);
+  });
+
+  it("setAppKeyId는 설정이 깨졌으면 던지고 동기화를 다시 시작하지 않는다", async () => {
+    const { host, deps, states } = setup({ broken: true });
+    await expect(host.setAppKeyId("k1")).rejects.toThrow("앱 키 ID를 저장하지 않았습니다");
+    expect(deps.costSync.keysChanged).not.toHaveBeenCalled();
+    expect(states).toEqual([]);
   });
 
   it("listAppKeys는 동기화 쪽 목록을 그대로 돌려준다", async () => {
