@@ -26,8 +26,12 @@ const profile = JSON.parse(
 
 const tempDirs: string[] = [];
 const openedServices: AppServices[] = [];
+const openedHosts: ConversationHost[] = [];
 
 afterEach(async () => {
+  // 열어 둔 호스트를 닫아 세션 기록 쓰기를 끝낸 뒤(close가 기다림) 폴더를 지운다. 닫지 않으면 마지막 턴의 기록이
+  // 지우는 도중에 쓰여 rmSync가 ENOTEMPTY로 실패한다
+  await Promise.all(openedHosts.splice(0).map((host) => host.close()));
   await Promise.all(openedServices.splice(0).map((services) => services.migration.done));
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -105,8 +109,8 @@ function setup() {
     messages.push(message);
   };
   let requestId = 0;
-  const makeHost = (persona: string): ConversationHost =>
-    createConversationHost({
+  const makeHost = (persona: string): ConversationHost => {
+    const created = createConversationHost({
       windowId: 1,
       cwd: CWD,
       persona,
@@ -126,6 +130,9 @@ function setup() {
       cost: { brief: async () => ({ sessionUsd: 0, today: { usd: 0 }, remaining: { usd: 0, confirmed: false } }), subscribe: () => () => undefined },
       nextRequestId: () => ++requestId,
     });
+    openedHosts.push(created);
+    return created;
+  };
   let host = makeHost("rapi");
   const flow = createCarryFlow({
     host: () => host,
