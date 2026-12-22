@@ -89,8 +89,8 @@ async function toImageBlock(image: InputImage, readFile: ReadFile) {
   let bytes: Buffer | Uint8Array;
   try {
     bytes = await readFile(image.path);
-  } catch {
-    throw new Error(`${IMAGE_READ_FAILED_PREFIX}${basename(image.path)}`);
+  } catch (error) {
+    throw new Error(`${IMAGE_READ_FAILED_PREFIX}${basename(image.path)}`, { cause: error });
   }
   const data = Buffer.from(bytes).toString("base64");
   return { type: "image" as const, source: { type: "base64" as const, media_type: image.mediaType, data } };
@@ -179,6 +179,8 @@ class ClaudeSdkSession implements RunnerSession {
   private pending: Promise<void> = Promise.resolve();
   /** 지금 연결의 하네스 구성. 다시 연결할 때 `reconnectConfig`로 바꾼다 */
   private config: RunnerConfig;
+  /** 그림 읽기·모드 변경을 기다리며 아직 SDK에 넣지 않은 입력. interrupt하면 취소 표시를 한다 */
+  private waitingDelivery: { cancelled: boolean } | undefined;
   /** 이 연결에서 이미 알린 연결 실패 MCP 서버 */
   private warnedMcpServers = new Set<string>();
 
@@ -202,6 +204,11 @@ class ClaudeSdkSession implements RunnerSession {
 
   async interrupt(): Promise<void> {
     if (!this.busy || this.closed) return;
+    // 아직 SDK에 넣지 않았으면 넣지 않고 끝낸다(멈출 SDK 턴이 없다)
+    if (!this.turnInFlight && this.waitingDelivery !== undefined) {
+      this.waitingDelivery.cancelled = true;
+      return;
+    }
     try {
       await this.query.interrupt();
     } catch (error) {
@@ -281,29 +288,45 @@ class ClaudeSdkSession implements RunnerSession {
   private deliver(input: UserInput): void {
     this.busy = true;
     const queue = this.input;
+    const delivery = { cancelled: false };
+    this.waitingDelivery = delivery;
     this.enqueue(async () => {
-      let message: SDKUserMessage;
       try {
-        message = await toUserMessage(input, this.deps.readFile ?? readFileFromDisk);
-      } catch (error) {
-        // 그사이 연결이 끊겼으면 턴은 이미 닫혔다.
-        if (this.closed || queue !== this.input) return;
-        this.busy = false;
-        this.emit({ type: "error", message: errorText(error) });
-        this.emitFailedTurnEnd();
-        return;
+        await this.deliverNow(input, queue, delivery);
+      } finally {
+        if (this.waitingDelivery === delivery) this.waitingDelivery = undefined;
       }
-      const ok = await this.applyPermissionMode();
+    });
+  }
+
+  private async deliverNow(input: UserInput, queue: AsyncQueue<SDKUserMessage>, delivery: { cancelled: boolean }): Promise<void> {
+    let message: SDKUserMessage;
+    try {
+      message = await toUserMessage(input, this.deps.readFile ?? readFileFromDisk);
+    } catch (error) {
+      // 그사이 연결이 끊겼으면 턴은 이미 닫혔다.
       if (this.closed || queue !== this.input) return;
-      if (ok) {
-        this.turnInFlight = true;
-        queue.push(message);
-        return;
-      }
-      // auto에서 못 벗어났으면 보내지 않는다. 다음 입력 때 다시 시도한다.
+      this.busy = false;
+      this.emit({ type: "error", message: errorText(error) });
+      this.emitFailedTurnEnd();
+      return;
+    }
+    const ok = await this.applyPermissionMode();
+    if (this.closed || queue !== this.input) return;
+    if (delivery.cancelled) {
+      // 넣기 전에 중단했다. 턴을 닫아 하네스가 다음 입력을 받게 한다
       this.busy = false;
       this.emitFailedTurnEnd();
-    });
+      return;
+    }
+    if (ok) {
+      this.turnInFlight = true;
+      queue.push(message);
+      return;
+    }
+    // auto에서 못 벗어났으면 보내지 않는다. 다음 입력 때 다시 시도한다.
+    this.busy = false;
+    this.emitFailedTurnEnd();
   }
 
   /**

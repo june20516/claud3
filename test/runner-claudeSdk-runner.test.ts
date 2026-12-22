@@ -1033,6 +1033,60 @@ describe("그림 입력", () => {
     expect(sdk.last.contents).toEqual(["다시"]);
   });
 
+  it("그림을 읽지 못한 오류는 원래 오류를 cause로 남긴다", async () => {
+    const original = new Error("EACCES");
+    const readFile = async (): Promise<Buffer> => {
+      throw original;
+    };
+    await expect(toUserMessage({ text: "", source: "human", images: [PNG] }, readFile)).rejects.toMatchObject({
+      message: `${IMAGE_READ_FAILED_PREFIX}a.png`,
+      cause: original,
+    });
+  });
+
+  it("그림을 읽는 중 interrupt하면 그 입력을 보내지 않고 턴을 실패로 닫는다. 다음 입력은 간다", async () => {
+    let finishRead = (): void => {};
+    const readFile = () =>
+      new Promise<Buffer>((resolve) => {
+        finishRead = () => resolve(Buffer.from("x"));
+      });
+    const { sdk, session, events } = setup({ readFile });
+    session.send({ text: "이거", source: "human", images: [PNG] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.interrupt();
+    finishRead();
+    await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+    expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sdk.last.contents).toEqual([]);
+    expect(sdk.last.interrupt).not.toHaveBeenCalled();
+
+    session.send({ text: "다시", source: "human" });
+    await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+    expect(sdk.last.contents).toEqual(["다시"]);
+  });
+
+  it("그림을 읽는 도중 연결이 끊기고 읽기도 실패하면 이미 닫힌 턴을 다시 닫지 않는다", async () => {
+    let failRead = (): void => {};
+    const readFile = () =>
+      new Promise<Buffer>((_resolve, reject) => {
+        failRead = () => reject(new Error("ENOENT"));
+      });
+    const { sdk, session, events } = setup({
+      readFile,
+      resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } },
+    });
+    sdk.failOnNextInput(new Error("died"));
+    session.send({ text: "앞", source: "human" });
+    session.send({ text: "그림", source: "human", images: [PNG] });
+    await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+    failRead();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events.map((event) => event.type)).toEqual(["error", "turn_end"]);
+    expect(ofType(events, "error").map((event) => event.message)).toEqual(["died"]);
+    expect(sdk.last.contents).toEqual([]);
+  });
+
   it.each([
     { text: "이거 봐", prompt: "이거 봐" },
     { text: "", prompt: "" },
