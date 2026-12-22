@@ -66,6 +66,8 @@ export interface UserConfigResult {
   config: UserConfig;
   /** 읽었지만 쓰지 못한 값에 대한 안내. 설정이 틀려도 실행은 계속한다. */
   warnings: string[];
+  /** 파일이 JSON이 아니거나 객체가 아니어서 통째로 읽지 못했다(`config`는 빈 설정). 다시 읽는 쪽은 들고 있던 값을 둔다 */
+  broken?: true;
 }
 
 function isErrorWithCode(error: unknown, code: string): boolean {
@@ -89,10 +91,10 @@ export async function readUserConfig(dir: string = configDir()): Promise<UserCon
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { config: {}, warnings: [`${filePath}: JSON 형식이 아닙니다`] };
+    return { config: {}, warnings: [`${filePath}: JSON 형식이 아닙니다`], broken: true };
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { config: {}, warnings: [`${filePath}: JSON 객체가 아닙니다`] };
+    return { config: {}, warnings: [`${filePath}: JSON 객체가 아닙니다`], broken: true };
   }
 
   const record = parsed as Record<string, unknown>;

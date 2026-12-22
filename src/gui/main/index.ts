@@ -141,6 +141,8 @@ interface StartEntry extends EntryBase {
 /** 관리 창(앱에 하나). 대화 없이 관리 처리기만 쓴다 */
 interface ManageEntry extends EntryBase {
   kind: "manage";
+  /** 열 때 요청한 화면. 첫 ready()에 manage:navigate로 보낸다(화면 저장이 실패해도 그 화면으로 열리게) */
+  openSection?: ManageSection;
 }
 
 type Entry = ChatEntry | StartEntry | ManageEntry;
@@ -458,7 +460,7 @@ function refreshManage(): Promise<void> {
 async function openManage(section?: ManageSection): Promise<void> {
   if (quitting) return;
   if (section !== undefined) {
-    // 새로 열면 저장한 화면으로 연다. 열려 있으면 아래에서 manage:navigate로 바꾼다
+    // 다음에 열 때의 화면으로 적는다. 지금 창은 열려 있으면 아래에서, 새로 열면 첫 ready() 뒤 manage:navigate로 바꾼다
     await manageHost.setManageSection(section).catch((error: unknown) => warn(`${APP_STATE_WRITE_FAILED_MESSAGE}: ${errorText(error)}`));
   }
   const existing = manageEntry();
@@ -468,13 +470,13 @@ async function openManage(section?: ManageSection): Promise<void> {
     focusWindow(existing.window);
     return;
   }
-  openingManage ??= createManageWindow().finally(() => {
+  openingManage ??= createManageWindow(section).finally(() => {
     openingManage = undefined;
   });
   await openingManage;
 }
 
-async function createManageWindow(): Promise<void> {
+async function createManageWindow(section: ManageSection | undefined): Promise<void> {
   const { manage } = await appStateStore.read();
   if (quitting) return;
   const window = createAppWindow({
@@ -485,7 +487,7 @@ async function createManageWindow(): Promise<void> {
     onReloadGaveUp: showReloadGaveUp,
   });
   const id = window.id;
-  const entry: ManageEntry = { kind: "manage", ...entryBase(window) };
+  const entry: ManageEntry = { kind: "manage", ...entryBase(window), ...(section === undefined ? {} : { openSection: section }) };
   entries.set(id, entry);
   windowManager.setManageWindow(id);
   watchFind(entry);
@@ -933,7 +935,11 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     if (entry.kind === "manage") {
       post(entry.window, settingsMessage());
       markReady(entry);
-      return manageHost.refreshState();
+      const section = entry.openSection;
+      entry.openSection = undefined;
+      return manageHost.refreshState().then(() => {
+        if (section !== undefined) post(entry.window, { channel: "manage:navigate", section });
+      });
     }
     entry.host.ready();
     markReady(entry);

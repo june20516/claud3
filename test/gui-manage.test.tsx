@@ -542,4 +542,43 @@ describe("수정 라운드 2", () => {
     await edit(t("priceCacheRead"), "0.3");
     expect(api.setPrice).toHaveBeenLastCalledWith("claude-sonnet-5-5", { input: 2, output: 10, cacheRead: 0.3, cacheWrite: 2.5 });
   });
+  it("가격: 더한 모델을 뺀 뒤의 수정은 빼기 전에 고친 값을 다시 쓰지 않는다", async () => {
+    const prices: ManageState["prices"] = [
+      { model: "my-model", price: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.5 }, isDefault: false },
+    ];
+    const { api } = await renderWindow(baseState({ section: "settings:cost", prices }), {
+      setPrice: vi.fn(() => never<{ ok: true }>()),
+    });
+    const myCell = (field: string) => screen.getByLabelText(t("priceCellLabel", { model: "my-model", field })) as HTMLInputElement;
+    fireEvent.change(myCell(t("priceInput")), { target: { value: "3" } });
+    await act(async () => { fireEvent.blur(myCell(t("priceInput"))); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("priceRemove") })); });
+    expect(api.setPrice).toHaveBeenLastCalledWith("my-model", null);
+    fireEvent.change(myCell(t("priceOutput")), { target: { value: "5" } });
+    await act(async () => { fireEvent.blur(myCell(t("priceOutput"))); });
+    expect(api.setPrice).toHaveBeenLastCalledWith("my-model", { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.5 });
+  });
+
+  it("가격: 전체 재설정이 실패하면 기본값 바탕을 빼고 보이는 값으로 고친다", async () => {
+    const opus = baseState().prices[0]!;
+    const prices: ManageState["prices"] = [
+      opus,
+      { ...sonnet()[0]!, price: { input: 2.4, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, isDefault: false },
+    ];
+    const { api } = await renderWindow(baseState({ section: "settings:cost", prices }), {
+      setPrice: vi.fn(() => never<{ ok: true }>()),
+      resetPrices: vi.fn(async () => ({ ok: false as const, reason: "configBroken" as const })),
+    });
+    // 다른 모델의 저장 하나를 처리 중으로 둔다(처리 중인 저장이 남아 있으면 바탕을 통째로 비우지 않는다)
+    const opusCell = screen.getByLabelText(t("priceCellLabel", { model: "claude-opus-5-5", field: t("priceInput") }));
+    fireEvent.change(opusCell, { target: { value: "5" } });
+    await act(async () => { fireEvent.blur(opusCell); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("resetToDefault") })); });
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: t("resetToDefault") }));
+    });
+    expect(screen.getByText(t("configBroken"))).toBeTruthy();
+    await edit(t("priceCacheRead"), "0.3");
+    expect(api.setPrice).toHaveBeenLastCalledWith("claude-sonnet-5-5", { input: 2.4, output: 10, cacheRead: 0.3, cacheWrite: 2.5 });
+  });
 });

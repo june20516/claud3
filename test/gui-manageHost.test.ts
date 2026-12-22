@@ -5,6 +5,7 @@ import type { AppState } from "../src/gui/main/appState.js";
 import { createManageHost, type ManageHostDeps } from "../src/gui/main/manageHost.js";
 import { defaultPanels, type CostSyncStatus, type ManageState } from "../src/gui/shared/ipc.js";
 import { ConfigBrokenError, type UserConfig } from "../src/userConfig.js";
+import { InvalidKeyInputError } from "../src/auth.js";
 
 const API_KEY = "sk-ant-api03-SECRETVALUE-abcd";
 const TODAY = "2026-12-22";
@@ -72,6 +73,7 @@ function setup(options: { config?: UserConfig; keys?: Partial<Record<KeyKind, st
         return syncStatus;
       }),
       stop: vi.fn(() => void log.push("stop")),
+      fail: vi.fn((code) => void log.push(`fail:${code}`)),
       keysChanged: vi.fn(() => void log.push("keysChanged")),
       listAppKeys: vi.fn(async () => [{ id: "k1", name: "앱", hint: "sk-ant-api03-R2D...igAA", createdAt: "2026-01-01" }]),
     },
@@ -139,12 +141,27 @@ describe("manageState", () => {
     expect(fixture.deps.onWarning).toHaveBeenCalled();
   });
 
-  it("setManageSection은 앱 상태에 화면을 적고 상태를 알린다", async () => {
+  it("setManageSection은 앱 상태에 화면을 적고, 화면이 이미 고른 화면이라 상태는 다시 보내지 않는다", async () => {
     const { host, appState, states } = setup();
     await host.setManageSection("settings:cost");
     expect(appState.value.manage).toEqual({ section: "settings:cost" });
     expect((await host.manageState()).section).toBe("settings:cost");
-    expect(states.at(-1)?.section).toBe("settings:cost");
+    expect(states).toEqual([]);
+  });
+
+  it("refreshState가 겹치면 가장 나중에 시작한 상태만 보낸다", async () => {
+    const fixture = setup();
+    const reads: Array<(value: { startingCreditUsd: number; spentUsd: number }) => void> = [];
+    fixture.deps.usage.read = () => new Promise((resolve) => reads.push(resolve));
+    const host = createManageHost(fixture.deps);
+    const first = host.refreshState();
+    const second = host.refreshState();
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    reads[1]({ startingCreditUsd: 2, spentUsd: 0 });
+    await second;
+    reads[0]({ startingCreditUsd: 1, spentUsd: 0 });
+    await first;
+    expect(fixture.states.map((state) => state.startingCredit.usd)).toEqual([2]);
   });
 });
 
@@ -207,13 +224,22 @@ describe("saveKey", () => {
     expect(status.check).toBe("failed");
   });
 
-  it("설정 파일이 깨졌으면 키는 저장하되 error configBroken이고, API 키 id를 못 지웠으니 동기화를 다시 시작하지 않는다", async () => {
+  it("설정 파일이 깨졌으면 키는 저장하되 error configBroken이고, API 키 id를 못 지웠으니 동기화를 다시 시작하지 않고 쓰기 실패로 둔다", async () => {
     const { host, log, keychain } = setup({ broken: true });
     const status = await host.saveKey("api", API_KEY);
     expect(keychain.get("api")).toBe(API_KEY);
     expect(status.error).toBe("configBroken");
     expect(log).toContain("invalidate:api");
     expect(log).not.toContain("keysChanged");
+    expect(log).toContain("fail:write");
+  });
+
+  it("키체인이 키 형식을 거절하면 invalid", async () => {
+    const { host, deps } = setup();
+    deps.keychain.write = vi.fn(async () => {
+      throw new InvalidKeyInputError("키체인 명령이 너무 깁니다");
+    });
+    expect((await host.saveKey("api", API_KEY)).error).toBe("invalid");
   });
 
   it("깨짐이 아닌 설정 쓰기 실패는 configWrite이고 경고에 키 값이 없다", async () => {
@@ -224,6 +250,8 @@ describe("saveKey", () => {
     const status = await host.saveKey("api", API_KEY);
     expect(status.error).toBe("configWrite");
     expect(log).not.toContain("keysChanged");
+    // 동기화 상태도 쓰기 실패로 드러낸다
+    expect(log).toContain("fail:write");
     expect(JSON.stringify(vi.mocked(deps.onWarning).mock.calls)).not.toContain("sk-ant");
   });
 

@@ -53,6 +53,18 @@ describe("createAppConfigAccess", () => {
     expect(onWarning).toHaveBeenCalledWith("잘못된 값");
   });
 
+  it("공용 기능이 없을 때 파일이 깨졌으면 들고 있던 설정을 그대로 둔다", async () => {
+    const access = createAppConfigAccess({
+      services: () => undefined,
+      readConfig: async () => ({ config: {}, warnings: ["깨짐"], broken: true }),
+      writeConfig: vi.fn(),
+      onWarning: vi.fn(),
+    });
+    access.setFallback({ showThinking: false });
+    await access.reload();
+    expect(access.read()).toEqual({ showThinking: false });
+  });
+
   it("setFallback은 경고 없이 공용 기능 전의 설정을 정한다", () => {
     const access = createAppConfigAccess({ services: () => undefined, readConfig: vi.fn(), writeConfig: vi.fn(), onWarning: vi.fn() });
     access.setFallback({ guiTheme: "dark" });
@@ -132,6 +144,7 @@ describe("createManageWiring", () => {
         status: () => ({ state: "disabled" }),
         syncNow: async () => ({ state: "disabled" }),
         stop: vi.fn(),
+        fail: vi.fn(),
         keysChanged: vi.fn(),
         listAppKeys: async () => [],
       },

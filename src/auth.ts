@@ -33,6 +33,14 @@ export class MissingApiKeyError extends Error {
   }
 }
 
+/** 키체인에 저장할 수 없는 키 입력(형식이 틀리거나 명령이 너무 김). 키 값은 담지 않는다 */
+export class InvalidKeyInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidKeyInputError";
+  }
+}
+
 /** 키 값이 새지 않도록 종료 코드만 담는다 */
 export class KeychainError extends Error {
   constructor(readonly exitCode: number) {
@@ -81,22 +89,27 @@ function quoteArgument(value: string): string {
   return `"${value.replace(/[\\"]/g, "\\$&")}"`;
 }
 
-/** 값이 프로세스 인자에 보이지 않도록 `security -i`의 stdin으로 넘긴다 */
-export async function writeKey(kind: KeyKind, value: string, run: CommandRunner = runCommand): Promise<void> {
+/** 값이 프로세스 인자에 보이지 않도록 `security -i`의 stdin으로 넘긴다. 계정 이름은 기본으로 지금 사용자 */
+export async function writeKey(
+  kind: KeyKind,
+  value: string,
+  run: CommandRunner = runCommand,
+  account: string = userInfo().username,
+): Promise<void> {
   const key = normalizeKeyInput(value);
   // 부르는 쪽이 다듬지 않았어도 저장할 수 없는 값은 실행하지 않는다.
   if (key === undefined) {
-    throw new Error("저장할 수 없는 키 형식입니다");
+    throw new InvalidKeyInputError("저장할 수 없는 키 형식입니다");
   }
   const command = [
     "add-generic-password -U",
-    `-a ${quoteArgument(userInfo().username)}`,
+    `-a ${quoteArgument(account)}`,
     `-s ${KEYCHAIN_SERVICES[kind]}`,
     `-w ${quoteArgument(key)}`,
   ].join(" ");
   const line = `${command}\n`;
   if (Buffer.byteLength(line) > MAX_STDIN_LINE_BYTES) {
-    throw new Error("키체인 명령이 너무 깁니다");
+    throw new InvalidKeyInputError("키체인 명령이 너무 깁니다");
   }
   const { exitCode } = await run("security", ["-i"], line);
   if (exitCode !== 0) {

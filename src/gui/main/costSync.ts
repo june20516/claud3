@@ -67,6 +67,8 @@ export interface CostSync {
   /** Admin 키가 있으면 바로 한 번 동기화하고 1시간마다 다시 한다 */
   start(): void;
   stop(): void;
+  /** 멈추고 상태를 그 실패로 둔다(API 키를 바꿨는데 키 id를 설정에서 지우지 못했을 때). 꺼져 있으면 그대로 */
+  fail(code: CostSyncErrorCode): void;
   listAppKeys(): Promise<AppKeyChoice[]>;
   /** API·Admin 키를 저장하거나 지웠다 → 멈추고 키 상태에 따라 다시 시작 */
   keysChanged(): void;
@@ -100,13 +102,16 @@ export async function readConfirmed(dir: string, onWarning?: (text: string) => v
 
 /**
  * 화면 금액에 쓸 확정 파일(spec D12). Admin 키가 없거나(disabled) 키 id를 모르면(needsKeyChoice) 쓰지 않고,
- * 파일의 키 id가 지금 설정의 키 id와 다르면(키를 바꾼 뒤 다음 동기화 전) 옛 키의 파일이라 쓰지 않는다
+ * 파일의 키 id가 지금 설정의 키 id와 다르면(키를 바꾼 뒤 다음 동기화 전) 옛 키의 파일이라 쓰지 않는다.
+ * 쓰기 실패(`lastError: "write"`)도 쓰지 않는다
  */
 export function usableConfirmed(
   file: ConfirmedFile | undefined,
   current: { status: CostSyncStatus; apiKeyId: string | undefined },
 ): ConfirmedFile | undefined {
   if (current.status.state === "disabled" || current.status.state === "needsKeyChoice") return undefined;
+  // 쓰기 실패(키 id·파일·설정)면 키 id와 파일의 짝을 믿을 수 없다
+  if (current.status.lastError === "write") return undefined;
   if (file === undefined || current.apiKeyId === undefined || file.apiKeyId !== current.apiKeyId) return undefined;
   return file;
 }
@@ -310,8 +315,12 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
     return matches[0].id;
   }
 
-  function metaOf(file: ConfirmedFile | undefined): { syncedAt?: string; refreshedAt?: string } {
-    return file ? { syncedAt: file.syncedAt, refreshedAt: file.refreshedAt } : {};
+  function metaOf(source: { syncedAt?: string; refreshedAt?: string } | undefined): { syncedAt?: string; refreshedAt?: string } {
+    if (source === undefined) return {};
+    return {
+      ...(source.syncedAt === undefined ? {} : { syncedAt: source.syncedAt }),
+      ...(source.refreshedAt === undefined ? {} : { refreshedAt: source.refreshedAt }),
+    };
   }
 
   async function run(myEpoch: number): Promise<CostSyncStatus> {
@@ -414,6 +423,12 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
     cancelTimer = undefined;
   }
 
+  function fail(code: CostSyncErrorCode): void {
+    stop();
+    if (current.state === "disabled") return;
+    setStatus({ state: "idle", ...(current.state === "needsKeyChoice" ? {} : metaOf(current)), lastError: code });
+  }
+
   function start(): void {
     stop();
     const myEpoch = epoch;
@@ -440,6 +455,7 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
     syncNow,
     start,
     stop,
+    fail,
     listAppKeys,
     keysChanged: start,
   };

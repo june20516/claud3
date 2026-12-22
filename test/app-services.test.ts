@@ -128,6 +128,25 @@ describe("앱 설정 다시 읽기", () => {
     expect(warnings).toEqual(["잘못된 값"]);
   });
 
+  it("같은 읽기 경고는 다시 읽어도 한 번만 낸다", async () => {
+    const { services, warnings } = makeServices({
+      readUserConfig: async () => ({ config: {}, warnings: ["잘못된 값"] }),
+    });
+    await services.reloadUserConfig();
+    await services.reloadUserConfig();
+    expect(warnings).toEqual(["잘못된 값"]);
+  });
+
+  it("파일이 깨졌으면 들고 있던 설정을 그대로 둔다", async () => {
+    const { services, warnings } = makeServices({
+      userConfig: { showThinking: false, guiTheme: "dark" },
+      readUserConfig: async () => ({ config: {}, warnings: ["깨짐"], broken: true }),
+    });
+    await services.reloadUserConfig();
+    expect(services.userConfig()).toEqual({ showThinking: false, guiTheme: "dark" });
+    expect(warnings).toEqual(["깨짐"]);
+  });
+
   it("priceTable은 기본 가격표에서 시작해 reloadUserConfig 뒤 새 단가를 쓴다", async () => {
     const config = configSequence({ prices: { "claude-opus-5-5": PRICE } });
     const { services } = makeServices({ readUserConfig: config.read });

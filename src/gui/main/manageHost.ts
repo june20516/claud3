@@ -1,6 +1,6 @@
 // 관리 창(spec 3c-1)의 main 쪽 처리: 키·일반 설정·가격·단축키·비용 동기화를 읽고 바꾼다. Electron을 모른다.
 // 키 값은 키체인과 연결 확인에만 넘기고 상태·경고·오류에 싣지 않는다.
-import { normalizeKeyInput, type KeyKind } from "../../auth.js";
+import { InvalidKeyInputError, normalizeKeyInput, type KeyKind } from "../../auth.js";
 import { DEFAULT_RULEBOOK_NAMES } from "../../harness/config/rulebook.js";
 import { DEFAULT_PRICE_TABLE, type ModelPrice } from "../../harness/pricing.js";
 import { isDateKey } from "../../persona/condition/dates.js";
@@ -44,7 +44,7 @@ export interface ManageHostDeps {
   /** 공용 기능의 키 캐시 */
   keys: { invalidate(kind: KeyKind): void };
   checkKey(kind: KeyKind, key: string): Promise<KeyCheckResult>;
-  costSync: Pick<CostSync, "status" | "syncNow" | "stop" | "keysChanged" | "listAppKeys">;
+  costSync: Pick<CostSync, "status" | "syncNow" | "stop" | "fail" | "keysChanged" | "listAppKeys">;
   usage: { read(): Promise<UsageSnapshot> };
   /** 가져올 설정 수(`pendingCount`) */
   importPending(): Promise<number>;
@@ -151,10 +151,15 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
     }
   }
 
+  /** 상태 보내기 세대. 늦게 끝난 옛 호출이 더 나중에 시작한 호출의 상태를 덮지 않게 가장 최근 호출만 보낸다 */
+  let stateGeneration = 0;
+
   async function refreshState(): Promise<void> {
     if (deps.isOpen?.() === false) return;
+    const generation = ++stateGeneration;
     try {
-      deps.onStateChanged(await manageState());
+      const state = await manageState();
+      if (generation === stateGeneration) deps.onStateChanged(state);
     } catch (error) {
       deps.onWarning(`관리 창 상태를 읽지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -246,9 +251,9 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
     };
   }
 
+  /** 화면을 적기만 한다. 화면은 이미 고른 화면을 보이고 그 뒤의 상태로 화면을 바꾸지 않으므로 상태를 다시 보내지 않는다 */
   async function setManageSection(section: ManageSection): Promise<void> {
     await deps.appState.update((state) => ({ ...state, manage: { ...state.manage, section } }));
-    await refreshState();
   }
 
   /**
@@ -281,6 +286,8 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
     deps.keys.invalidate(kind);
     if (outcome === "ok") await reload();
     if (kind === "admin" || outcome === "ok") deps.costSync.keysChanged();
+    // 옛 키 id를 지우지 못해 동기화를 멈춘 채 두었다. 동기화 칸에 쓰기 실패로 드러낸다
+    else deps.costSync.fail("write");
     deps.onKeysChanged(kind);
     return outcome;
   }
@@ -303,8 +310,8 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
       if (key === undefined) return { ...(await keyStatus(kind)), error: "invalid" };
       try {
         await deps.keychain.write(kind, key);
-      } catch {
-        return { ...(await keyStatus(kind)), error: "keychain" };
+      } catch (error) {
+        return { ...(await keyStatus(kind)), error: error instanceof InvalidKeyInputError ? "invalid" : "keychain" };
       }
       const outcome = await afterKeyChanged(kind);
       await runCheck(kind, key, generationOf(kind));

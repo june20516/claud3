@@ -92,7 +92,7 @@ export interface AppKeys {
 export interface AppServices {
   /** 지금의 앱 설정. 부를 때마다 읽어 관리 창에서 바꾼 값이 다음 연결부터 쓰이게 한다 */
   userConfig(): UserConfig;
-  /** `config.json`을 다시 읽는다. 읽기 경고는 `onWarning`으로 낸다 */
+  /** `config.json`을 다시 읽는다. 읽기 경고는 같은 문구 한 번(`configWarning`), 파일이 깨졌으면 들고 있던 값을 둔다 */
   reloadUserConfig(): Promise<void>;
   /** 기본 가격표에 앱 설정 `prices`를 덮은 표 */
   priceTable(): PriceTable;
@@ -189,8 +189,10 @@ export function createAppServices(options: AppServicesOptions): AppServices {
     userConfig: () => userConfig,
     async reloadUserConfig() {
       const result = await readConfig();
-      userConfig = result.config;
-      for (const warning of result.warnings) onWarning(warning);
+      // 깨진 파일은 빈 설정으로 읽힌다. 그 값으로 바꾸면 관리 창이 쓰기를 거절하기 전까지 모든 설정이 기본값이 된다
+      if (!result.broken) userConfig = result.config;
+      // 관리 창은 저장 한 번에 두 번 다시 읽는다. 같은 경고를 거듭 내지 않는다
+      for (const warning of result.warnings) configWarning(warning);
     },
     priceTable,
     keys,

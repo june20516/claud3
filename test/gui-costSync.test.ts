@@ -696,6 +696,28 @@ describe("createCostSync", () => {
     expect(timers[0].cancelled).toBe(true);
   });
 
+  it("fail은 멈추고 앞 동기화 시각을 둔 채 그 실패를 알린다", async () => {
+    const cancel = vi.fn();
+    const { sync, changes } = makeSync({ keyId: "apikey_01", route: () => costPage([]), setTimer: () => cancel });
+    sync.start();
+    await vi.waitFor(() => expect(sync.status()).toMatchObject({ state: "idle", syncedAt: NOW.toISOString() }));
+    sync.fail("write");
+    expect(cancel).toHaveBeenCalled();
+    expect(sync.status()).toEqual({
+      state: "idle",
+      syncedAt: NOW.toISOString(),
+      refreshedAt: "2026-12-22T08:02:11Z",
+      lastError: "write",
+    });
+    expect(changes.at(-1)).toEqual(sync.status());
+  });
+
+  it("fail은 Admin 키가 없어 꺼져 있으면 꺼진 상태를 둔다", () => {
+    const { sync } = makeSync({ adminKey: undefined, route: route() });
+    sync.fail("write");
+    expect(sync.status()).toEqual({ state: "disabled" });
+  });
+
   it("start는 Admin 키가 없으면 타이머를 걸지 않고 disabled를 알린다", async () => {
     const setTimer = vi.fn(() => () => {});
     const { sync, fetch, changes } = makeSync({ adminKey: undefined, route: route(), setTimer });
@@ -786,6 +808,10 @@ describe("usableConfirmed", () => {
     expect(usableConfirmed(file, { status: idle, apiKeyId: "apikey_01" })).toBe(file);
     expect(usableConfirmed(file, { status: { state: "running" }, apiKeyId: "apikey_01" })).toBe(file);
     expect(usableConfirmed(file, { status: { state: "idle", lastError: "network" }, apiKeyId: "apikey_01" })).toBe(file);
+  });
+
+  it("쓰기에 실패해 키 id와 파일의 짝을 믿을 수 없으면 쓰지 않는다", () => {
+    expect(usableConfirmed(file, { status: { state: "idle", lastError: "write" }, apiKeyId: "apikey_01" })).toBeUndefined();
   });
 
   it("Admin 키가 없거나(disabled) 키 id를 모르면(needsKeyChoice) 쓰지 않는다", () => {

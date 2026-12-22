@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { userInfo } from "node:os";
 import {
   deleteKey,
+  InvalidKeyInputError,
   KeychainError,
   MissingApiKeyError,
   normalizeKeyInput,
@@ -72,7 +73,7 @@ describe("writeKey", () => {
 
   it("줄바꿈이 남는 값은 명령을 실행하지 않고 거절한다", async () => {
     const run = fakeRunner();
-    await expect(writeKey("api", "sk-ant-a\ndelete-keychain", run)).rejects.toThrow();
+    await expect(writeKey("api", "sk-ant-a\ndelete-keychain", run)).rejects.toThrow(InvalidKeyInputError);
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -80,6 +81,20 @@ describe("writeKey", () => {
     const run = fakeRunner();
     await writeKey("admin", '"\\'.repeat(250), run);
     expect(Buffer.byteLength(run.mock.calls[0][2] ?? "")).toBeLessThan(4096);
+  });
+
+  it("계정 이름이 길어 한 줄 한도를 넘으면 실행하지 않고 InvalidKeyInputError(키 값 없음)", async () => {
+    const run = fakeRunner();
+    const error: unknown = await writeKey("api", "sk-ant-secret", run, "a".repeat(4000)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(InvalidKeyInputError);
+    expect(run).not.toHaveBeenCalled();
+    expect(`${(error as Error).message}`).not.toContain("sk-ant");
+  });
+
+  it("계정 이름을 받으면 그 이름으로 저장한다", async () => {
+    const run = fakeRunner();
+    await writeKey("api", "sk-ant-x", run, "tester");
+    expect(run.mock.calls[0][2]).toContain('-a "tester" -s anthropic-api');
   });
 
   it("실패 오류에는 종료 코드만 담고 키 값이 없다", async () => {

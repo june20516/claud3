@@ -50,7 +50,7 @@ export function createAppConfigAccess(params: {
         return;
       }
       const result = await params.readConfig();
-      fallback = result.config;
+      if (!result.broken) fallback = result.config;
       for (const warning of result.warnings) warnOnce(warning);
     },
     write: (patch) => params.writeConfig(patch),

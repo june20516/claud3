@@ -161,14 +161,17 @@ describe("readUserConfig", () => {
     ]);
   });
 
-  it("JSON이 깨졌거나 객체가 아니면 무시하고 경고한다", async () => {
+  it("JSON이 깨졌거나 객체가 아니면 무시하고 경고하며 깨졌다고 알린다", async () => {
     await writeConfig("{ 깨진");
-    expect((await readUserConfig(dir)).warnings).toEqual([`${join(dir, "config.json")}: JSON 형식이 아닙니다`]);
+    const broken = await readUserConfig(dir);
+    expect(broken.warnings).toEqual([`${join(dir, "config.json")}: JSON 형식이 아닙니다`]);
+    expect(broken.broken).toBe(true);
 
     await writeConfig("[]");
     expect(await readUserConfig(dir)).toEqual({
       config: {},
       warnings: [`${join(dir, "config.json")}: JSON 객체가 아닙니다`],
+      broken: true,
     });
   });
 
