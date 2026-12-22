@@ -6,6 +6,7 @@ import {
   type ChatAction,
   type ChatItem,
   type ChatState,
+  carryCardTitle,
   groupLabel,
   initialChatState,
   reduceChat,
@@ -15,7 +16,7 @@ import {
 function run(actions: (ChatAction | HarnessEvent)[], start: ChatState = initialChatState()): ChatState {
   return actions.reduce<ChatState>((state, action) => {
     const isAction =
-      ["event", "print", "questionCancelled", "userSent", "reset"].includes(action.type) || (action.type === "notice" && "level" in action);
+      ["event", "print", "questionCancelled", "userSent", "reset", "handoffDone", "greetingFailed"].includes(action.type) || (action.type === "notice" && "level" in action);
     const wrapped: ChatAction = isAction ? (action as ChatAction) : { type: "event", event: action as HarnessEvent };
     return reduceChat(state, wrapped, 1000);
   }, start);
@@ -283,5 +284,113 @@ describe("reduceChat", () => {
       { type: "session_closed", sessionId: "s", totalCostUsd: 0, resumable: false },
     ]);
     expect(state.progress).toBeUndefined();
+  });
+});
+
+describe("reduceChat: 이어받은 글·넘김·그림", () => {
+  const carry = (extra: Partial<Extract<HarnessEvent, { type: "carry_over" }>["carryOver"]> = {}): HarnessEvent => ({
+    type: "carry_over",
+    carryOver: { kind: "handoff", fromSessionId: "s0", text: "글", ...extra },
+  });
+  const sessionStart: HarnessEvent = { type: "session_start", sessionId: "s1", runner: "r", model: "m" };
+  const history = (entries: RecordEntry[]): HarnessEvent => ({ type: "history", entries });
+  const inputEvent = (text: string, images?: string[]): HarnessEvent => ({
+    type: "input", entryId: "e", text, source: "human", ...(images === undefined ? {} : { images }),
+  });
+  const user = (text: string, images?: string[]): RecordEntry => ({
+    type: "user", id: "u1", at: "t", text, source: "human", ...(images === undefined ? {} : { images }),
+  });
+
+  function cardsOf(state: ChatState) {
+    return state.items.filter((i): i is Extract<ChatItem, { kind: "carryCard" }> => i.kind === "carryCard");
+  }
+  function titleOf(state: ChatState): string {
+    const [card] = cardsOf(state);
+    if (card === undefined) throw new Error("카드 없음");
+    return carryCardTitle(card);
+  }
+  const usersOf = (state: ChatState) => state.items.filter((i) => i.kind === "user");
+
+  it("carry_over는 맨 앞에 카드를 붙인다", () => {
+    const state = run([{ type: "userSent", text: "먼저" }, carry({ fromDisplayName: "민준" })]);
+    expect(state.items[0]).toMatchObject({ kind: "carryCard", carry: "handoff", fromDisplayName: "민준", text: "글" });
+    expect(state.items).toHaveLength(2);
+  });
+
+  it("인수인계 카드 제목은 받침에 맞는 조사를 붙인다", () => {
+    expect(titleOf(run([carry({ fromDisplayName: "민준" })]))).toBe("민준이 남긴 글");
+    expect(titleOf(run([carry({ fromDisplayName: "유리" })]))).toBe("유리가 남긴 글");
+  });
+
+  it("표시 이름이 없으면 인격 이름, 둘 다 없거나 요약이면 요약 제목", () => {
+    expect(titleOf(run([carry({ fromPersona: "yuri" })]))).toBe("yuri가 남긴 글");
+    expect(titleOf(run([carry()]))).toBe("이전 대화 요약");
+    expect(titleOf(run([carry({ kind: "summary", fromDisplayName: "민준" })]))).toBe("이전 대화 요약");
+  });
+
+  it("새 세션 순서(reset → session_start → carry_over)에서 카드 하나가 남는다", () => {
+    const state = run([carry({ text: "옛" }), { type: "reset" }, sessionStart, carry()]);
+    expect(cardsOf(state).map((c) => c.text)).toEqual(["글"]);
+  });
+
+  it("다시 연 세션 순서(history → carry_over → session_start)에서 카드가 맨 앞에 남는다", () => {
+    const state = run([history([user("안녕")]), carry(), sessionStart]);
+    expect(state.items.map((i) => i.kind)).toEqual(["carryCard", "user", "historyDivider"]);
+  });
+
+  it("carry_over가 두 번 와도 카드는 하나이고 뒤의 것으로 바뀐다", () => {
+    const state = run([carry(), carry({ text: "새 글" })]);
+    expect(cardsOf(state).map((c) => c.text)).toEqual(["새 글"]);
+  });
+
+  it("history의 handoff_out은 구분선이 되고 표시 이름이 없으면 인격 이름을 쓴다", () => {
+    const state = run([
+      history([
+        { type: "handoff_out", id: "h1", at: "t", toPersona: "minjun", toDisplayName: "민준" },
+        { type: "handoff_out", id: "h2", at: "t", toPersona: "yuri" },
+      ]),
+    ]);
+    expect(state.items).toMatchObject([
+      { kind: "handoffDivider", toDisplayName: "민준" },
+      { kind: "handoffDivider", toDisplayName: "yuri" },
+      { kind: "historyDivider" },
+    ]);
+  });
+
+  it("handoffDone은 끝에 구분선을 붙인다", () => {
+    const state = run([{ type: "userSent", text: "넘겨" }, { type: "handoffDone", toDisplayName: "민준" }]);
+    expect(state.items.at(-1)).toMatchObject({ kind: "handoffDivider", toDisplayName: "민준" });
+  });
+
+  it("userSent 뒤 그림이 든 input은 같은 항목에 그림을 붙인다", () => {
+    const state = run([{ type: "userSent", text: "이거" }, inputEvent("이거\n\n/tmp/a.txt", ["/a/1.png"])]);
+    expect(usersOf(state)).toMatchObject([{ text: "이거", images: ["/a/1.png"] }]);
+  });
+
+  it("그림만 보낸 입력도 항목 하나에 그림이 붙는다", () => {
+    const state = run([{ type: "userSent", text: "" }, inputEvent("", ["/a/1.png"])]);
+    expect(usersOf(state)).toMatchObject([{ text: "", images: ["/a/1.png"] }]);
+  });
+
+  it("맞는 userSent가 없는 그림 input은 user 항목을 새로 만든다", () => {
+    const state = run([{ type: "userSent", text: "다른 말" }, inputEvent("", ["/a/1.png"])]);
+    expect(usersOf(state)).toMatchObject([{ text: "다른 말" }, { text: "", images: ["/a/1.png"] }]);
+    expect(usersOf(state)[0]).not.toHaveProperty("images");
+  });
+
+  it("history는 그림만 보낸 입력도 보이고 그림 경로를 싣는다", () => {
+    const state = run([history([user("", ["/a/1.png"])])]);
+    expect(usersOf(state)).toMatchObject([{ text: "", images: ["/a/1.png"] }]);
+  });
+
+  it("그림만 보낸 턴이 실패하면 빈 글을 다시 보내는 버튼을 두지 않는다", () => {
+    const state = run([{ type: "userSent", text: "" }, turnResult(true)]);
+    expect(state.items.at(-1)).toMatchObject({ kind: "warning" });
+    expect(state.items.at(-1)).not.toHaveProperty("retryText");
+  });
+
+  it("greetingFailed는 다시 시도 경고를 붙인다", () => {
+    const state = run([{ type: "greetingFailed" }]);
+    expect(state.items).toMatchObject([{ kind: "warning", text: "첫 인사를 받지 못했어요", retryGreeting: true }]);
   });
 });

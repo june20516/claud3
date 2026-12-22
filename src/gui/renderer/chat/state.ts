@@ -1,5 +1,6 @@
 /** 대화 상태 리듀서 (I/O·React 없음). main이 보낸 `HarnessEvent`를 대화 목록으로 바꾼다. */
 
+import { subjectParticle, type CarryOver } from "../../../harness/carryOver.js";
 import type { HarnessEvent } from "../../../harness/events.js";
 import { summarizeToolInput } from "../../../harness/toolSummary.js";
 import { t } from "../messages.js";
@@ -22,16 +23,21 @@ export type PersonaBlock =
   | { kind: "tools"; tools: ToolView[] };
 
 export type ChatItem =
-  | { kind: "user"; id: string; text: string }
+  /** images: 저장된 그림 경로 */
+  | { kind: "user"; id: string; text: string; images?: string[] }
   | { kind: "persona"; id: string; blocks: PersonaBlock[]; streaming: boolean }
   | { kind: "subagent"; agentId: string; description: string; depth: number; status: "running" | "done" | "failed" }
   | { kind: "todo"; done: number; total: number }
   | { kind: "compact"; preTokens: number; postTokens?: number }
-  | { kind: "warning"; id: string; text: string; retryText?: string }
+  /** retryGreeting: 첫 인사를 다시 청하는 버튼을 둔다 */
+  | { kind: "warning"; id: string; text: string; retryText?: string; retryGreeting?: true }
   | { kind: "print"; id: string; text: string }
   | { kind: "notice"; id: string; text: string; level: "info" | "warn" }
   | { kind: "questionCancelled"; id: string }
-  | { kind: "historyDivider" };
+  | { kind: "historyDivider" }
+  /** 이전 세션에서 이어받은 글. 대화 목록 맨 앞에 하나만 둔다 */
+  | { kind: "carryCard"; id: string; carry: CarryOver["kind"]; fromDisplayName?: string; text: string }
+  | { kind: "handoffDivider"; id: string; toDisplayName: string };
 
 export interface ChatState {
   items: ChatItem[];
@@ -48,6 +54,10 @@ export type ChatAction =
   | { type: "notice"; text: string; level: "info" | "warn" }
   | { type: "questionCancelled" }
   | { type: "userSent"; text: string }
+  /** 다른 인격에게 넘겼다(main의 carry:handoffDone) */
+  | { type: "handoffDone"; toDisplayName: string }
+  /** 새 인격의 첫 마디를 받지 못했다(main의 greeting:failed) */
+  | { type: "greetingFailed" }
   /** 빈 새 대화(main의 conversation:reset) */
   | { type: "reset" };
 
@@ -71,6 +81,13 @@ export function groupLabel(tools: ToolView[]): string | undefined {
   if (reads > 0) parts.push(t("groupRead", { count: reads }));
   if (searches > 0) parts.push(t("groupSearch", { count: searches }));
   return parts.join(", ");
+}
+
+/** 이어받은 글 카드의 제목. 인수인계이고 넘긴 쪽 이름을 알 때만 이름을 쓴다 */
+export function carryCardTitle(item: Extract<ChatItem, { kind: "carryCard" }>): string {
+  const name = item.fromDisplayName;
+  if (item.carry !== "handoff" || name === undefined) return t("carrySummaryTitle");
+  return t("carryHandoffTitle", { name, particle: subjectParticle(name) });
 }
 
 function nextId(state: ChatState): [string, ChatState] {
@@ -177,6 +194,44 @@ function setTodo(state: ChatState, done: number, total: number): ChatState {
   return { ...state, items: [...state.items, { kind: "todo", done, total }] };
 }
 
+/** 다시 연 세션은 history 뒤에, 새 세션은 session_start 뒤에 온다. 어느 쪽이든 맨 앞에 둔다 */
+function setCarryCard(state: ChatState, carryOver: CarryOver): ChatState {
+  const [id, next] = nextId(state);
+  const fromDisplayName = carryOver.fromDisplayName ?? carryOver.fromPersona;
+  const card: ChatItem = {
+    kind: "carryCard",
+    id,
+    carry: carryOver.kind,
+    text: carryOver.text,
+    ...(fromDisplayName === undefined ? {} : { fromDisplayName }),
+  };
+  return { ...next, items: [card, ...next.items.filter((item) => item.kind !== "carryCard")] };
+}
+
+function addHandoffDivider(state: ChatState, toDisplayName: string): ChatState {
+  return pushItem(state, (id) => ({ kind: "handoffDivider", id, toDisplayName }));
+}
+
+/**
+ * 그림 경로는 main이 낸 input에만 있으므로, userSent가 먼저 그려 둔 항목에 붙인다.
+ * main은 글 끝에 첨부 파일 경로를 덧붙일 수 있다. 맞는 항목이 없으면(교체 중 보낸 말 등) 새로 만든다.
+ */
+function attachImages(state: ChatState, text: string, images: string[]): ChatState {
+  const index = state.items.findLastIndex(
+    (item) =>
+      item.kind === "user" &&
+      item.images === undefined &&
+      (text === item.text || text.startsWith(`${item.text}\n\n`)),
+  );
+  if (index === -1) {
+    return pushItem(state, (id) => ({ kind: "user", id, text: text.trim(), images }));
+  }
+  return {
+    ...state,
+    items: state.items.map((item, at) => (at === index && item.kind === "user" ? { ...item, images } : item)),
+  };
+}
+
 function withTruncated(text: string): string {
   return Array.from(text).slice(0, TOOL_RESULT_MAX_CHARS).join("");
 }
@@ -200,12 +255,19 @@ function historyItems(state: ChatState, entries: readonly RecordEntry[]): ChatSt
   };
   for (const entry of visibleEntries(entries)) {
     if (entry.type === "user") {
-      const text = userText(entry.text);
+      const images = entry.images !== undefined && entry.images.length > 0 ? entry.images : undefined;
+      // 그림만 보낸 입력은 글이 비어도 보인다
+      const text = userText(entry.text) ?? (images !== undefined && entry.text.trim() === "" ? "" : undefined);
       if (text === undefined) continue;
       persona = undefined;
       const [id, next] = nextId(current);
       current = next;
-      items.push({ kind: "user", id, text });
+      items.push({ kind: "user", id, text, ...(images === undefined ? {} : { images }) });
+    } else if (entry.type === "handoff_out") {
+      persona = undefined;
+      const [id, next] = nextId(current);
+      current = next;
+      items.push({ kind: "handoffDivider", id, toDisplayName: entry.toDisplayName ?? entry.toPersona });
     } else if (entry.type === "assistant") {
       if (entry.text.trim() === "") continue;
       const target = openPersona();
@@ -319,7 +381,8 @@ function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatSt
     case "turn_result": {
       const rest = withoutProgress(closeStreaming(state));
       return event.isError
-        ? addWarning(rest, event.errorMessage ?? t("turnFailed"), state.lastInput)
+        // 그림만 보낸 턴은 다시 보낼 글이 없다
+        ? addWarning(rest, event.errorMessage ?? t("turnFailed"), state.lastInput === "" ? undefined : state.lastInput)
         : rest;
     }
     case "history":
@@ -327,8 +390,13 @@ function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatSt
     case "session_closed":
       return withoutProgress(closeStreaming(state));
     case "input":
-    case "permission_mode":
+      // 그림 없는 입력은 userSent가 이미 그렸다
+      return event.source === "human" && event.images !== undefined
+        ? attachImages(state, event.text, event.images)
+        : state;
     case "carry_over":
+      return setCarryCard(state, event.carryOver);
+    case "permission_mode":
       return state;
   }
 }
@@ -348,6 +416,10 @@ export function reduceChat(state: ChatState, action: ChatAction, now: number): C
       const added = pushItem(closed, (id) => ({ kind: "user", id, text: action.text }));
       return { ...added, lastInput: action.text, progress: { startedAt: now, tokens: 0, compacting: false } };
     }
+    case "handoffDone":
+      return addHandoffDivider(state, action.toDisplayName);
+    case "greetingFailed":
+      return pushItem(state, (id) => ({ kind: "warning", id, text: t("greetingFailed"), retryGreeting: true }));
     case "reset":
       return initialChatState();
   }
