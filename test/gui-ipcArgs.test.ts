@@ -14,6 +14,7 @@ import {
   parseShortcutArgs,
   parseAppKeyIdArg,
   parseRecordingArg,
+  parseSaveRulebookArgs,
   parseModeArgs,
   parseNewConversationArgs,
   parseOpenProjectArgs,
@@ -242,6 +243,16 @@ describe("IPC 인자 좁히기", () => {
     expect(parseRecordingArg([false])).toBe(false);
     expect(parseRecordingArg(["true"])).toBeUndefined();
     expect(parseRecordingArg([])).toBeUndefined();
+  });
+
+  it("parseSaveRulebookArgs: 글·sha256 버전·force 불리언", () => {
+    const version = "a".repeat(64);
+    expect(parseSaveRulebookArgs(["# 룰", version, false])).toEqual({ text: "# 룰", baseVersion: version, force: false });
+    expect(parseSaveRulebookArgs(["", version, true])).toEqual({ text: "", baseVersion: version, force: true });
+    expect(parseSaveRulebookArgs([1, version, false])).toBeUndefined();
+    expect(parseSaveRulebookArgs(["x", "v1", false])).toBeUndefined();
+    expect(parseSaveRulebookArgs(["x", version, "true"])).toBeUndefined();
+    expect(parseSaveRulebookArgs(["x", version])).toBeUndefined();
   });
 
   it("parseManageSection: 관리 창의 화면 이름만", () => {

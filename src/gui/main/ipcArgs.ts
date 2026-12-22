@@ -258,3 +258,14 @@ export function parseRecordingArg(args: unknown[]): boolean | undefined {
   const [on] = args;
   return typeof on === "boolean" ? on : undefined;
 }
+
+/** 룰북 버전: 내용의 sha256(16진수 64자) */
+const RULEBOOK_VERSION_PATTERN = /^[0-9a-f]{64}$/;
+
+/** 룰북 저장 인자. 크기 상한은 처리기가 보고 tooLarge로 답한다 */
+export function parseSaveRulebookArgs(args: unknown[]): { text: string; baseVersion: string; force: boolean } | undefined {
+  const [text, baseVersion, force] = args;
+  if (typeof text !== "string" || typeof force !== "boolean") return undefined;
+  if (typeof baseVersion !== "string" || !RULEBOOK_VERSION_PATTERN.test(baseVersion)) return undefined;
+  return { text, baseVersion, force };
+}

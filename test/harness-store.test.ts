@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { harnessPaths } from "../src/harness/store/paths.js";
 import { readJsonFile, writeFileAtomic } from "../src/harness/store/jsonFile.js";
-import { createHarnessStore, projectSettingsKey } from "../src/harness/store/store.js";
+import { createHarnessStore, projectSettingsKey, rulebookVersion } from "../src/harness/store/store.js";
 
 let configDir: string;
 let warnings: string[];
@@ -254,5 +254,42 @@ describe("hooks.json 그룹 name (R68)", () => {
     );
     expect(await s.readHooks()).toEqual({ hooks: { Stop: [{ name: "Stop//a#abcdef", hooks: [{ type: "command", command: "a" }] }] } });
     expect(warnings.length).toBe(1);
+  });
+});
+
+describe("룰북 버전 확인 쓰기 (spec 3c-2a)", () => {
+  it("rulebookVersion은 내용의 sha256이고, 파일이 없으면 빈 글의 것", async () => {
+    expect(rulebookVersion("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(rulebookVersion("a")).not.toBe(rulebookVersion("b"));
+  });
+
+  it("바탕 version이 지금 디스크와 같으면 쓰고 새 version을 돌려준다", async () => {
+    const s = newStore();
+    const result = await s.writeRulebookIf("# 새 룰", rulebookVersion(""), false);
+    expect(result).toEqual({ written: true, version: rulebookVersion("# 새 룰") });
+    expect(await s.readRulebook()).toBe("# 새 룰");
+  });
+
+  it("디스크가 바탕과 다르면 쓰지 않고 지금 version을 돌려준다", async () => {
+    const s = newStore();
+    await s.writeRulebook("다른 곳에서 고침");
+    const result = await s.writeRulebookIf("내 편집", rulebookVersion(""), false);
+    expect(result).toEqual({ written: false, version: rulebookVersion("다른 곳에서 고침") });
+    expect(await s.readRulebook()).toBe("다른 곳에서 고침");
+  });
+
+  it("force면 바탕이 달라도 덮어쓴다", async () => {
+    const s = newStore();
+    await s.writeRulebook("다른 곳에서 고침");
+    const result = await s.writeRulebookIf("내 편집", rulebookVersion(""), true);
+    expect(result).toEqual({ written: true, version: rulebookVersion("내 편집") });
+    expect(await s.readRulebook()).toBe("내 편집");
+  });
+
+  it("빈 글도 쓴다(룰북 비우기)", async () => {
+    const s = newStore();
+    await s.writeRulebook("x");
+    expect((await s.writeRulebookIf("", rulebookVersion("x"), false)).written).toBe(true);
+    expect(await s.readRulebook()).toBe("");
   });
 });

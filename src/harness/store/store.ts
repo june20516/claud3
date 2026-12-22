@@ -33,6 +33,17 @@ export function projectSettingsKey(projectRoot: string): string {
   return `${projectKey(projectRoot)}-${hash}`;
 }
 
+/** 룰북 내용의 버전(내용의 sha256). 파일이 없으면 빈 글의 것 */
+export function rulebookVersion(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/** 버전 확인 쓰기 결과. 쓰지 않았으면 version은 지금 디스크의 것 */
+export interface RulebookWriteResult {
+  written: boolean;
+  version: string;
+}
+
 export interface HarnessStoreOptions {
   configDir: string;
   onWarning(message: string): void;
@@ -42,6 +53,11 @@ export interface HarnessStore {
   readonly paths: HarnessPaths;
   readRulebook(): Promise<string>;
   writeRulebook(text: string): Promise<void>;
+  /**
+   * 잠금 안에서 지금 디스크의 버전이 baseVersion과 같을 때만 쓴다(force면 늘 쓴다). 확인과 쓰기 사이에
+   * 같은 앱의 다른 쓰기가 끼지 않는다. 쓰기 실패는 던진다
+   */
+  writeRulebookIf(text: string, baseVersion: string, force: boolean): Promise<RulebookWriteResult>;
   readMcp(): Promise<McpFile>;
   writeMcp(file: McpFile): Promise<void>;
   /** 잠금 안에서 디스크를 다시 읽고 바꿔 쓴다. 파일이 깨져 있으면 덮어쓰지 않고 던진다 */
@@ -160,6 +176,18 @@ export function createHarnessStore({ configDir, onWarning }: HarnessStoreOptions
     readRulebook,
     async writeRulebook(text) {
       await withFileLock(paths.rulebook, () => writeFileAtomic(paths.rulebook, text), paths.rulebook);
+    },
+    writeRulebookIf(text, baseVersion, force) {
+      return withFileLock(
+        paths.rulebook,
+        async (): Promise<RulebookWriteResult> => {
+          const current = rulebookVersion(await readRulebook());
+          if (!force && current !== baseVersion) return { written: false, version: current };
+          await writeFileAtomic(paths.rulebook, text);
+          return { written: true, version: rulebookVersion(text) };
+        },
+        paths.rulebook,
+      );
     },
     readMcp: () => read(paths.mcp, validateMcpFile, EMPTY_MCP),
     writeMcp: (file) => write(paths.mcp, file),

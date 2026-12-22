@@ -6,7 +6,8 @@ type ManageApi = Pick<
   AppApi,
   | "openManage" | "manageState" | "setManageSection" | "saveKey" | "deleteKey" | "checkKey" | "setGeneral"
   | "setPrice" | "resetPrices" | "syncCost" | "listAppKeys" | "setAppKeyId" | "setShortcut" | "forceShortcut"
-  | "resetShortcuts" | "setRecordingShortcut"
+  | "resetShortcuts" | "setRecordingShortcut" | "readRulebook" | "saveRulebook" | "rulebookFiles" | "openRulebookFile"
+  | "setManageDirty" | "closeManage"
 >;
 
 export function fakeManageApi(): ManageApi {
@@ -18,5 +19,7 @@ export function fakeManageApi(): ManageApi {
     deleteKey: unused(), checkKey: unused(), setGeneral: unused(), setPrice: unused(), resetPrices: unused(),
     syncCost: unused(), listAppKeys: unused(), setAppKeyId: unused(), setShortcut: unused(),
     forceShortcut: unused(), resetShortcuts: unused(), setRecordingShortcut: unused(),
+    readRulebook: unused(), saveRulebook: unused(), rulebookFiles: unused(), openRulebookFile: unused(),
+    setManageDirty: unused(), closeManage: unused(),
   };
 }
