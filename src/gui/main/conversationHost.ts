@@ -5,9 +5,11 @@ import { resolve } from "node:path";
 import type { Conversation, openConversation } from "../../app/conversation.js";
 import type { AppServices } from "../../app/services.js";
 import { BUSY_MESSAGE, parseInput, runCommand, startSession } from "../../commands.js";
+import type { CarryOver } from "../../harness/carryOver.js";
 import type { HarnessEvent, PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
-import type { ModelOption } from "../../harness/runner.js";
+import type { InjectedTag, InputImage, ModelOption } from "../../harness/runner.js";
+import { NOT_CONNECTED_MESSAGE, type HarnessSession } from "../../harness/session.js";
 import { createActionLineTracker } from "../../persona/actions.js";
 import { personaColor, personaDisplay, type PersonaDisplay } from "../../persona/display.js";
 import { faceFor } from "../../persona/face.js";
@@ -16,6 +18,7 @@ import { resolvePermissionMode } from "../../userConfig.js";
 import type { WorkspaceInfo } from "../../workspaceInfo.js";
 import type { UsageCall } from "../../usageLog.js";
 import type { CostBrief, MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
+import type { AttachmentStore } from "./attachments.js";
 import { runPersonaCreate, standalonePersonaCreator, type PersonaCreator } from "./personaCreate.js";
 import { createRequestBridge } from "./requestBridge.js";
 
@@ -27,6 +30,8 @@ export interface ConversationHostDeps {
   post(message: MainToRenderer): void;
   /** 테스트 주입 */
   open: typeof openConversation;
+  /** 화면이 보낸 첨부 id를 그림 파일로 바꾼다 */
+  attachments: Pick<AttachmentStore, "resolve">;
   readWorkspace(): Promise<WorkspaceInfo>;
   /** 파일 접근의 루트와 같은 프로젝트 루트(findProjectRoot). 화면의 파일 트리·상대 경로 기준 */
   projectRoot(): Promise<string>;
@@ -48,17 +53,33 @@ export interface ConversationHostDeps {
   nextRequestId(): number;
 }
 
+/** 새 대화를 열 때 함께 주는 것. carryOver는 resume과 함께 줄 수 없다 */
+export interface NewConversationOptions {
+  carryOver?: CarryOver;
+}
+
+export interface InjectedTurnOptions {
+  tag: InjectedTag;
+  blockTools: boolean;
+  /** 참이면 이 턴의 이벤트를 화면에 보내지 않는다(비용·인격 표시는 그대로) */
+  hidden: boolean;
+}
+
 export interface ConversationHost {
   /** 열기 → 시작 질문(phase "startup") → 세션 미리 연결 → phase "empty"|"chat" */
-  start(resume?: string): Promise<void>;
+  start(resume?: string, options?: NewConversationOptions): Promise<void>;
   /** 화면이 다시 구독했다: 상태·인격·설정·기다리던 요청을 다시 보내고, 기록이 있으면 history를 다시 보낸다 */
   ready(): void;
-  send(text: string, files: string[]): void;
+  send(text: string, files: string[], imageIds: string[]): void;
+  /** 앱이 넣는 턴 하나를 돌려 응답 글을 받는다(세션의 `runInjectedTurn`) */
+  runInjectedTurn(text: string, options: InjectedTurnOptions): Promise<string>;
+  /** 세션의 `recordHandoffOut` */
+  recordHandoffOut(entry: Parameters<HarnessSession["recordHandoffOut"]>[0]): Promise<void>;
   runCommand(line: string): Promise<void>;
   answerPermission(id: number, decision: PermissionDecision): void;
   answerQuestion(id: number, answers: UserQuestionAnswers | undefined): void;
   /** 같은 인격으로 새 대화(resume 없음)나 그 세션을 연다. 옮겼으면 true */
-  replaceSession(resume?: string): Promise<boolean>;
+  replaceSession(resume?: string, options?: NewConversationOptions): Promise<boolean>;
   /** 턴을 멈춘다. 실패는 세션이 error 이벤트로 알린다 */
   interrupt(): Promise<void>;
   /** `/compact [지시]` 명령과 같다(턴 중 문구·실패 문구를 그대로 쓴다) */
@@ -76,6 +97,8 @@ export interface ConversationHost {
   /** 지금 세션에 기록 파일이 있는지(창 관리자에 세션을 등록할지 판단) */
   readonly hasRecord: boolean;
   readonly persona: string;
+  /** 인격 표시 이름. 인격을 열기 전이면 undefined */
+  readonly displayName: string | undefined;
   readonly busy: boolean;
   /** 대화를 열지 못했다(phase "error"). main이 보고 인격 잠금을 놓는다 */
   readonly openFailed: boolean;
@@ -87,8 +110,21 @@ export const COST_SUMMARY_FAILED_MESSAGE = "비용 요약을 읽지 못했습니
 /** 호출 기록 알림을 모아 비용 요약을 보내는 간격. 첫 알림부터 이만큼 뒤에 한 번 보낸다 */
 export const COST_SUMMARY_DELAY_MS = 1000;
 export const HISTORY_RELOAD_FAILED_MESSAGE = "이전 대화를 다시 읽지 못했어요";
+export const UNKNOWN_ATTACHMENT_MESSAGE = "알 수 없는 첨부를 뺐어요";
 /** 대기 중인 관계 단계 제안이 있으면 시작 뒤 돌리는 명령(터미널 시작 명령과 같다) */
 const RELATIONSHIP_REVIEW_COMMAND = "/relationship review";
+
+/** 화면에 보이지 않는 앱의 턴 */
+interface HiddenTurn {
+  /** 세션이 그 턴의 입력을 실제로 보냈다 */
+  started: boolean;
+  /** 턴의 약속이 끝났다. turn_result가 오지 않았으면 다음 사람 턴이나 새 세션에서 숨김을 푼다 */
+  settled: boolean;
+}
+
+function startsNewTurn(event: HarnessEvent): boolean {
+  return event.type === "session_start" || (event.type === "input" && event.source === "human");
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -117,6 +153,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let sentInput = false;
   /** 지금 세션을 연 resume id. 미리 연결이 실패한 뒤 다시 연결할 때도 같은 세션으로 연다 */
   let resumeTarget: string | undefined;
+  /** 지금 세션을 새로 열며 준 것. 다시 연결할 때도 함께 준다 */
+  let newOptions: NewConversationOptions | undefined;
+  let hiddenTurn: HiddenTurn | undefined;
   let reconnecting: Promise<void> | undefined;
   let unsubscribePersona: (() => void) | undefined;
   let closed = false;
@@ -246,10 +285,24 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     if (!existsSync(resolve(cwd, filePath))) post({ channel: "tool:created", toolUseId: event.toolUseId });
   }
 
+  /** 숨은 턴의 이벤트가 아니면 화면으로 보낸다 */
+  function forward(event: HarnessEvent): void {
+    if (hiddenTurn !== undefined) {
+      if (event.type === "input" && event.source === "injected") hiddenTurn.started = true;
+      else if (hiddenTurn.settled && startsNewTurn(event)) hiddenTurn = undefined;
+    }
+    if (hiddenTurn === undefined) {
+      noteCreated(event);
+      post({ channel: "session:event", event });
+    } else if (event.type === "turn_result") {
+      // 숨은 턴의 마지막 이벤트다
+      hiddenTurn = undefined;
+    }
+  }
+
   function handleEvent(event: HarnessEvent): void {
     if (closed) return;
-    noteCreated(event);
-    post({ channel: "session:event", event });
+    forward(event);
     switch (event.type) {
       case "text_delta":
         // 서브에이전트 글은 인격의 말이 아니다.
@@ -270,32 +323,37 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     if (conversation?.session.currentModel !== lastModel) postState();
   }
 
+  function startSessionWithOptions(session: HarnessSession, resume: string | undefined): Promise<void> {
+    return newOptions === undefined ? session.start(resume) : session.start(resume, newOptions);
+  }
+
   /** 미리 연결. 실패하면 알리고 첫 send에서 다시 연결한다 */
   async function connect(resume?: string): Promise<void> {
     const session = conversation?.session;
     // 시작 질문 중 창이 닫혔으면 연결하지 않는다.
     if (session === undefined || closed) return;
     try {
-      await session.start(resume);
+      await startSessionWithOptions(session, resume);
     } catch (error) {
       connectFailed = true;
       warn(`${CONNECT_FAILED_MESSAGE}: ${errorText(error)}`);
     }
   }
 
-  function deliver(message: string): void {
+  function deliver(message: string, images: InputImage[]): void {
     const session = conversation?.session;
     if (session === undefined || closed) return;
-    session.send(message);
+    if (images.length === 0) session.send(message);
+    else session.send(message, images);
     sentInput = true;
     if (phase !== "chat") setPhase("chat");
     else postState();
   }
 
-  async function reconnectThenDeliver(message: string): Promise<void> {
+  async function reconnectThenDeliver(message: string, images: InputImage[]): Promise<void> {
     const session = conversation?.session;
     if (session === undefined) return;
-    reconnecting ??= session.start(resumeTarget).then(
+    reconnecting ??= startSessionWithOptions(session, resumeTarget).then(
       () => {
         connectFailed = false;
       },
@@ -304,18 +362,26 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       reconnecting = undefined;
     });
     await reconnecting;
-    if (!connectFailed) deliver(message);
+    if (!connectFailed) deliver(message, images);
   }
 
-  /** 첨부 경로는 메시지 끝에 줄마다 붙인다. 미리 연결이 실패했으면 다시 연결한 뒤 보낸다 */
-  function send(text: string, files: string[]): void {
+  /** 아는 그림만 돌려준다. 모르는 id가 있으면 한 번 경고한다 */
+  function resolveImages(imageIds: string[]): InputImage[] {
+    const resolved = imageIds.map((id) => deps.attachments.resolve(id));
+    if (resolved.includes(undefined)) warn(UNKNOWN_ATTACHMENT_MESSAGE);
+    return resolved.filter((image) => image !== undefined);
+  }
+
+  /** 첨부 파일 경로는 메시지 끝에 줄마다 붙이고 그림은 따로 싣는다. 미리 연결이 실패했으면 다시 연결한 뒤 보낸다 */
+  function send(text: string, files: string[], imageIds: string[]): void {
     if (conversation === undefined || closed || !startupDone) return;
-    if (text.trim() === "" && files.length === 0) return;
+    const images = resolveImages(imageIds);
+    if (text.trim() === "" && files.length === 0 && images.length === 0) return;
     sentWhileReplacing?.push(text);
     const message = files.length === 0 ? text : `${text}\n\n${files.join("\n")}`;
     // 미리 연결 중이면 바로 보낸다(세션이 연결 전 입력을 보관한다). 다시 start를 부르면 resume 연결을 덮는다.
-    if (connectFailed) void reconnectThenDeliver(message);
-    else deliver(message);
+    if (connectFailed) void reconnectThenDeliver(message, images);
+    else deliver(message, images);
   }
 
   async function resendHistory(): Promise<void> {
@@ -332,7 +398,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   async function runHostCommand(line: string): Promise<void> {
     const parsed = parseInput(line);
     if (parsed.kind === "prompt") {
-      send(parsed.text, []);
+      send(parsed.text, [], []);
       return;
     }
     // 세션을 바꾸는 명령은 창 쪽이 처리한다(인격 잠금·다른 창에 열린 세션).
@@ -389,6 +455,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     get persona() {
       return deps.persona;
     },
+    get displayName() {
+      return conversation?.persona?.snapshot().profile.displayName;
+    },
     get busy() {
       return conversation?.session.isBusy ?? false;
     },
@@ -396,8 +465,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       return phase === "error";
     },
 
-    async start(resume) {
+    async start(resume, options) {
       resumeTarget = resume;
+      newOptions = options;
       // 같은 창에서 인격을 바꿨으면 화면에 옛 대화가 남아 있다. 빈 대화로 시작한다(resume이면 history가 뒤따른다)
       post({ channel: "conversation:reset" });
       postState();
@@ -454,7 +524,8 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       if (closed) return;
       // conversation:reset으로 화면이 비용 요약을 비웠다. 세션 id가 정해졌으니 그 세션 합계를 다시 보낸다
       void postCostSummary();
-      setPhase(opened.session.hasRecord || sentInput ? "chat" : "empty");
+      // 이어받은 글 카드가 있으면 빈 화면이 아니다
+      setPhase(opened.session.hasRecord || sentInput || options?.carryOver !== undefined ? "chat" : "empty");
       // 터미널 chooseStartupCommand와 같다: 답할 사람이 있고(GUI는 늘) 대기 제안이 있으면 검토를 띄운다.
       // 터미널의 시작 /resume 고르기에 해당하는 것은 GUI에 없다(resume id로 여는 것은 미루지 않는다).
       if (opened.pendingProposal) void runHostCommand(RELATIONSHIP_REVIEW_COMMAND).catch((error: unknown) => warn(errorText(error)));
@@ -471,6 +542,26 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     },
 
     send,
+
+    async runInjectedTurn(text, { tag, blockTools, hidden }) {
+      const session = conversation?.session;
+      if (session === undefined || closed) throw new Error(NOT_CONNECTED_MESSAGE);
+      if (!hidden) return session.runInjectedTurn(text, { tag, blockTools });
+      // 거절될 호출이 진행 중인 턴을 숨기지 않게 먼저 본다
+      if (session.isBusy) throw new Error(BUSY_MESSAGE);
+      const turn: HiddenTurn = { started: false, settled: false };
+      hiddenTurn = turn;
+      try {
+        return await session.runInjectedTurn(text, { tag, blockTools });
+      } finally {
+        turn.settled = true;
+        if (!turn.started && hiddenTurn === turn) hiddenTurn = undefined;
+      }
+    },
+
+    async recordHandoffOut(entry) {
+      await conversation?.session.recordHandoffOut(entry);
+    },
 
     runCommand: runHostCommand,
 
@@ -518,7 +609,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       requests.answerQuestion(id, answers);
     },
 
-    async replaceSession(resume) {
+    async replaceSession(resume, options) {
       const session = conversation?.session;
       if (session === undefined || closed) return false;
       // 옮기는 중인 기록을 열지 않게 옮기기가 끝난 뒤 연다. 기다리는 동안은 옛 세션이 말을 받으므로 모으지 않는다.
@@ -528,9 +619,12 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       const sent = sentWhileReplacing ?? [];
       sentWhileReplacing = sent;
       replacing += 1;
+      const carried = options?.carryOver !== undefined;
+      // 새 세션의 carry_over 카드가 지워지지 않게 교체 전에 비운다. 턴 중이면 거절되므로 비우지 않는다
+      if (carried && !session.isBusy) postOpen({ channel: "conversation:reset" });
       let replaced: boolean;
       try {
-        replaced = await session.replace(resume);
+        replaced = await (options === undefined ? session.replace(resume) : session.replace(resume, options));
       } catch (error) {
         warn(errorText(error));
         return false;
@@ -541,6 +635,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       }
       if (replaced) {
         resumeTarget = resume;
+        newOptions = options;
         connectFailed = false;
         sentInput = sent.length > 0;
         // 새 대화의 행동 줄은 처음부터 읽는다.
@@ -548,10 +643,13 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         latestAction = undefined;
         postPersona();
         // 빈 새 대화면 화면의 옛 대화를 비운다. 기록이 있는 세션은 history가 갈아 끼운다
-        if (!session.hasRecord) postOpen({ channel: "conversation:reset" });
-        // 교체 중 보낸 말은 비우기·history가 끝난 뒤 새 대화에 다시 그린다
-        if (sent.length > 0) postOpen({ channel: "conversation:resent", texts: sent });
-        setPhase(session.hasRecord || sentInput ? "chat" : "empty");
+        // carryOver면 이미 비웠고, 교체 중 보낸 말도 비운 뒤에 그려져 다시 보낼 것이 없다
+        if (!carried) {
+          if (!session.hasRecord) postOpen({ channel: "conversation:reset" });
+          // 교체 중 보낸 말은 비우기·history가 끝난 뒤 새 대화에 다시 그린다
+          if (sent.length > 0) postOpen({ channel: "conversation:resent", texts: sent });
+        }
+        setPhase(session.hasRecord || sentInput || carried ? "chat" : "empty");
         // 세션이 바뀌어 이 세션 합계도 바뀐다
         void postCostSummary();
       }

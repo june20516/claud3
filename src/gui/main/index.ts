@@ -311,6 +311,8 @@ function syncSession(windowId: number): void {
 function makeHost(window: BrowserWindow, cwd: string, persona: string, appServices: AppServices): ConversationHost {
   const windowId = window.id;
   return createConversationHost({
+    // 첨부 저장소를 잇기 전까지는 아는 그림이 없다
+    attachments: { resolve: () => undefined },
     windowId,
     cwd,
     persona,
@@ -647,7 +649,7 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   },
   send: (entry, args) => {
     const { text, files } = required(parseSendArgs(args), "send");
-    hostOf(entry)?.send(text, files);
+    hostOf(entry)?.send(text, files, []);
   },
   interrupt: (entry) => hostOf(entry)?.interrupt(),
   compact: (entry, args) => hostOf(entry)?.compact(required(parseCompactArgs(args), "compact").instruction),
