@@ -8,6 +8,8 @@ import { ChoiceSheet } from "./ChoiceSheet.js";
 
 /** ⌘S. 메뉴 단축키가 이 키를 쓰면 메뉴가 먼저 받으므로 화면은 받지 않는다(버튼만) */
 const SAVE_KEY = "CmdOrCtrl+S";
+/** 메뉴가 받는 동작(앱 메뉴 accelerator)인지. 화면이 받는 동작의 키는 메뉴와 겹치지 않는다 */
+const MENU_ACTIONS = new Set(SHORTCUT_ACTIONS.filter((spec) => spec.handledBy === "menu").map((spec) => spec.action));
 
 /** 관리 창이 저장 안 한 편집을 지킬 때 부르는 저장. 저장했으면 true(실패·충돌이면 false) */
 export type SaveForLeave = () => Promise<boolean>;
@@ -32,9 +34,6 @@ const STATUS_TEXT: Record<Status, MessageKey> = {
 };
 
 /** 하네스 › 룰북(spec 3c-2a): 앱 전역 룰북 편집·미리보기·저장과 프로젝트별 읽는 파일 목록 */
-/** 메뉴가 받는 동작(앱 메뉴 accelerator)인지. 화면이 받는 동작의 키는 메뉴와 겹치지 않는다 */
-const MENU_ACTIONS = new Set(SHORTCUT_ACTIONS.filter((spec) => spec.handledBy === "menu").map((spec) => spec.action));
-
 export function RulebookPage({ api, state, locked = false, onDirtyChange, registerSave }: RulebookPageProps) {
   const projectId = useId();
   const [doc, setDoc] = useState<Doc>({ kind: "loading" });

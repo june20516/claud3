@@ -930,7 +930,6 @@ function required<T>(value: T | undefined, name: InvokeName): T {
   return value;
 }
 
-
 function hostOf(entry: Entry): ConversationHost | undefined {
   return entry.kind === "chat" && !entry.closing ? entry.host : undefined;
 }
