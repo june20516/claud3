@@ -64,12 +64,20 @@ export function createAppConfigAccess(params: {
 export async function writeCostSyncKeyId(
   config: Pick<AppConfigAccess, "read" | "reload" | "write">,
   id: string | undefined,
+  changedAt?: string,
 ): Promise<void> {
   await config.reload();
-  const costSync = { ...config.read().costSync };
+  const current = config.read();
+  const costSync = { ...current.costSync };
   if (id === undefined) delete costSync.apiKeyId;
   else costSync.apiKeyId = id;
-  await config.write({ costSync: Object.keys(costSync).length > 0 ? costSync : undefined });
+  const patch: Partial<UserConfig> = { costSync: Object.keys(costSync).length > 0 ? costSync : undefined };
+  // 동기화가 저장된 id를 바로잡았으면 그 시각을 API 키를 바꾼 시각으로 같은 쓰기에 남긴다(날짜는 있던 값을 둔다)
+  if (changedAt !== undefined) {
+    const api = current.keys?.api;
+    patch.keys = { ...current.keys, api: { changedOn: api?.changedOn ?? dayKey(new Date(changedAt)), changedAt } };
+  }
+  await config.write(patch);
   await config.reload();
 }
 
@@ -216,7 +224,7 @@ export function createManageRuntime(params: ManageRuntimeParams): ManageRuntime 
     now: () => new Date(),
     startedOn: async () => (await readUsage(configDir)).startedOn,
     readKeyId: () => config.read().costSync?.apiKeyId,
-    writeKeyId: (id) => writeCostSyncKeyId(config, id),
+    writeKeyId: (id, changedAt) => writeCostSyncKeyId(config, id, changedAt),
     apiKeyChangedAt: () => config.read().keys?.api?.changedAt,
     onChange: (status) => {
       params.onSyncChange(status);

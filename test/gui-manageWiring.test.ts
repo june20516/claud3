@@ -103,6 +103,26 @@ describe("writeCostSyncKeyId", () => {
     expect(access.read()).toEqual(disk.value);
   });
 
+  it("바꾼 시각을 주면 keys.api.changedAt도 같은 쓰기 한 번으로 남기고 날짜는 그대로 둔다", async () => {
+    const { disk, access } = memoryConfig({
+      keys: { api: { changedOn: "2026-12-01", changedAt: "2026-12-01T00:00:00.000Z" }, admin: { changedOn: "2026-11-01" } },
+      costSync: { apiKeyId: "old" },
+    });
+    await writeCostSyncKeyId(access, "key_1", "2026-12-22T10:30:00.000Z");
+    expect(access.write).toHaveBeenCalledTimes(1);
+    expect(disk.value).toEqual({
+      keys: { api: { changedOn: "2026-12-01", changedAt: "2026-12-22T10:30:00.000Z" }, admin: { changedOn: "2026-11-01" } },
+      costSync: { apiKeyId: "key_1" },
+    });
+  });
+
+  it("API 키 기록이 없으면 바꾼 시각의 로컬 날짜를 changedOn으로 둔다", async () => {
+    const { disk, access } = memoryConfig({});
+    const at = new Date(2026, 11, 22, 10, 30).toISOString();
+    await writeCostSyncKeyId(access, "key_1", at);
+    expect(disk.value).toEqual({ keys: { api: { changedOn: "2026-12-22", changedAt: at } }, costSync: { apiKeyId: "key_1" } });
+  });
+
   it("undefined면 키 id를 지우고 남는 것이 없으면 costSync 키도 지운다", async () => {
     const { disk, access } = memoryConfig({ costSync: { apiKeyId: "old" } });
     await writeCostSyncKeyId(access, undefined);

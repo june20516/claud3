@@ -53,7 +53,7 @@ import { createAttachmentStore, type DecodedImage, type ImageCodec } from "./att
 import { createCarryFlow, type CarryFlow } from "./carryFlow.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";
 import { createCostReader, dayKey } from "./costSummary.js";
-import { readConfirmed, usableConfirmed } from "./costSync.js";
+import { createConfirmedReader } from "./costSync.js";
 import { createManageRuntime, createMenuSettings, syncStateOf } from "./manageWiring.js";
 import { uiSettings, type UiSettings } from "./uiSettings.js";
 import { createFileAccess, type FileAccess } from "./fileAccess.js";
@@ -217,12 +217,13 @@ const costReader = createCostReader({
   onWarning: warn,
   priceTable: () => resolvePriceTable(appConfig.read().prices),
   // 깨진 confirmed.json 경고는 읽을 때마다가 아니라 한 번
-  // Admin 키가 없거나, 파일의 키 id를 이번 실행에서 지금 앱 키로 확인하지 못했으면(키를 바꾼 뒤·시작 뒤 첫 동기화 전) 확정을 쓰지 않는다
-  readConfirmed: async () =>
-    usableConfirmed(await readConfirmed(configRoot, confirmedWarning), {
-      status: costSync.status(),
-      apiKeyId: costSync.verifiedKeyId(),
-    }),
+  // Admin 키가 없거나 키 id가 파일과 다르면(키를 바꾼 뒤 다음 동기화 전) 확정을 쓰지 않는다
+  readConfirmed: createConfirmedReader({
+    dir: configRoot,
+    status: () => costSync.status(),
+    apiKeyId: () => appConfig.read().costSync?.apiKeyId,
+    onWarning: confirmedWarning,
+  }),
   syncState: () => syncStateOf(costSync.status()),
 });
 

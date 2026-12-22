@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CostApiError,
   SYNC_INTERVAL_MS,
+  createConfirmedReader,
   createCostSync,
   matchKeyHint,
   readConfirmed,
@@ -90,31 +91,35 @@ interface Overrides {
   setTimer?: (fn: () => void, ms: number) => () => void;
   apiKeyChangedAt?: string;
   appKey?: () => Promise<string | undefined>;
+  now?: () => Date;
 }
 
 function makeSync(o: Overrides) {
   let keyId = o.keyId;
+  let changedAt = o.apiKeyChangedAt;
   const changes: CostSyncStatus[] = [];
   const warnings: string[] = [];
   const fetch = fakeFetch(o.route);
-  const writeKeyId = vi.fn(async (id: string | undefined) => {
+  // 설정 쓰기 한 번에 키 id와 (바로잡았으면) 바꾼 시각을 함께 남긴다
+  const writeKeyId = vi.fn(async (id: string | undefined, at?: string) => {
     keyId = id;
+    if (at !== undefined) changedAt = at;
   });
   const sync = createCostSync({
     adminKey: async () => ("adminKey" in o ? o.adminKey : ADMIN_KEY),
     appKey: o.appKey ?? (async () => APP_KEY),
     fetch,
     dir,
-    now: () => NOW,
+    now: o.now ?? (() => NOW),
     startedOn: async () => ("startedOn" in o ? o.startedOn : "2026-12-01"),
-    apiKeyChangedAt: () => o.apiKeyChangedAt,
+    apiKeyChangedAt: () => changedAt,
     readKeyId: () => keyId,
     writeKeyId,
     onChange: (s) => changes.push(s),
     onWarning: (t) => warnings.push(t),
     setTimer: o.setTimer,
   });
-  return { sync, fetch, writeKeyId, changes, warnings };
+  return { sync, fetch, writeKeyId, changes, warnings, keyId: () => keyId, changedAt: () => changedAt };
 }
 
 function urls(fetch: ReturnType<typeof vi.fn>): URL[] {
@@ -245,13 +250,13 @@ describe("createCostSync", () => {
     await sync.syncNow();
     expect(writeKeyId).not.toHaveBeenCalled();
     expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_01"]);
-    expect(sync.verifiedKeyId()).toBe("apikey_01");
   });
 
   it("저장된 키 id가 지금 앱 키와 다른 키면(키를 바꾸고 설정을 못 쓴 뒤 등) hint로 찾은 키로 바꾼다", async () => {
     const { sync, fetch, writeKeyId } = makeSync({ keyId: "apikey_old", route: route() });
     await sync.syncNow();
-    expect(writeKeyId).toHaveBeenCalledWith("apikey_01");
+    // 바로잡은 시각(이번 동기화 시각)을 키 id와 같은 쓰기로 남긴다
+    expect(writeKeyId).toHaveBeenCalledWith("apikey_01", NOW.toISOString());
     expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_01"]);
     expect((await confirmedJson()).apiKeyId).toBe("apikey_01");
   });
@@ -271,7 +276,49 @@ describe("createCostSync", () => {
     writeKeyId.mockRejectedValueOnce(new Error("잠금 실패"));
     expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "write" });
     expect(costUrls(fetch)).toHaveLength(0);
-    expect(sync.verifiedKeyId()).toBeUndefined();
+  });
+
+  it("바로잡은 뒤 다시 동기화해도 받은 범위가 바로잡은 시각 앞으로 넓어지지 않는다", async () => {
+    let now = NOW;
+    const { sync, keyId } = makeSync({
+      keyId: "apikey_old",
+      now: () => now,
+      route: route(() => ({
+        status: 200,
+        body: { data: [], data_refreshed_at: new Date(now.getTime() - 2 * HOUR).toISOString(), has_more: false, next_page: null },
+      })),
+    });
+    await sync.syncNow();
+    now = new Date(NOW.getTime() + HOUR);
+    await sync.syncNow();
+    expect(keyId()).toBe("apikey_01");
+    const file = await confirmedJson();
+    expect(Date.parse(file.coveredFrom)).toBeGreaterThanOrEqual(Math.ceil(NOW.getTime() / HOUR) * HOUR);
+  });
+
+  it("처음 hint로 찾은 키 id는 바꾼 시각을 남기지 않는다", async () => {
+    const { sync, writeKeyId } = makeSync({ route: route() });
+    await sync.syncNow();
+    expect(writeKeyId).toHaveBeenCalledWith("apikey_01");
+  });
+
+  it("키 목록을 받지 못하면 저장된 키 id로 받는다(바로잡기만 건너뜀)", async () => {
+    const { sync, fetch, writeKeyId } = makeSync({
+      keyId: "apikey_old",
+      route: (url) => (url.pathname === "/v1/organizations/api_keys" ? { status: 500, body: {} } : costPage([])),
+    });
+    const status = await sync.syncNow();
+    expect(status).not.toHaveProperty("lastError");
+    expect(writeKeyId).not.toHaveBeenCalled();
+    expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_old"]);
+  });
+
+  it("키 목록을 받지 못하고 저장된 키 id도 없으면 그 오류로 끝난다", async () => {
+    const { sync, fetch } = makeSync({
+      route: (url) => (url.pathname === "/v1/organizations/api_keys" ? { status: 500, body: {} } : costPage([])),
+    });
+    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "network" });
+    expect(costUrls(fetch)).toHaveLength(0);
   });
 
   it("hint로 하나로 정해지지 않으면 저장된(직접 고른) 키 id를 쓴다", async () => {
@@ -292,18 +339,6 @@ describe("createCostSync", () => {
     });
     await sync.syncNow();
     expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_77"]);
-  });
-
-  it("확인한 키 id는 동기화 전에는 없고, 멈추거나 fail하면 지운다", async () => {
-    const { sync } = makeSync({ keyId: "apikey_01", route: route() });
-    expect(sync.verifiedKeyId()).toBeUndefined();
-    await sync.syncNow();
-    expect(sync.verifiedKeyId()).toBe("apikey_01");
-    sync.fail("write");
-    expect(sync.verifiedKeyId()).toBeUndefined();
-    await sync.syncNow();
-    sync.stop();
-    expect(sync.verifiedKeyId()).toBeUndefined();
   });
 
   it("범위를 31일씩 나누고 has_more·next_page를 따른다", async () => {
@@ -851,6 +886,35 @@ describe("readConfirmed", () => {
     await sync.syncNow();
     expect(warnings.filter((w) => w.includes("confirmed.json"))).toHaveLength(1);
     expect((await confirmedJson()).apiKeyId).toBe("apikey_01");
+  });
+});
+
+describe("createConfirmedReader", () => {
+  it("앱을 켠 뒤 첫 동기화가 network로 실패해도 앞 확정 파일을 쓴다", async () => {
+    const previous: ConfirmedFile = {
+      apiKeyId: "apikey_01",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2026-12-01T00:00:00.000Z",
+      hours: { "2026-12-10T01:00:00.000Z": 3 },
+    };
+    await writeConfirmed(previous);
+    const { sync, keyId } = makeSync({ keyId: "apikey_01", route: () => ({ status: 503, body: {} }) });
+    expect(await sync.syncNow()).toMatchObject({ lastError: "network" });
+    const read = createConfirmedReader({ dir, status: () => sync.status(), apiKeyId: keyId });
+    expect((await read())?.hours).toEqual(previous.hours);
+  });
+
+  it("파일의 키 id가 설정의 키 id와 다르면 쓰지 않는다", async () => {
+    await writeConfirmed({
+      apiKeyId: "apikey_old",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2026-12-01T00:00:00.000Z",
+      hours: {},
+    });
+    const read = createConfirmedReader({ dir, status: () => ({ state: "idle" }), apiKeyId: () => "apikey_01" });
+    expect(await read()).toBeUndefined();
   });
 });
 
