@@ -9,7 +9,7 @@ import { StartingCreditSheet } from "./StartingCreditSheet.js";
 
 export interface CostTabProps {
   api: Pick<AppApi, "costDetail" | "setStartingCredit">;
-  /** 바뀔 때마다 집계를 다시 부른다(turn_result마다 늘림) */
+  /** 바뀔 때마다 집계를 다시 부른다(cost:summary·conversation:reset을 받을 때 늘림) */
   refreshKey: number;
 }
 

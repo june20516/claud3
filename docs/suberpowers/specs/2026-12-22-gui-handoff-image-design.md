@@ -46,7 +46,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 | D7 | 인수인계를 마친 이전 세션 기록 끝에 `handoff_out` 항목(받은 인격·새 세션 id)을 남긴다. 이전 대화를 다시 그릴 때 구분선 "○○에게 넘겼어요"를 그린다 | 이전 세션만 열어도 어디로 넘어갔는지 보인다 |
 | D8 | 다른 인격으로 넘길 때 인수인계 턴을 시작하기 전에 그 인격을 이 창 몫으로 예약한다. 이미 다른 창이 잡았으면 시작하지 않고 그 창으로 옮긴다 | 글을 다 쓴 뒤에 인격을 못 잡는 일을 막는다 |
 | D9 | 이미지는 보낼 때 앱 설정 폴더 `attachments/`에 복사본을 두고(내용 지문 이름), 기록에는 그 경로만 남긴다 | 원본이 옮겨져도 다시 연 세션의 썸네일이 남는다(2026-12-18 사용자 결정) |
-| D10 | 이미지 준비(형식 확인·줄이기·복사)는 main이 하고, 화면은 바이트를 넘긴다. 보낼 때 화면은 main이 준 첨부 id만 넘기고, main은 자기가 만든 첨부만 받는다 | 붙여넣은 스크린샷에는 경로가 없다. 화면이 임의 경로를 보내지 못하게 한다 |
+| D10 | 이미지 준비(형식 확인·줄이기·복사)는 main이 하고, 화면은 바이트를 넘긴다(gif·webp만 화면이 먼저 png로 바꾼다, 7절). 보낼 때 화면은 main이 준 첨부 id만 넘기고, main은 자기가 만든 첨부만 받는다 | 붙여넣은 스크린샷에는 경로가 없다. 화면이 임의 경로를 보내지 못하게 한다 |
 | D11 | 이미지 제한: png·jpeg·gif·webp, 원본 20MB 이하, 한 메시지 5장. 긴 변이 1568px을 넘으면 줄이고, 저장 파일이 3.75MB를 넘으면 JPEG(품질 80)로 한 번 더 줄이고 그래도 넘으면 거절 | API 그림 한 장 5MB(base64) 상한 안에 둔다. 1568px은 API가 그 이상을 줄이는 기준이다 |
 | D12 | `HarnessSession.replace`는 기록을 읽기 전에 입력 보관 상태로 들어간다 | roadmap 후속 메모 (a) |
 | D13 | 썸네일을 눌러 크게 보는 기능은 넣지 않는다 | 이번 범위 밖(YAGNI) |
@@ -66,7 +66,7 @@ export type UserInput = {
 };
 ```
 
-저장 형식은 png와 jpeg 둘뿐이다(gif·webp는 준비할 때 png로 바꾼다, 6.3절).
+저장 형식은 png와 jpeg 둘뿐이다. Electron `nativeImage`는 png·jpeg만 읽으므로 gif(첫 프레임)·webp는 화면이 png로 바꿔 넘긴다(7절).
 
 ### 4.2 앱이 넣는 턴 (`HarnessSession.runInjectedTurn`)
 
@@ -167,7 +167,7 @@ export type CarryOver = {
 
 ```ts
 createAttachmentStore({ dir, image: ImageCodec, now })
-  prepare(input: { name: string; bytes: Uint8Array }): Promise<AttachmentResult>
+  prepare(input: { name?: string; bytes: Uint8Array }): Promise<AttachmentResult>   // name이 없으면(붙여넣기) "붙여넣은 그림"
   resolve(id: string): InputImage | undefined   // 이번 실행에서 prepare가 만든 것만
   thumbnail(path: string): Promise<string | undefined>  // data URL, dir 안 실제 경로만
 ```
@@ -175,7 +175,7 @@ createAttachmentStore({ dir, image: ImageCodec, now })
 - `ImageCodec`은 주입한다(`index.ts`가 Electron `nativeImage`로 만들고, 시험은 가짜): 디코드 → 크기, 줄이기, png·jpeg 인코드.
 - 순서: 원본 크기(20MB) → 확장자·파일 머리로 형식 확인(png·jpeg·gif·webp) → 디코드(빈 그림이면 "읽을 수 없는 그림이에요") → 긴 변 1568px 초과면 비율 유지로 줄임 → jpeg는 jpeg, 그 밖은 png로 인코드 → 3.75MB 초과면 JPEG 80 → 그래도 초과면 "그림이 너무 커요".
 - 저장: `<configDir>/attachments/<YYYY-MM>/<sha256 앞 16자>.<png|jpg>`(같은 내용은 한 파일). 쓰기는 임시 파일 → rename.
-- 결과: `{ ok: true; id; name; thumb }` 또는 `{ ok: false; name; reason }`. `thumb`는 긴 변 160px png data URL.
+- 결과(`AttachmentResult`, `gui/shared/ipc.ts`): `{ ok: true; kind: "image"; id; name; thumb }` 또는 `{ ok: false; name; reason }`. `thumb`는 긴 변 160px png data URL. 화면도 쓰는 상한 `ATTACHMENT_MAX_SOURCE_BYTES`·`ATTACHMENT_MAX_EDGE`·`ATTACHMENT_MAX_PER_MESSAGE`도 `gui/shared/ipc.ts`에 둔다.
 - 지우지 않는다(세션 기록이 가리킨다).
 
 ### 6.4 IPC 추가 (`src/gui/shared/ipc.ts`)
@@ -185,7 +185,7 @@ createAttachmentStore({ dir, image: ImageCodec, now })
 - `newConversation(persona, inNewWindow, carry: boolean)` — 3a 메서드에 인자를 더한다. `inNewWindow`면 `carry`는 무시.
 - `continueWithPersona(sessionId, persona)` — 이전 세션에서 다른 인격과 이어가기.
 - `resolveCarryFailure(choice: "retry" | "fresh" | "cancel")`, `retryGreeting()`.
-- `prepareAttachment({ name, bytes })` → `AttachmentResult`. `pickAttachments()` → `AttachmentResult[]`(main의 파일 고르기 창, 이미지가 아닌 파일은 `{ ok: true; kind: "path"; path; name }`).
+- `prepareAttachment({ name?, bytes })` → `AttachmentResult`. 파일 고르기용 메서드는 두지 않는다. 📎는 화면의 파일 입력으로 고르고, 그림은 변환(gif·webp → png, 긴 변 1568px 이하) 뒤 `prepareAttachment`, 그 밖은 `pathForFile`이다(main 대화 상자로 고르면 gif·webp를 읽지 못해 붙여넣기와 결과가 달라진다).
 - `send(text, files, imageIds: string[])` — 3a `send(text, files)`(이미지가 아닌 파일 경로를 글 끝에 붙임)에 셋째 인자를 더한다. main은 `resolve`가 모르는 id를 버리고 경고한다.
 - `attachmentThumb(path)` → data URL 또는 undefined.
 - 끌어 놓은 파일의 경로는 3a의 `pathForFile(file)`(preload의 `webUtils.getPathForFile`)을 그대로 쓴다.
@@ -207,7 +207,8 @@ createAttachmentStore({ dir, image: ImageCodec, now })
 - **이어받은 글 카드**: `carry_over` 이벤트로 대화 맨 위에 접힌 카드. summary는 "이전 대화 요약", handoff는 "○○이 남긴 글". 펼치면 전문을 마크다운으로. `conversation:reset`이 지운다. 순서는 main이 `conversation:reset` → `carry_over`로 지킨다.
 - **이전 세션 시트**: 항목 메뉴에 "다른 인격과 이어가기". 인격 목록 시트(3a `PersonaSheet`의 고르기 모드)를 열고, 다른 창에 열린 인격은 "다른 창에서 대화 중"으로 비활성.
 - **첨부**
-  - 3a 입력창(`InputBox.tsx`)의 끌어 놓기·칩을 넓힌다. 끌어 놓기, 붙여넣기(클립보드 그림), 📎 버튼. 이미지는 바이트를 읽어 `prepareAttachment`, 이미지가 아닌 파일은 3a처럼 `pathForFile` 경로.
+  - 3a 입력창(`InputBox.tsx`)의 끌어 놓기·칩을 넓힌다. 끌어 놓기, 붙여넣기(클립보드 그림), 📎 버튼. 📎는 화면의 숨은 `<input type="file" multiple>`이다. 이미지는 바이트를 읽어 `prepareAttachment`(gif·webp는 화면이 canvas로 긴 변 1568px 이하 png로 바꾼 뒤), 이미지가 아닌 파일은 3a처럼 `pathForFile` 경로. 클립보드에 글과 그림이 함께 있으면(표·문서 복사) 글을 붙인다. 붙여넣은 그림은 파일 이름을 넘기지 않는다.
+  - 그림이 있던 턴의 "다시 보내기"는 같은 첨부 id를 함께 다시 보낸다(main의 id는 프로세스 동안 유효).
   - 입력창 위 칩: 썸네일(이미지가 아니면 파일 기호)·이름·✕. 준비 중이면 흐린 칩, 실패하면 이유와 ✕만.
   - 5장을 넘는 이미지는 칩을 만들지 않고 "그림은 한 번에 5장까지 보낼 수 있어요".
   - 보내면 이미지 id는 `send`의 `imageIds`로, 이미지가 아닌 파일 경로는 3a처럼 `files`로 보낸다(main이 글 끝에 붙임). 글이 비어 있어도 이미지가 있으면 보낼 수 있다.
