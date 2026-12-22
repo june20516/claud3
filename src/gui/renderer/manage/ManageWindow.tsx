@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AppApi, ManageSection, ManageState } from "../../shared/ipc.js";
-import { setLanguage, useLanguage } from "../messages.js";
+import { setLanguage, t, useLanguage } from "../messages.js";
+import { ChoiceSheet } from "./ChoiceSheet.js";
 import { CostPage } from "./CostPage.js";
 import { GeneralPage } from "./GeneralPage.js";
 import { KeysPage } from "./KeysPage.js";
 import { PlaceholderPage } from "./PlaceholderPage.js";
+import { RulebookPage, type SaveForLeave } from "./RulebookPage.js";
 import { ShortcutsPage } from "./ShortcutsPage.js";
 import { Sidebar, sectionLabel } from "./Sidebar.js";
 
@@ -14,6 +16,36 @@ export function ManageWindow({ api }: { api: AppApi }) {
   useLanguage();
   const [state, setState] = useState<ManageState | undefined>(undefined);
   const [section, setSection] = useState<ManageSection | undefined>(undefined);
+  /** 저장 안 한 편집이 있을 때 미룬 동작(화면 옮기기·창 닫기). 있으면 저장 / 버리기 / 취소를 묻는다 */
+  const [leave, setLeave] = useState<{ action: () => void } | undefined>(undefined);
+  const [leaving, setLeaving] = useState(false);
+  const sectionRef = useRef<ManageSection | undefined>(undefined);
+  const dirty = useRef(false);
+  const saveForLeave = useRef<SaveForLeave | undefined>(undefined);
+
+  const show = useCallback((next: ManageSection): void => {
+    sectionRef.current = next;
+    setSection(next);
+  }, []);
+
+  /** 저장 안 한 편집이 있으면 묻고, 없으면 바로 한다 */
+  const guarded = useCallback((action: () => void): void => {
+    if (dirty.current) setLeave({ action });
+    else action();
+  }, []);
+
+  const onDirtyChange = useCallback(
+    (next: boolean): void => {
+      if (dirty.current === next) return;
+      dirty.current = next;
+      // main이 창 닫기·앱 종료를 막을지 정한다
+      api.setManageDirty(next).catch(() => undefined);
+    },
+    [api],
+  );
+  const registerSave = useCallback((save: SaveForLeave | undefined): void => {
+    saveForLeave.current = save;
+  }, []);
 
   // ready()에 main이 바로 답하므로 구독을 먼저 건다
   useEffect(() => {
@@ -23,18 +55,42 @@ export function ManageWindow({ api }: { api: AppApi }) {
         setState(message.state);
         // 처음 받은 상태의 화면(저장해 둔 마지막 화면)으로 연다. 그 뒤의 상태는 화면을 바꾸지 않는다
         // (고른 직후 늦게 온 옛 상태나, 화면 저장이 실패한 뒤의 상태가 고른 화면을 되돌리지 않게)
-        setSection((current) => current ?? message.state.section);
+        if (sectionRef.current === undefined) show(message.state.section);
       }
-      if (message.channel === "manage:navigate") setSection(message.section);
+      if (message.channel === "manage:navigate" && message.section !== sectionRef.current) {
+        const target = message.section;
+        guarded(() => show(target));
+      }
+      if (message.channel === "manage:closeRequested") guarded(() => void api.closeManage().catch(() => undefined));
     });
     api.ready().catch(() => undefined);
     return unsubscribe;
-  }, [api]);
+  }, [api, guarded, show]);
 
   const select = (next: ManageSection): void => {
-    setSection(next);
-    // 저장하지 못해도 이번 창에서는 고른 화면을 유지한다(다음에 열 때만 옛 화면)
-    api.setManageSection(next).catch(() => undefined);
+    if (next === sectionRef.current) return;
+    guarded(() => {
+      show(next);
+      // 저장하지 못해도 이번 창에서는 고른 화면을 유지한다(다음에 열 때만 옛 화면)
+      api.setManageSection(next).catch(() => undefined);
+    });
+  };
+
+  const saveAndLeave = async (): Promise<void> => {
+    if (leave === undefined) return;
+    setLeaving(true);
+    const saved = (await saveForLeave.current?.()) ?? true;
+    setLeaving(false);
+    setLeave(undefined);
+    // 저장이 실패하거나 충돌이면 옮기지 않는다(화면이 상태 줄·충돌 시트로 알린다)
+    if (saved) leave.action();
+  };
+
+  const discardAndLeave = (): void => {
+    if (leave === undefined) return;
+    onDirtyChange(false);
+    setLeave(undefined);
+    leave.action();
   };
 
   if (state === undefined || section === undefined) return <div className="manage-window" />;
@@ -46,8 +102,19 @@ export function ManageWindow({ api }: { api: AppApi }) {
         {section === "settings:general" && <GeneralPage api={api} state={state} />}
         {section === "settings:cost" && <CostPage api={api} state={state} onNavigate={select} />}
         {section === "settings:shortcuts" && <ShortcutsPage api={api} state={state} />}
-        {!section.startsWith("settings:") && <PlaceholderPage title={sectionLabel(section)} />}
+        {section === "harness:rulebook" && (
+          <RulebookPage api={api} state={state} onDirtyChange={onDirtyChange} registerSave={registerSave} />
+        )}
+        {!section.startsWith("settings:") && section !== "harness:rulebook" && <PlaceholderPage title={sectionLabel(section)} />}
       </main>
+      {leave !== undefined && (
+        <ChoiceSheet text={t("manageUnsaved")} busy={leaving}
+          choices={[
+            { label: t("manageSave"), primary: true, onClick: () => void saveAndLeave() },
+            { label: t("manageDiscard"), danger: true, onClick: discardAndLeave },
+          ]}
+          onCancel={() => setLeave(undefined)} />
+      )}
     </div>
   );
 }
