@@ -19,7 +19,7 @@ import { PlanCard } from "../cards/PlanCard.js";
 import { QuestionCard } from "../cards/QuestionCard.js";
 import { InputBox } from "../input/InputBox.js";
 import { SLASH_COMMANDS } from "../input/slash.js";
-import { t } from "../messages.js";
+import { setLanguage, t, useLanguage } from "../messages.js";
 import { CarryFailedSheet } from "../sheets/CarryFailedSheet.js";
 import { CompactPopover } from "../sheets/CompactPopover.js";
 import { ConfirmStop } from "../sheets/ConfirmStop.js";
@@ -138,6 +138,7 @@ function FindBar(props: {
 
 /** 대화 창: 메뉴 줄, 인격 패널, 대화·카드·입력창, 상태 줄을 조립하고 main과 메시지를 주고받는다 */
 export function ChatWindow({ api }: { api: AppApi }) {
+  useLanguage();
   const [chat, dispatchChat] = useReducer(chatReducer, undefined, initialChatState);
   const [windowState, setWindowState] = useState<WindowState | undefined>(undefined);
   const [display, setDisplay] = useState<PersonaDisplay | undefined>(undefined);
@@ -460,6 +461,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
         return;
       case "settings:changed":
         setShowThinking(message.settings.showThinking);
+        setLanguage(message.settings.language);
         return;
       case "ui:open":
         uiOpen(message.target);

@@ -3,7 +3,7 @@
 import { subjectParticle, type CarryOver } from "../../../harness/carryOver.js";
 import type { HarnessEvent } from "../../../harness/events.js";
 import { summarizeToolInput } from "../../../harness/toolSummary.js";
-import { t } from "../messages.js";
+import { getLanguage, t } from "../messages.js";
 import { userText, visibleEntries } from "../../../historyFilter.js";
 import { TOOL_RESULT_MAX_CHARS } from "../../../harness/record/types.js";
 import type { RecordEntry } from "../../../harness/record/types.js";
@@ -91,7 +91,9 @@ export function groupLabel(tools: ToolView[]): string | undefined {
 export function carryCardTitle(item: Extract<ChatItem, { kind: "carryCard" }>): string {
   const name = item.fromDisplayName;
   if (item.carry !== "handoff" || name === undefined) return t("carrySummaryTitle");
-  return t("carryHandoffTitle", { name, particle: subjectParticle(name) });
+  // 조사는 한국어 문구에만 붙는다
+  const particle = getLanguage() === "ko" ? subjectParticle(name) : "";
+  return t("carryHandoffTitle", { name, particle });
 }
 
 function nextId(state: ChatState): [string, ChatState] {

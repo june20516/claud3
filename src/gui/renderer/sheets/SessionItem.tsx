@@ -1,11 +1,11 @@
 import { useState } from "react";
 
 import type { SessionCard } from "../../shared/ipc.js";
-import { t } from "../messages.js";
+import { dateLocale, t } from "../messages.js";
 
 /** 시간 문구는 터미널 규칙이 화면 허용 목록에 없어 단순한 날짜로 보인다. */
 export function formatDate(ms: number): string {
-  return new Date(ms).toLocaleDateString("ko-KR");
+  return new Date(ms).toLocaleDateString(dateLocale());
 }
 
 export interface SessionItemProps {

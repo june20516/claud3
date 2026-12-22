@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import type { UserQuestionAnswers } from "../../../harness/prompts.js";
 import type { AppApi, MainToRenderer, QuestionCardRequest, RecentProject, WindowState } from "../../shared/ipc.js";
 import { QuestionCard } from "../cards/QuestionCard.js";
-import { t } from "../messages.js";
+import { setLanguage, t, useLanguage } from "../messages.js";
 import { formatDate } from "../sheets/SessionItem.js";
 
 interface PendingQuestion {
@@ -63,6 +63,7 @@ function RecentList(props: {
 
 /** 시작 창: window:state의 phase로 화면을 고른다(loading·startup 최근 프로젝트·empty 인격 만들기·error 키 안내) */
 export function StartWindow({ api }: { api: AppApi }) {
+  useLanguage();
   const [state, setState] = useState<WindowState | undefined>(undefined);
   const [projects, setProjects] = useState<RecentProject[]>([]);
   const [questions, setQuestions] = useState<PendingQuestion[]>([]);
@@ -93,6 +94,9 @@ export function StartWindow({ api }: { api: AppApi }) {
         return;
       case "request:cancel":
         setQuestions((list) => list.filter((item) => item.id !== message.id));
+        return;
+      case "settings:changed":
+        setLanguage(message.settings.language);
         return;
       case "command:print":
         addLine(message.text, false);

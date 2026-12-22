@@ -2,11 +2,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { setLanguage } from "../src/gui/renderer/messages.js";
 import { StartWindow } from "../src/gui/renderer/start/StartWindow.js";
 import type { AppApi, MainToRenderer, RecentProject, WindowState } from "../src/gui/shared/ipc.js";
+import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
 import { fakeManageApi } from "./fakeManageApi.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setLanguage("ko");
+});
 
 const baseState: WindowState = {
   windowId: 1,
@@ -195,5 +200,16 @@ describe("StartWindow", () => {
     const { api } = setup();
     api.emit({ channel: "notice", text: "아직 시작하는 중이에요. 잠시 뒤 다시 해 주세요", level: "info" });
     expect(screen.getByText("아직 시작하는 중이에요. 잠시 뒤 다시 해 주세요")).toBeTruthy();
+  });
+});
+
+describe("StartWindow 언어", () => {
+  it("settings:changed의 언어로 문구를 다시 그린다", () => {
+    const api = fakeApi();
+    render(<StartWindow api={api} />);
+    api.emit({ channel: "window:state", state: baseState });
+    expect(screen.getByText("최근 프로젝트")).toBeTruthy();
+    api.emit({ channel: "settings:changed", settings: { showThinking: true, language: "en", shortcuts: effectiveShortcuts() } });
+    expect(screen.getByText("Recent projects")).toBeTruthy();
   });
 });

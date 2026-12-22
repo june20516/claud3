@@ -40,7 +40,7 @@ function plainUsd(usd: number): string {
   return Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`;
 }
 
-/** "2026-12-01" → "12월 1일부터". 없으면 "시작 날짜 모름" */
+/** "2026-12-01" → "12월 1일부터"(영어는 "since 12/1"). 없으면 "시작 날짜 모름" */
 function sinceLabel(startedOn: string | undefined): string {
   const match = startedOn === undefined ? null : /^\d{4}-(\d{2})-(\d{2})$/.exec(startedOn);
   if (match === null) return t("costSinceUnknown");

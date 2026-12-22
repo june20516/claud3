@@ -4,11 +4,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HarnessEvent } from "../src/harness/events.js";
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
+import { setLanguage } from "../src/gui/renderer/messages.js";
 import { DEFAULT_PANELS, type AppApi, type CarryState, type MainToRenderer, type PersonaCard, type WindowState } from "../src/gui/shared/ipc.js";
 import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
 import { fakeManageApi } from "./fakeManageApi.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setLanguage("ko");
+});
 
 const baseState: WindowState = {
   windowId: 1,
@@ -882,5 +886,23 @@ describe("ChatWindow: 그림", () => {
     await waitFor(() => expect(document.querySelectorAll(".message.user img").length).toBe(2));
     expect(attachmentThumb).toHaveBeenCalledTimes(1);
     expect(attachmentThumb).toHaveBeenCalledWith("/a.png");
+  });
+});
+
+describe("ChatWindow 언어", () => {
+  it("창이 열린 동안 언어가 바뀌면 메뉴 줄·입력창·권한 모드 설명을 다시 그린다", async () => {
+    const api = fakeApi();
+    render(<ChatWindow api={api} />);
+    api.emit({ channel: "window:state", state: baseState });
+    fireEvent.click(screen.getByTestId("mode-button"));
+    expect(screen.getByRole("button", { name: "이전 세션" })).toBeTruthy();
+    api.emit({ channel: "settings:changed", settings: { ...settings, language: "en" } });
+    expect(screen.getByRole("button", { name: "Past sessions" })).toBeTruthy();
+    expect(screen.getByPlaceholderText("Type a message")).toBeTruthy();
+    expect(screen.getByText("Ask before risky tools")).toBeTruthy();
+    api.emit({ channel: "settings:changed", settings });
+    expect(screen.getByRole("button", { name: "이전 세션" })).toBeTruthy();
+    expect(screen.getByText("위험한 도구는 매번 묻기")).toBeTruthy();
+    await act(async () => {});
   });
 });

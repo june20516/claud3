@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { PermissionMode } from "../../../harness/events.js";
 import type { ModelOption } from "../../../harness/runner.js";
-import { PERMISSION_MODE_DESCRIPTIONS, PERMISSION_MODES, nextPermissionMode } from "../../../permissionModes.js";
+import { PERMISSION_MODES, nextPermissionMode, type SelectablePermissionMode } from "../../../permissionModes.js";
 import type { CostBrief, WindowState } from "../../shared/ipc.js";
 import { t } from "../messages.js";
 
@@ -23,6 +23,14 @@ export function nextCycleMode(mode: PermissionMode): PermissionMode {
 }
 
 const SELECTABLE_MODES = PERMISSION_MODES.filter((mode) => mode !== "bypass");
+
+const MODE_DESCRIPTION = {
+  default: "modeDescDefault",
+  acceptEdits: "modeDescAcceptEdits",
+  plan: "modeDescPlan",
+  auto: "modeDescAuto",
+  bypass: "modeDescBypass",
+} as const satisfies Record<SelectablePermissionMode, string>;
 
 /** 추정 금액 문구: "≈ $0.42", 음수면 "≈ -$1.00". 금액은 늘 추정이라 ≈를 붙인다 */
 export function formatApproxUsd(usd: number): string {
@@ -106,7 +114,7 @@ export function StatusBar({ state, cost, onOpenCost, onSetMode, onSetModel, list
               <li key={mode} role="none">
                 <button type="button" role="menuitem" onClick={() => { onSetMode(mode); setMenu(undefined); }}>
                   <span className="status-item-name">{mode}</span>
-                  <span className="status-item-desc">{PERMISSION_MODE_DESCRIPTIONS[mode]}</span>
+                  <span className="status-item-desc">{t(MODE_DESCRIPTION[mode])}</span>
                 </button>
               </li>
             ))}
