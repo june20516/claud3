@@ -38,10 +38,10 @@ export function menuActionToMessage(action: UiMenuAction): MainToRenderer {
   return { channel: "ui:open", target: UI_TARGETS[action] };
 }
 
-const THEME_CHOICES: readonly { theme: GuiTheme; label: MenuLabelKey }[] = [
-  { theme: "system", label: "themeSystem" },
-  { theme: "light", label: "themeLight" },
-  { theme: "dark", label: "themeDark" },
+const THEME_CHOICES: readonly { theme: GuiTheme; labelKey: MenuLabelKey }[] = [
+  { theme: "system", labelKey: "themeSystem" },
+  { theme: "light", labelKey: "themeLight" },
+  { theme: "dark", labelKey: "themeDark" },
 ];
 
 export function buildMenuTemplate(params: {
@@ -56,9 +56,9 @@ export function buildMenuTemplate(params: {
   const { actions } = params;
   const labels = MENU_LABELS[params.language];
   /** 라벨과, 해제하지 않았으면 accelerator */
-  const named = (label: MenuLabelKey, action: ShortcutAction): MenuItemConstructorOptions => {
+  const named = (labelKey: MenuLabelKey, action: ShortcutAction): MenuItemConstructorOptions => {
     const accelerator = params.shortcuts[action];
-    return accelerator === "" ? { label: labels[label] } : { label: labels[label], accelerator };
+    return accelerator === "" ? { label: labels[labelKey] } : { label: labels[labelKey], accelerator };
   };
   return [
     {
@@ -111,8 +111,8 @@ export function buildMenuTemplate(params: {
         { label: labels.showThinking, type: "checkbox", checked: params.showThinking, click: () => actions.toggleShowThinking() },
         {
           label: labels.theme,
-          submenu: THEME_CHOICES.map(({ theme, label }) => ({
-            label: labels[label],
+          submenu: THEME_CHOICES.map(({ theme, labelKey }) => ({
+            label: labels[labelKey],
             type: "radio" as const,
             checked: params.theme === theme,
             click: () => actions.setTheme(theme),
