@@ -234,7 +234,10 @@ export function readPrice(value: unknown): ModelPrice | undefined {
   return { input, output, cacheRead, cacheWrite };
 }
 
-/** 이름별 값 객체를 읽는다. 읽지 못한 항목만 경고하고 버리며, 남는 항목이 없으면 undefined. */
+/**
+ * 이름별 값 객체를 읽는다. 읽지 못한 항목만 경고하고 버리며, 남는 항목이 없으면 undefined.
+ * 경고에는 값을 싣지 않고 경로만 쓴다(keys처럼 키를 잘못 붙여 넣었을 수 있다).
+ */
 function readEntries<T>(
   value: unknown,
   key: string,
@@ -246,14 +249,14 @@ function readEntries<T>(
     return undefined;
   }
   if (!isRecord(value)) {
-    warnings.push(`${filePath}: ${key} 값을 무시했습니다: ${JSON.stringify(value)}`);
+    warnings.push(`${filePath}: ${key} 값을 무시했습니다`);
     return undefined;
   }
   const entries: [string, T][] = [];
   for (const [name, item] of Object.entries(value)) {
     const parsed = read(item);
     if (parsed === undefined) {
-      warnings.push(`${filePath}: ${key}.${name} 값을 무시했습니다: ${JSON.stringify(item)}`);
+      warnings.push(`${filePath}: ${key}.${name} 값을 무시했습니다`);
     } else {
       entries.push([name, parsed]);
     }

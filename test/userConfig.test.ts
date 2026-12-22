@@ -229,8 +229,8 @@ describe("readUserConfig", () => {
     expect(config.costSync).toEqual({ apiKeyId: "apikey_01" });
     const prefix = `${join(dir, "config.json")}: `;
     expect(warnings).toEqual([
-      `${prefix}prices.bad 값을 무시했습니다: {"input":-1,"output":1,"cacheRead":1,"cacheWrite":1}`,
-      `${prefix}shortcuts.nope 값을 무시했습니다: 3`,
+      `${prefix}prices.bad 값을 무시했습니다`,
+      `${prefix}shortcuts.nope 값을 무시했습니다`,
       `${prefix}keys.admin 값을 무시했습니다`,
     ]);
   });
@@ -271,6 +271,23 @@ describe("readUserConfig", () => {
 
     expect(config).toEqual({});
     expect(warnings).toHaveLength(1);
+  });
+
+  it("prices·shortcuts의 틀린 값은 경고에 보이지 않는다(키를 잘못 붙여 넣었을 수 있다)", async () => {
+    await writeConfig(JSON.stringify({ prices: { m: "sk-ant-secret" }, shortcuts: "sk-ant-secret" }));
+    const { warnings } = await readUserConfig(dir);
+    expect(warnings).toEqual([
+      `${join(dir, "config.json")}: prices.m 값을 무시했습니다`,
+      `${join(dir, "config.json")}: shortcuts 값을 무시했습니다`,
+    ]);
+  });
+
+  it("costSync.apiKeyId가 빈 글이면 경고하고 키를 넣지 않는다", async () => {
+    await writeConfig(JSON.stringify({ costSync: { apiKeyId: "" } }));
+    expect(await readUserConfig(dir)).toEqual({
+      config: {},
+      warnings: [`${join(dir, "config.json")}: costSync.apiKeyId 값을 무시했습니다`],
+    });
   });
 
   it("keys와 costSync의 틀린 값은 경고에 보이지 않는다", async () => {
