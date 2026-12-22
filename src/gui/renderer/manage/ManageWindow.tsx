@@ -35,7 +35,10 @@ export function ManageWindow({ api }: { api: AppApi }) {
 
   const select = (next: ManageSection): void => {
     setSection(next);
-    api.setManageSection(next).catch(() => undefined);
+    api.setManageSection(next).catch(() => {
+      // 저장하지 못했으면 main이 아는 화면을 모르는 것으로 두어, 다음에 오는 열기 요청(같은 화면이어도)을 따른다
+      mainSection.current = undefined;
+    });
   };
 
   if (state === undefined || section === undefined) return <div className="manage-window" />;

@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { PERMISSION_MODES, type SelectablePermissionMode } from "../../../permissionModes.js";
 import type { GuiTheme, UiLanguage } from "../../../userConfig.js";
@@ -59,6 +59,18 @@ export function GeneralPage({ api, state }: { api: AppApi; state: ManageState })
   const modeId = useId();
   const [errors, setErrors] = useState<Partial<Record<Row, MessageKey>>>({});
   const [holiday, setHoliday] = useState("");
+  /**
+   * 마지막으로 보낸 목록(휴가·룰북). main이 새 상태를 보내기 전에 연달아 바꿔도 앞의 변경을
+   * 옛 목록으로 덮지 않게 이것을 바탕으로 만든다. 새 상태가 오면 비운다
+   */
+  const pending = useRef<Pick<Partial<GeneralSettings>, "holidays" | "rulebookNames">>({});
+  useEffect(() => { pending.current = {}; }, [general]);
+  const holidaysBase = (): string[] => pending.current.holidays ?? general.holidays;
+  const rulebookBase = (): string[] => pending.current.rulebookNames ?? general.rulebookNames;
+  const sendHolidays = (holidays: string[]): Promise<boolean> => {
+    pending.current.holidays = holidays;
+    return apply("holidays", { holidays });
+  };
 
   const apply = async (row: Row, patch: Partial<GeneralSettings>): Promise<boolean> => {
     let error: MessageKey | undefined;
@@ -78,15 +90,19 @@ export function GeneralPage({ api, state }: { api: AppApi; state: ManageState })
   };
 
   const cycleKey = state.shortcuts.find((row) => row.action === "cyclePermissionMode")?.key ?? "";
-  const rulebookOptions = [...new Set([...RULEBOOK_CHOICES, ...general.rulebookNames])];
+  // 저장된 순서를 먼저, 아직 켜지 않은 기본 이름은 뒤에
+  const rulebookOptions = [...new Set([...general.rulebookNames, ...RULEBOOK_CHOICES])];
   const toggleRulebook = (name: string, on: boolean): void => {
-    const next = rulebookOptions.filter((option) => (option === name ? on : general.rulebookNames.includes(option)));
+    const base = rulebookBase();
+    const next = on ? [...base.filter((item) => item !== name), name] : base.filter((item) => item !== name);
+    pending.current.rulebookNames = next;
     void apply("rulebook", { rulebookNames: next });
   };
 
   const addHoliday = async (): Promise<void> => {
-    if (holiday === "" || general.holidays.includes(holiday)) return;
-    if (await apply("holidays", { holidays: [...general.holidays, holiday].sort() })) setHoliday("");
+    const base = holidaysBase();
+    if (holiday === "" || base.includes(holiday)) return;
+    if (await sendHolidays([...base, holiday].sort())) setHoliday("");
   };
 
   return (
@@ -185,7 +201,7 @@ export function GeneralPage({ api, state }: { api: AppApi; state: ManageState })
               <li key={date} className="manage-chip manage-mono">
                 {date}
                 <button type="button" aria-label={t("holidayRemove", { date })}
-                  onClick={() => void apply("holidays", { holidays: general.holidays.filter((item) => item !== date) })}>✕</button>
+                  onClick={() => void sendHolidays(holidaysBase().filter((item) => item !== date))}>✕</button>
               </li>
             ))}
           </ul>

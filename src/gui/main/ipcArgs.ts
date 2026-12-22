@@ -12,6 +12,7 @@ import {
   ATTACHMENT_MAX_SOURCE_BYTES,
   CREDIT_MAX_USD,
   MANAGE_SECTIONS,
+  MODEL_NAME_PATTERN,
   SIDE_TABS,
   isPositiveNumber,
   isRatio,
@@ -221,8 +222,6 @@ export function parseGeneralPatch(args: unknown[]): Partial<GeneralSettings> | u
   }
   return patch;
 }
-
-const MODEL_NAME_PATTERN = /^[a-z0-9.-]{1,100}$/;
 
 /** price가 null이면 고친 가격을 지운다 */
 export function parsePriceArgs(args: unknown[]): { model: string; price: ModelPrice | null } | undefined {

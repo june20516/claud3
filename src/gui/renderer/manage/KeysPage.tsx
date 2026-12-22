@@ -153,6 +153,9 @@ function KeyCard({ api, kind, status, footer }: KeyCardProps) {
 function AppKeySheet({ api, onClose }: { api: AppApi; onClose(): void }) {
   const [choices, setChoices] = useState<AppKeyChoice[] | undefined>(undefined);
   const [error, setError] = useState<MessageKey | undefined>(undefined);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  // 시트 안에 포커스가 있어야 Esc로 닫힌다
+  useEffect(() => { cancelRef.current?.focus(); }, []);
 
   useEffect(() => {
     let alive = true;
@@ -193,7 +196,7 @@ function AppKeySheet({ api, onClose }: { api: AppApi; onClose(): void }) {
         )}
         {error !== undefined && <p className="manage-error">{t(error)}</p>}
         <div className="sheet-actions">
-          <button type="button" onClick={onClose}>{t("manageCancel")}</button>
+          <button type="button" ref={cancelRef} onClick={onClose}>{t("manageCancel")}</button>
         </div>
       </div>
     </div>

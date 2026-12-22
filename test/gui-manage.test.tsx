@@ -385,3 +385,59 @@ describe("단축키", () => {
     expect(api.setShortcut).toHaveBeenCalledWith("focusInput", null);
   });
 });
+
+describe("수정 라운드 1", () => {
+  const never = <T,>() => new Promise<T>(() => undefined);
+
+  it("같은 줄의 두 칸을 연달아 고치면 두 번째 저장에 첫 번째 값이 남는다", async () => {
+    const { api } = await renderWindow(baseState({ section: "settings:cost" }), {
+      setPrice: vi.fn(() => never<{ ok: true }>()),
+    });
+    const cell = (field: string) =>
+      screen.getByLabelText(t("priceCellLabel", { model: "claude-opus-5-5", field })) as HTMLInputElement;
+    fireEvent.change(cell(t("priceInput")), { target: { value: "3" } });
+    await act(async () => { fireEvent.blur(cell(t("priceInput"))); });
+    fireEvent.change(cell(t("priceOutput")), { target: { value: "15" } });
+    await act(async () => { fireEvent.blur(cell(t("priceOutput"))); });
+    expect(api.setPrice).toHaveBeenLastCalledWith("claude-opus-5-5", { input: 3, output: 15, cacheRead: 0.2, cacheWrite: 5 });
+  });
+
+  it("휴가 칩 두 개를 연달아 빼면 두 번째 저장에 첫 번째 빼기가 남는다", async () => {
+    const general = { ...baseState().general, holidays: ["2026-12-24", "2026-12-25", "2026-12-26"] };
+    const { api } = await renderWindow(baseState({ section: "settings:general", general }), {
+      setGeneral: vi.fn(() => never<{ ok: true }>()),
+    });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("holidayRemove", { date: "2026-12-24" }) })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("holidayRemove", { date: "2026-12-25" }) })); });
+    expect(api.setGeneral).toHaveBeenLastCalledWith({ holidays: ["2026-12-26"] });
+  });
+
+  it("룰북을 켜면 저장된 순서를 두고 뒤에 붙이고, 목록도 저장된 순서가 먼저", async () => {
+    const general = { ...baseState().general, rulebookNames: ["CLAUDE.md"] };
+    const { api } = await renderWindow(baseState({ section: "settings:general", general }));
+    const names = screen.getAllByRole("checkbox").map((box) => box.parentElement?.textContent).filter((text) => text?.endsWith(".md"));
+    expect(names).toEqual(["CLAUDE.md", "AGENTS.md"]);
+    await act(async () => { fireEvent.click(screen.getByRole("checkbox", { name: "AGENTS.md" })); });
+    expect(api.setGeneral).toHaveBeenCalledWith({ rulebookNames: ["CLAUDE.md", "AGENTS.md"] });
+  });
+
+  it("setManageSection이 실패하면 같은 화면으로 오는 열기 요청을 따른다", async () => {
+    const { api } = await renderWindow(baseState(), {
+      setManageSection: vi.fn(async () => { throw new Error("저장 실패"); }),
+    });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("manageNavGeneral") })); });
+    expect(screen.getByRole("heading", { name: t("generalTitle") })).toBeTruthy();
+    await act(async () => api.emit({ channel: "manage:state", state: baseState() }));
+    expect(screen.getByRole("heading", { name: t("keysTitle") })).toBeTruthy();
+  });
+
+  it("앱 키 고르기 시트는 열리면 취소에 포커스를 두고 Esc로 닫힌다", async () => {
+    const keys = { api: { registered: true }, admin: { registered: true } };
+    await renderWindow(baseState({ keys, sync: { state: "needsKeyChoice" } }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("appKeyChoose") })); });
+    const sheet = screen.getByRole("dialog", { name: t("appKeyChooseTitle") });
+    expect(document.activeElement).toBe(within(sheet).getByRole("button", { name: t("manageCancel") }));
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

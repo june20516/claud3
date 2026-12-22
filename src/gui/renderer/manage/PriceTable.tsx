@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { ModelPrice } from "../../../harness/pricing.js";
-import type { AppApi, ManageState, SettingsResult } from "../../shared/ipc.js";
+import { MODEL_NAME_PATTERN, type AppApi, type ManageState, type SettingsResult } from "../../shared/ipc.js";
 import { isComposing } from "../sheets/keys.js";
 import { t, type MessageKey } from "../messages.js";
 import { ConfirmSheet } from "./ConfirmSheet.js";
@@ -20,8 +20,6 @@ const FIELDS: readonly { field: PriceField; label: MessageKey }[] = [
 const PRICE_MAX = 1000;
 /** 십진수(지수 표기 포함). 16진수·쉼표 등은 받지 않는다 */
 const NUMBER_PATTERN = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
-/** main(`ipcArgs`)과 같은 모델 이름 규칙 */
-const MODEL_NAME_PATTERN = /^[a-z0-9.-]{1,100}$/;
 
 export type ParsedPrice = { kind: "empty" } | { kind: "invalid" } | { kind: "ok"; value: number };
 
@@ -115,6 +113,20 @@ export function PriceTable({ api, prices }: { api: AppApi; prices: PriceRow[] })
   const [draft, setDraft] = useState<DraftRow | undefined>(undefined);
   const [draftError, setDraftError] = useState<MessageKey | undefined>(undefined);
   const [confirmingReset, setConfirmingReset] = useState(false);
+  /**
+   * 모델별 마지막으로 보낸 가격. main이 새 상태를 보내기 전에 같은 줄의 다른 칸을 고쳐도
+   * 앞의 변경을 옛 값으로 덮지 않게 이것을 바탕으로 합친다. 새 가격표가 오면 비운다
+   */
+  const pending = useRef<Record<string, ModelPrice>>({});
+  useEffect(() => { pending.current = {}; }, [prices]);
+
+  const saveField = async (row: PriceRow, field: PriceField, value: number): Promise<boolean> => {
+    const price = { ...(pending.current[row.model] ?? row.price), [field]: value };
+    pending.current[row.model] = price;
+    const saved = await save(row.model, price);
+    if (!saved && pending.current[row.model] === price) delete pending.current[row.model];
+    return saved;
+  };
 
   const save = async (model: string, price: ModelPrice | null): Promise<boolean> => {
     let next: MessageKey | undefined;
@@ -198,7 +210,7 @@ export function PriceTable({ api, prices }: { api: AppApi; prices: PriceRow[] })
                       <PriceCell label={t("priceCellLabel", { model: row.model, field: t(label) })}
                         value={row.price[field]}
                         changed={defaults !== undefined && row.price[field] !== defaults[field]}
-                        onCommit={(value) => save(row.model, { ...row.price, [field]: value })} />
+                        onCommit={(value) => saveField(row, field, value)} />
                     </td>
                   ))}
                   <td className="action">{action(row)}</td>

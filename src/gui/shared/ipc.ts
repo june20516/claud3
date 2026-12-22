@@ -150,6 +150,9 @@ export const DEFAULT_PANELS: PanelsState = defaultPanels();
 /** 시작 잔액 상한(달러). 화면의 시트와 main의 인자 검사(`setStartingCredit`)가 함께 쓴다 */
 export const CREDIT_MAX_USD = 1_000_000;
 
+/** 가격표에 둘 수 있는 모델 이름. 화면의 모델 추가와 main의 인자 검사(`setPrice`)가 함께 쓴다 */
+export const MODEL_NAME_PATTERN = /^[a-z0-9.-]{1,100}$/;
+
 /** 저장된 요약 블록을 정리한다: 모르는 id·중복은 버리고 빠진 id는 기본 순서대로 끝에 붙인다 */
 export function mergeSummaryBlocks(saved: unknown): SummaryBlockState[] {
   const result: SummaryBlockState[] = [];
