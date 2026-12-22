@@ -182,6 +182,75 @@ describe("readUserConfig", () => {
     await writeConfig(JSON.stringify({ rulebookNames: [] }));
     expect(await readUserConfig(dir)).toEqual({ config: { rulebookNames: [] }, warnings: [] });
   });
+
+  it("새 키를 읽고 틀린 값은 그 값만 경고하고 버린다", async () => {
+    await writeConfig(
+      JSON.stringify({
+        uiLanguage: "en",
+        prices: {
+          "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+          bad: { input: -1, output: 1, cacheRead: 1, cacheWrite: 1 },
+        },
+        shortcuts: { find: "CmdOrCtrl+G", focusInput: "", nope: 3 },
+        keys: { api: { changedOn: "2026-12-03" }, admin: { changedOn: "어제" } },
+        costSync: { apiKeyId: "apikey_01" },
+      }),
+    );
+    const { config, warnings } = await readUserConfig(dir);
+
+    expect(config.uiLanguage).toBe("en");
+    expect(config.prices).toEqual({ "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 } });
+    expect(config.shortcuts).toEqual({ find: "CmdOrCtrl+G", focusInput: "" });
+    expect(config.keys).toEqual({ api: { changedOn: "2026-12-03" } });
+    expect(config.costSync).toEqual({ apiKeyId: "apikey_01" });
+    const prefix = `${join(dir, "config.json")}: `;
+    expect(warnings).toEqual([
+      `${prefix}prices.bad 값을 무시했습니다: {"input":-1,"output":1,"cacheRead":1,"cacheWrite":1}`,
+      `${prefix}shortcuts.nope 값을 무시했습니다: 3`,
+      `${prefix}keys.admin 값을 무시했습니다`,
+    ]);
+  });
+
+  it("uiLanguage가 목록 밖이면 경고하고 키를 넣지 않는다", async () => {
+    await writeConfig(JSON.stringify({ uiLanguage: "fr" }));
+    expect(await readUserConfig(dir)).toEqual({
+      config: {},
+      warnings: [`${join(dir, "config.json")}: uiLanguage 값을 무시했습니다: "fr"`],
+    });
+  });
+
+  it.each([1001, "4", null])("prices의 칸이 %j이면 그 모델을 버린다", async (input) => {
+    await writeConfig(JSON.stringify({ prices: { m: { input, output: 1, cacheRead: 1, cacheWrite: 1 } } }));
+    const { config, warnings } = await readUserConfig(dir);
+
+    expect(config).toEqual({});
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("prices의 경계값 0과 1000은 읽는다", async () => {
+    const price = { input: 0, output: 1000, cacheRead: 0, cacheWrite: 1000 };
+    await writeConfig(JSON.stringify({ prices: { m: price } }));
+    expect(await readUserConfig(dir)).toEqual({ config: { prices: { m: price } }, warnings: [] });
+  });
+
+  it.each(["prices", "shortcuts", "keys", "costSync"])("%s가 객체가 아니면 경고하고 키를 넣지 않는다", async (key) => {
+    await writeConfig(JSON.stringify({ [key]: ["x"] }));
+    const { config, warnings } = await readUserConfig(dir);
+
+    expect(config).toEqual({});
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("keys와 costSync의 틀린 값은 경고에 보이지 않는다", async () => {
+    await writeConfig(
+      JSON.stringify({ keys: { api: "sk-ant-secret" }, costSync: { apiKeyId: ["sk-ant-secret"] } }),
+    );
+    const { config, warnings } = await readUserConfig(dir);
+
+    expect(config).toEqual({});
+    expect(warnings).toHaveLength(2);
+    expect(warnings.join()).not.toContain("sk-ant-secret");
+  });
 });
 
 describe("resolvePermissionMode", () => {

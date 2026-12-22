@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { withFileLock } from "./harness/fileLock.js";
+import { isRecord } from "./harness/guards.js";
 import type { AppSettingsAccess } from "./harness/import/status.js";
+import type { ModelPrice } from "./harness/pricing.js";
 import { writeFileAtomic } from "./harness/store/jsonFile.js";
 import { isDateKey } from "./persona/condition/dates.js";
 import { parsePermissionMode, unknownPermissionModeMessage } from "./permissionModes.js";
@@ -19,6 +21,23 @@ function isGuiTheme(value: unknown): value is GuiTheme {
   return GUI_THEMES.some((theme) => theme === value);
 }
 
+/** UI 언어. `system`은 운영체제 언어를 따른다. */
+export type UiLanguage = "system" | "ko" | "en";
+
+const UI_LANGUAGES: readonly UiLanguage[] = ["system", "ko", "en"];
+
+function isUiLanguage(value: unknown): value is UiLanguage {
+  return UI_LANGUAGES.some((language) => language === value);
+}
+
+/** 가격표 한 칸의 상한 */
+const PRICE_MAX = 1000;
+
+/** 키를 마지막으로 바꾼 로컬 날짜(`YYYY-MM-DD`). 키 값은 여기 두지 않는다. */
+export interface KeyInfo {
+  changedOn: string;
+}
+
 /** claud3 전용 설정. Claude Code 설정(~/.claude)과 따로 둔다. */
 export interface UserConfig {
   /** 시작 권한 모드. --permission-mode가 있으면 그쪽이 우선한다. */
@@ -31,6 +50,14 @@ export interface UserConfig {
   showThinking?: boolean;
   /** GUI 화면 밝기. 읽는 쪽 기본값은 `system`(`config.guiTheme ?? "system"`). */
   guiTheme?: GuiTheme;
+  uiLanguage?: UiLanguage;
+  /** 모델별로 고친 가격. 기본 가격표 위에 덮는다. */
+  prices?: Record<string, ModelPrice>;
+  /** 동작 id → 단축키. 빈 글은 단축키 없음. 모르는 id는 읽는 쪽이 거른다. */
+  shortcuts?: Record<string, string>;
+  keys?: { api?: KeyInfo; admin?: KeyInfo };
+  /** 비용 확정 동기화에 쓸 API 키 id */
+  costSync?: { apiKeyId?: string };
 }
 
 export interface UserConfigResult {
@@ -96,6 +123,29 @@ export async function readUserConfig(dir: string = configDir()): Promise<UserCon
       warnings.push(`${filePath}: guiTheme 값을 무시했습니다: ${JSON.stringify(record.guiTheme)}`);
     }
   }
+  if (record.uiLanguage !== undefined) {
+    if (isUiLanguage(record.uiLanguage)) {
+      config.uiLanguage = record.uiLanguage;
+    } else {
+      warnings.push(`${filePath}: uiLanguage 값을 무시했습니다: ${JSON.stringify(record.uiLanguage)}`);
+    }
+  }
+  const prices = readEntries(record.prices, "prices", readPrice, filePath, warnings);
+  if (prices !== undefined) {
+    config.prices = prices;
+  }
+  const shortcuts = readEntries(record.shortcuts, "shortcuts", readText, filePath, warnings);
+  if (shortcuts !== undefined) {
+    config.shortcuts = shortcuts;
+  }
+  const keys = readKeys(record.keys, filePath, warnings);
+  if (keys !== undefined) {
+    config.keys = keys;
+  }
+  const costSync = readCostSync(record.costSync, filePath, warnings);
+  if (costSync !== undefined) {
+    config.costSync = costSync;
+  }
   return { config, warnings };
 }
 
@@ -158,6 +208,96 @@ function readRulebookNames(value: unknown, filePath: string, warnings: string[])
     }
   }
   return [...names];
+}
+
+function readText(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function isPriceValue(value: unknown): value is number {
+  return typeof value === "number" && value >= 0 && value <= PRICE_MAX;
+}
+
+/** 네 칸이 모두 맞아야 가격으로 읽는다 */
+function readPrice(value: unknown): ModelPrice | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { input, output, cacheRead, cacheWrite } = value;
+  if (!isPriceValue(input) || !isPriceValue(output) || !isPriceValue(cacheRead) || !isPriceValue(cacheWrite)) {
+    return undefined;
+  }
+  return { input, output, cacheRead, cacheWrite };
+}
+
+/** 이름별 값 객체를 읽는다. 읽지 못한 항목만 경고하고 버리며, 남는 항목이 없으면 undefined. */
+function readEntries<T>(
+  value: unknown,
+  key: string,
+  read: (item: unknown) => T | undefined,
+  filePath: string,
+  warnings: string[],
+): Record<string, T> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    warnings.push(`${filePath}: ${key} 값을 무시했습니다: ${JSON.stringify(value)}`);
+    return undefined;
+  }
+  const entries: [string, T][] = [];
+  for (const [name, item] of Object.entries(value)) {
+    const parsed = read(item);
+    if (parsed === undefined) {
+      warnings.push(`${filePath}: ${key}.${name} 값을 무시했습니다: ${JSON.stringify(item)}`);
+    } else {
+      entries.push([name, parsed]);
+    }
+  }
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+// keys·costSync 경고에는 값을 싣지 않는다. API 키를 잘못 붙여 넣었을 수 있다.
+function readKeys(value: unknown, filePath: string, warnings: string[]): UserConfig["keys"] {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    warnings.push(`${filePath}: keys 값을 무시했습니다`);
+    return undefined;
+  }
+  const keys: NonNullable<UserConfig["keys"]> = {};
+  for (const kind of ["api", "admin"] as const) {
+    const info = value[kind];
+    if (info === undefined) {
+      continue;
+    }
+    if (isRecord(info) && typeof info.changedOn === "string" && isDateKey(info.changedOn)) {
+      keys[kind] = { changedOn: info.changedOn };
+    } else {
+      warnings.push(`${filePath}: keys.${kind} 값을 무시했습니다`);
+    }
+  }
+  return Object.keys(keys).length > 0 ? keys : undefined;
+}
+
+function readCostSync(value: unknown, filePath: string, warnings: string[]): UserConfig["costSync"] {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    warnings.push(`${filePath}: costSync 값을 무시했습니다`);
+    return undefined;
+  }
+  const { apiKeyId } = value;
+  if (apiKeyId === undefined) {
+    return undefined;
+  }
+  if (typeof apiKeyId !== "string" || apiKeyId === "") {
+    warnings.push(`${filePath}: costSync.apiKeyId 값을 무시했습니다`);
+    return undefined;
+  }
+  return { apiKeyId };
 }
 
 /**

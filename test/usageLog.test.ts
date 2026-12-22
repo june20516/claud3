@@ -85,9 +85,14 @@ describe("usageLog", () => {
   });
 
   it("recordCall은 usage.json 누적에도 더하고 startedOn을 지킨다", async () => {
-    await resetStartingCredit(50, "2026-12-01", dir);
+    await resetStartingCredit(50, "2026-12-01", dir, new Date("2026-12-01T00:00:00Z"));
     await recordCall(call({ usd: 1.5 }), dir, vi.fn());
-    expect(await readUsage(dir)).toEqual({ startingCreditUsd: 50, spentUsd: 1.5, startedOn: "2026-12-01" });
+    expect(await readUsage(dir)).toEqual({
+      startingCreditUsd: 50,
+      spentUsd: 1.5,
+      startedOn: "2026-12-01",
+      startedAt: "2026-12-01T00:00:00.000Z",
+    });
   });
 
   it("옛 usage.json(날짜 없음)에 더해도 날짜가 생기지 않는다", async () => {
