@@ -42,6 +42,7 @@ import {
   type ManageSection,
   type PersonaCard,
   type SettingsResult,
+  type SetStartingCreditResult,
   type ScreenErrorKind,
   type ScreenPhase,
   type WindowState,
@@ -898,11 +899,13 @@ function filesOf(entry: Entry): Promise<FileAccess> | undefined {
   return entry.kind === "chat" ? entry.files : undefined;
 }
 
-async function setStartingCredit(usd: number): Promise<{ ok: true } | { ok: false; message: string }> {
+async function setStartingCredit(usd: number): Promise<SetStartingCreditResult> {
   try {
     await resetStartingCredit(usd, dayKey(new Date()), configRoot);
   } catch (error) {
-    return { ok: false, message: `시작 잔액을 바꾸지 못했습니다: ${errorText(error)}` };
+    // 시트가 사전 문구로 실패를 보이므로 창 알림은 내지 않고 자세한 이유만 남긴다
+    console.warn(`시작 잔액을 바꾸지 못했습니다: ${errorText(error)}`);
+    return { ok: false, reason: "write" };
   }
   // 잔액은 모든 창의 상태 줄과 관리 창에 보인다
   await refreshCostSummaries();

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
-import { t } from "../src/gui/renderer/messages.js";
+import { setLanguage, t } from "../src/gui/renderer/messages.js";
 import { CostTab, formatTokens } from "../src/gui/renderer/side/CostTab.js";
 import { StartingCreditSheet, type SaveCreditResult } from "../src/gui/renderer/side/StartingCreditSheet.js";
 import { defaultPanels, type AppApi, type CostDetail, type MainToRenderer, type WindowState } from "../src/gui/shared/ipc.js";
@@ -296,20 +296,32 @@ describe("StartingCreditSheet", () => {
     expect(screen.queryByText(t("creditInvalid"))).toBeNull();
   });
 
-  it("저장 실패면 시트 안에 이유를 보이고 닫지 않는다", async () => {
-    const props = sheet(vi.fn(async (_usd: number): Promise<SaveCreditResult> => ({ ok: false, message: "디스크가 가득 찼어요" })));
+  it("저장 실패면 시트 안에 사전 문구를 보이고 닫지 않는다", async () => {
+    const props = sheet(vi.fn(async (_usd: number): Promise<SaveCreditResult> => ({ ok: false, reason: "write" })));
     fireEvent.change(input(), { target: { value: "12.5" } });
     await act(async () => { fireEvent.click(save()); });
     expect(props.onSave).toHaveBeenCalledWith(12.5);
-    expect(screen.getByText(t("creditSaveFailed", { reason: "디스크가 가득 찼어요" }))).toBeTruthy();
+    expect(screen.getByText(t("creditSaveFailed"))).toBeTruthy();
     expect(props.onSaved).not.toHaveBeenCalled();
+  });
+
+  it("저장 실패 문구는 고른 언어를 따른다", async () => {
+    setLanguage("en");
+    try {
+      sheet(vi.fn(async (_usd: number): Promise<SaveCreditResult> => ({ ok: false, reason: "write" })));
+      fireEvent.change(input(), { target: { value: "1" } });
+      await act(async () => { fireEvent.click(save()); });
+      expect(screen.getByText("Couldn't save")).toBeTruthy();
+    } finally {
+      setLanguage("ko");
+    }
   });
 
   it("저장이 던져도 이유를 보인다", async () => {
     const props = sheet(vi.fn(async (_usd: number): Promise<SaveCreditResult> => { throw new Error("끊김"); }));
     fireEvent.change(input(), { target: { value: "1" } });
     await act(async () => { fireEvent.click(save()); });
-    expect(screen.getByText(t("creditSaveFailed", { reason: "끊김" }))).toBeTruthy();
+    expect(screen.getByText(t("creditSaveFailed"))).toBeTruthy();
     expect(props.onSaved).not.toHaveBeenCalled();
   });
 

@@ -147,6 +147,9 @@ export function defaultPanels(): PanelsState {
 
 export const DEFAULT_PANELS: PanelsState = defaultPanels();
 
+/** 시작 잔액 바꾸기 결과. 실패는 코드만 담고 화면이 사전 문구로 보인다 */
+export type SetStartingCreditResult = { ok: true } | { ok: false; reason: "write" };
+
 /** 시작 잔액 상한(달러). 화면의 시트와 main의 인자 검사(`setStartingCredit`)가 함께 쓴다 */
 export const CREDIT_MAX_USD = 1_000_000;
 
@@ -402,7 +405,7 @@ export interface AppApi {
   revealPath(path: string): Promise<boolean>;
   pathsExist(paths: string[]): Promise<boolean[]>;
   costDetail(): Promise<CostDetail>;
-  setStartingCredit(usd: number): Promise<{ ok: true } | { ok: false; message: string }>;
+  setStartingCredit(usd: number): Promise<SetStartingCreditResult>;
   /** webContents.findInPage, 결과는 find:result */
   findInPage(text: string, forward: boolean): Promise<void>;
   stopFindInPage(): Promise<void>;
