@@ -20,11 +20,12 @@ function hoursFrom(start: Date, amounts: number[]): Record<string, number> {
   return Object.fromEntries(amounts.map((usd, i) => [new Date(startHour + i * HOUR).toISOString(), usd]));
 }
 
-function conf(partial: { refreshedAt: Date; hours: Record<string, number> }): ConfirmedFile {
+function conf(partial: { refreshedAt: Date; hours: Record<string, number>; coveredFrom?: Date }): ConfirmedFile {
   return {
     apiKeyId: "apikey_1",
     refreshedAt: partial.refreshedAt.toISOString(),
     syncedAt: partial.refreshedAt.toISOString(),
+    coveredFrom: (partial.coveredFrom ?? new Date("2026-01-01T00:00:00Z")).toISOString(),
     hours: partial.hours,
   };
 }
@@ -123,6 +124,34 @@ describe("periodCost", () => {
     expect(before.usd + after.usd).toBeCloseTo(10);
   });
 
+  it("받은 범위(coveredFrom) 앞 시간은 확정으로 세지 않고 호출로 추정한다", () => {
+    const hourStart = Date.parse("2026-12-22T00:00:00.000Z");
+    const r = periodCost({
+      from: new Date(hourStart),
+      to: new Date(hourStart + 6 * HOUR),
+      calls: [call(new Date(hourStart + 30 * 60_000), 3), call(new Date(hourStart + 150 * 60_000), 40)],
+      confirmed: conf({
+        refreshedAt: new Date(hourStart + 4 * HOUR),
+        coveredFrom: new Date(hourStart + 2 * HOUR),
+        hours: { [new Date(hourStart).toISOString()]: 100, [new Date(hourStart + 2 * HOUR).toISOString()]: 5 },
+      }),
+    });
+    expect(r.confirmedUsd).toBeCloseTo(5);
+    expect(r.estimatedUsd).toBeCloseTo(3);
+    expect(r.usd).toBeCloseTo(8);
+  });
+
+  it("받은 범위가 기준 시각 뒤에서 시작하면 확정 없이 usd만", () => {
+    const hourStart = Date.parse("2026-12-22T00:00:00.000Z");
+    const r = periodCost({
+      from: new Date(hourStart),
+      to: new Date(hourStart + 6 * HOUR),
+      calls: [call(new Date(hourStart + 30 * 60_000), 3)],
+      confirmed: conf({ refreshedAt: new Date(hourStart + 2 * HOUR), coveredFrom: new Date(hourStart + 2 * HOUR), hours: {} }),
+    });
+    expect(r).toEqual({ usd: 3 });
+  });
+
   it("확정이 없으면 usd만, 기간 안 호출 합계와 같다", () => {
     const calls = [call(local(2026, 12, 22, 1), 1), call(local(2026, 12, 22, 23), 2), call(local(2026, 12, 23, 1), 4)];
     expect(periodCost({ from: local(2026, 12, 22), to: local(2026, 12, 23), calls })).toEqual({ usd: 3 });
@@ -144,7 +173,7 @@ describe("periodCost", () => {
       from: local(2026, 12, 22),
       to: local(2026, 12, 23),
       calls,
-      confirmed: { apiKeyId: "k", refreshedAt: "깨진", syncedAt: "깨진", hours: {} },
+      confirmed: { apiKeyId: "k", refreshedAt: "깨진", syncedAt: "깨진", coveredFrom: "2026-01-01T00:00:00Z", hours: {} },
     });
     expect(r).toEqual({ usd: 1 });
   });

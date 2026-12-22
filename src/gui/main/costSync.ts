@@ -36,6 +36,8 @@ export interface ConfirmedFile {
   /** 마지막 응답의 data_refreshed_at */
   refreshedAt: string;
   syncedAt: string;
+  /** 받은 범위의 시작(UTC 정각 ISO). 이 시각부터 기준 시각까지 행이 없는 묶음은 0이다 */
+  coveredFrom: string;
   /** UTC 정각 ISO 시각 → USD */
   hours: Record<string, number>;
 }
@@ -71,9 +73,9 @@ export function confirmedPath(dir: string): string {
   return join(dir, "usage", "confirmed.json");
 }
 
-function validateConfirmed(value: unknown): { value: ConfirmedFile; warnings: string[] } | undefined {
+function validateConfirmed(value: unknown): { value: ConfirmedFile | undefined; warnings: string[] } | undefined {
   if (!isRecord(value)) return undefined;
-  const { apiKeyId, refreshedAt, syncedAt, hours } = value;
+  const { apiKeyId, refreshedAt, syncedAt, coveredFrom, hours } = value;
   if (typeof apiKeyId !== "string" || typeof refreshedAt !== "string" || typeof syncedAt !== "string") return undefined;
   if (!isRecord(hours)) return undefined;
   const parsed: Record<string, number> = {};
@@ -81,10 +83,12 @@ function validateConfirmed(value: unknown): { value: ConfirmedFile; warnings: st
     if (typeof usd !== "number" || !Number.isFinite(usd) || Number.isNaN(Date.parse(hour))) return undefined;
     parsed[hour] = usd;
   }
-  return { value: { apiKeyId, refreshedAt, syncedAt, hours: parsed }, warnings: [] };
+  // 받은 범위를 모르는 옛 파일은 경고 없이 확정분 없음으로 본다(다음 동기화가 새로 쓴다)
+  if (typeof coveredFrom !== "string" || Number.isNaN(Date.parse(coveredFrom))) return { value: undefined, warnings: [] };
+  return { value: { apiKeyId, refreshedAt, syncedAt, coveredFrom, hours: parsed }, warnings: [] };
 }
 
-/** `usage/confirmed.json`을 읽는다. 없으면 undefined, 깨졌으면 경고하고 undefined */
+/** `usage/confirmed.json`을 읽는다. 없거나 받은 범위를 모르는 옛 파일이면 undefined, 깨졌으면 경고하고 undefined */
 export async function readConfirmed(dir: string, onWarning?: (text: string) => void): Promise<ConfirmedFile | undefined> {
   const result = await readJsonFile<ConfirmedFile | undefined>(confirmedPath(dir), validateConfirmed, undefined);
   for (const warning of result.warnings) onWarning?.(warning);
@@ -328,12 +332,16 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
         if (at >= keepFrom && (at < start || at >= end)) hours.set(hour, usd);
       }
       for (const [hour, cents] of fetched) hours.set(hour, cents / 100);
+      // 같은 키면 남긴 앞 묶음까지 받은 범위로 이어 본다(남긴 묶음은 keepFrom 뒤 정각부터)
+      const previousFrom = sameKey ? Date.parse(previous.coveredFrom) : Number.NaN;
+      const coveredFrom = Number.isNaN(previousFrom) ? start : Math.max(Math.min(previousFrom, start), ceilHour(keepFrom));
       const file: ConfirmedFile = {
         apiKeyId: keyId,
         // 응답에 기준 시각이 없으면(아직 내보낸 데이터 없음) 같은 키는 앞 기준을 잇고,
         // 새 키는 범위 시작으로 둔다 — 기준 시각 앞의 확정이 없으니 모두 추정으로 보게 된다
         refreshedAt: refreshedAt ?? (sameKey ? previous.refreshedAt : new Date(start).toISOString()),
         syncedAt: new Date(now).toISOString(),
+        coveredFrom: new Date(coveredFrom).toISOString(),
         hours: sortedHours(hours),
       };
       assertCurrent(myEpoch);

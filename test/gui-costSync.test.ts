@@ -311,6 +311,7 @@ describe("createCostSync", () => {
       apiKeyId: "apikey_01",
       refreshedAt: "2026-12-20T00:00:00Z",
       syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2025-11-01T00:00:00.000Z",
       hours: { "2026-12-10T01:00:00.000Z": 5, "2026-12-21T01:00:00.000Z": 3 },
     });
     const { sync } = makeSync({ keyId: "apikey_01", route: () => ({ status: 200, body: { data: [], data_refreshed_at: null, has_more: false, next_page: null } }) });
@@ -327,11 +328,22 @@ describe("createCostSync", () => {
       apiKeyId: "apikey_01",
       refreshedAt: "2026-12-20T00:00:00Z",
       syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2025-11-01T00:00:00.000Z",
       hours: { "2026-03-01T00:00:00.000Z": 7, "2025-12-01T00:00:00.000Z": 9 },
     });
     const { sync } = makeSync({ keyId: "apikey_01", route: () => costPage([]) });
     await sync.syncNow();
-    expect((await confirmedJson()).hours).toEqual({ "2026-03-01T00:00:00.000Z": 7 });
+    const file = await confirmedJson();
+    expect(file.hours).toEqual({ "2026-03-01T00:00:00.000Z": 7 });
+    // 같은 키면 남긴 앞 묶음까지 받은 범위로 잇되, 365일 앞(정각으로 올림)보다 이르지 않다
+    expect(file.coveredFrom).toBe(new Date(Math.ceil((NOW.getTime() - 365 * 24 * HOUR) / HOUR) * HOUR).toISOString());
+  });
+
+  it("받은 범위 시작을 coveredFrom으로 적는다", async () => {
+    const { sync } = makeSync({ keyId: "apikey_01", route: () => costPage([]) });
+    await sync.syncNow();
+    const start = new Date(2026, 11, 1);
+    expect((await confirmedJson()).coveredFrom).toBe(new Date(Math.floor(start.getTime() / HOUR) * HOUR).toISOString());
   });
 
   it("키 id가 바뀌면 hours를 비운다", async () => {
@@ -339,6 +351,7 @@ describe("createCostSync", () => {
       apiKeyId: "apikey_old",
       refreshedAt: "2026-12-20T00:00:00Z",
       syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2025-11-01T00:00:00.000Z",
       hours: { "2026-03-01T00:00:00.000Z": 7 },
     });
     const { sync } = makeSync({ keyId: "apikey_01", route: () => costPage([{ start: "2026-12-10T01:00:00Z", amount: "100" }]) });
@@ -346,6 +359,8 @@ describe("createCostSync", () => {
     const file = await confirmedJson();
     expect(file.apiKeyId).toBe("apikey_01");
     expect(file.hours).toEqual({ "2026-12-10T01:00:00.000Z": 1 });
+    // 옛 키의 범위는 잇지 않는다
+    expect(file.coveredFrom).toBe(new Date(Math.floor(new Date(2026, 11, 1).getTime() / HOUR) * HOUR).toISOString());
   });
 
   it("410이면 그 구간을 첫 쪽부터 한 번 다시 받는다", async () => {
@@ -382,6 +397,7 @@ describe("createCostSync", () => {
       apiKeyId: "apikey_01",
       refreshedAt: "2026-12-20T00:00:00Z",
       syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2025-11-01T00:00:00.000Z",
       hours: { "2026-12-10T01:00:00.000Z": 5 },
     };
     const cases: Array<[Route, string]> = [
@@ -635,6 +651,19 @@ describe("readConfirmed", () => {
     const warn = vi.fn();
     expect(await readConfirmed(dir, warn)).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("coveredFrom이 없거나 틀린 옛 파일은 경고 없이 확정분 없음", async () => {
+    await mkdir(join(dir, "usage"), { recursive: true });
+    const old = { apiKeyId: "k", refreshedAt: "2026-12-20T00:00:00Z", syncedAt: "2026-12-20T00:00:00Z", hours: { "2026-12-10T01:00:00.000Z": 5 } };
+    const warn = vi.fn();
+    await writeFile(join(dir, "usage", "confirmed.json"), JSON.stringify(old));
+    expect(await readConfirmed(dir, warn)).toBeUndefined();
+    await writeFile(join(dir, "usage", "confirmed.json"), JSON.stringify({ ...old, coveredFrom: "아님" }));
+    expect(await readConfirmed(dir, warn)).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+    await writeFile(join(dir, "usage", "confirmed.json"), JSON.stringify({ ...old, coveredFrom: "2026-12-01T00:00:00.000Z" }));
+    expect((await readConfirmed(dir, warn))?.coveredFrom).toBe("2026-12-01T00:00:00.000Z");
   });
 
   it("깨진 파일은 동기화가 경고 한 번 뒤 새로 쓴다", async () => {

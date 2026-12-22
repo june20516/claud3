@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCostReader } from "../src/gui/main/costSummary.js";
-import type { ConfirmedFile } from "../src/gui/main/costSync.js";
+import { readConfirmed, type ConfirmedFile } from "../src/gui/main/costSync.js";
 import { usageLogPath, type UsageCall } from "../src/usageLog.js";
 
 const NOW = new Date(2026, 11, 17, 12, 0, 0); // 로컬 2026-12-17
@@ -265,7 +265,13 @@ describe("createCostReader", () => {
         hours[new Date(t).toISOString()] = 0.1;
       }
       const refreshed = new Date(NOW.getTime() - 3 * HOUR + 20 * 60_000);
-      return { apiKeyId: "k", refreshedAt: refreshed.toISOString(), syncedAt: NOW.toISOString(), hours };
+      return {
+        apiKeyId: "k",
+        refreshedAt: refreshed.toISOString(),
+        syncedAt: NOW.toISOString(),
+        coveredFrom: new Date(2026, 10, 1).toISOString(),
+        hours,
+      };
     }
     const cutoff = floorHour(new Date(NOW.getTime() - 3 * HOUR + 20 * 60_000));
 
@@ -347,6 +353,33 @@ describe("createCostReader", () => {
       const detail = await reader({ readConfirmed: async () => ({ ...file, hours: {} }) }).detail(undefined);
       expect(detail.remainingUsd).toBe(60);
       expect(detail.remainingConfirmed).toBe(true);
+    });
+
+    it("startedAt이 받은 범위 시작보다 이르면 그 앞 시간의 호출을 추정으로 넣는다", async () => {
+      const startedAt = new Date(2026, 11, 10, 6);
+      await usageJson({ startingCreditUsd: 100, spentUsd: 0, startedAt: startedAt.toISOString() });
+      await write(NOW, [
+        call({ at: new Date(2026, 11, 10, 7).toISOString(), usd: 10 }), // 받은 범위 앞 → 추정
+        call({ at: new Date(2026, 11, 12, 7).toISOString(), usd: 99 }), // 받은 범위 안 → 확정 묶음으로
+      ]);
+      const coveredFrom = new Date(2026, 11, 11);
+      const file = { ...confirmedFile(), coveredFrom: coveredFrom.toISOString() };
+      const detail = await reader({ readConfirmed: async () => file }).detail(undefined);
+      const confirmedHours = (cutoff.getTime() - coveredFrom.getTime()) / HOUR;
+      expect(detail.remainingUsd).toBeCloseTo(100 - (10 + confirmedHours * 0.1));
+      expect(detail.remainingConfirmed).toBe(true);
+    });
+
+    it("coveredFrom이 없는 옛 파일은 확정 없이 전부 추정", async () => {
+      await mkdir(join(dir, "usage"), { recursive: true });
+      const { coveredFrom: _dropped, ...old } = confirmedFile();
+      await writeFile(join(dir, "usage", "confirmed.json"), JSON.stringify(old));
+      await write(NOW, [call({ at: iso(2026, 12, 17, 2), usd: 1 })]);
+      const detail = await reader({ readConfirmed: () => readConfirmed(dir) }).detail(undefined);
+      expect(detail.today).toEqual({ usd: 1 });
+      expect(detail.month).toEqual({ usd: 1 });
+      expect(detail.remainingConfirmed).toBe(false);
+      expect(detail.remainingUsd).toBe(70);
     });
 
     it("확정 파일을 읽다 던지면 확정 없이 낸다", async () => {
