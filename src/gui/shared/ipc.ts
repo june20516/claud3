@@ -211,6 +211,20 @@ export interface CostBrief {
   remainingUsd: number;
 }
 
+/** 확정 금액 동기화 상태(spec 4.3). Admin 키가 없으면 disabled, 앱 키 id를 못 정하면 needsKeyChoice */
+export type CostSyncStatus =
+  | { state: "disabled" }
+  | { state: "needsKeyChoice" }
+  | { state: "idle" | "running"; syncedAt?: string; refreshedAt?: string; lastError?: string };
+
+/** 앱 키 id를 고를 때 보이는 Admin API 키 목록 한 줄 */
+export interface AppKeyChoice {
+  id: string;
+  name: string;
+  hint: string;
+  createdAt: string;
+}
+
 export type UiOpenTarget =
   | "sessionSheet" | "newConversation" | "newWindow" | "compact" | "find" | "focusInput" | "togglePersonaPanel" | "toggleSidePanel";
 

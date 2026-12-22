@@ -1,0 +1,394 @@
+import { join } from "node:path";
+import { isRecord } from "../../harness/guards.js";
+import { readJsonFile, writeFileAtomic } from "../../harness/store/jsonFile.js";
+import type { AppKeyChoice, CostSyncStatus } from "../shared/ipc.js";
+import { ANTHROPIC_API_BASE, ANTHROPIC_VERSION, isUnauthorized, type FetchLike } from "./keyCheck.js";
+
+/** 자동 동기화 간격(spec D11) */
+export const SYNC_INTERVAL_MS = 3_600_000;
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+/** 비용 API 한 요청의 최대 범위 */
+const CHUNK_MS = 31 * DAY_MS;
+/** 동기화와 보관의 최근 범위 */
+const KEEP_MS = 365 * DAY_MS;
+/** 비용 API가 받는 가장 이른 시각 */
+const EARLIEST_MS = Date.parse("2026-01-01T00:00:00Z");
+const COST_BETA = "analytics-usage-cost-2026-08-24";
+
+/** 실패 이유(spec 5.3·6.4). 키 값은 담지 않는다 */
+const SYNC_ERRORS = {
+  auth: "인증 실패",
+  network: "연결 실패",
+  format: "응답 형식 오류",
+  write: "저장 실패",
+} as const;
+type SyncErrorKind = keyof typeof SYNC_ERRORS;
+
+class SyncError extends Error {
+  constructor(readonly kind: SyncErrorKind) {
+    super(SYNC_ERRORS[kind]);
+    this.name = "SyncError";
+  }
+}
+
+/** 쪽 커서가 만료됐다(410). 그 구간을 첫 쪽부터 다시 받는다 */
+class PageGoneError extends Error {}
+
+export interface ConfirmedFile {
+  apiKeyId: string;
+  /** 마지막 응답의 data_refreshed_at */
+  refreshedAt: string;
+  syncedAt: string;
+  /** UTC 정각 ISO 시각 → USD */
+  hours: Record<string, number>;
+}
+
+export interface CostSyncDeps {
+  adminKey(): Promise<string | undefined>;
+  appKey(): Promise<string>;
+  fetch: FetchLike;
+  dir: string;
+  now(): Date;
+  /** 시작 잔액을 정한 로컬 날짜(YYYY-MM-DD) */
+  startedOn(): Promise<string | undefined>;
+  readKeyId(): string | undefined;
+  writeKeyId(id: string | undefined): Promise<void>;
+  onChange(status: CostSyncStatus): void;
+  onWarning(text: string): void;
+  /** fn을 ms마다 부르고 멈추는 함수를 돌려준다(기본 setInterval) */
+  setTimer?(fn: () => void, ms: number): () => void;
+}
+
+export interface CostSync {
+  status(): CostSyncStatus;
+  syncNow(): Promise<CostSyncStatus>;
+  /** Admin 키가 있으면 바로 한 번 동기화하고 1시간마다 다시 한다 */
+  start(): void;
+  stop(): void;
+  listAppKeys(): Promise<AppKeyChoice[]>;
+  /** API·Admin 키를 저장하거나 지웠다 → 멈추고 키 상태에 따라 다시 시작 */
+  keysChanged(): void;
+}
+
+export function confirmedPath(dir: string): string {
+  return join(dir, "usage", "confirmed.json");
+}
+
+function validateConfirmed(value: unknown): { value: ConfirmedFile; warnings: string[] } | undefined {
+  if (!isRecord(value)) return undefined;
+  const { apiKeyId, refreshedAt, syncedAt, hours } = value;
+  if (typeof apiKeyId !== "string" || typeof refreshedAt !== "string" || typeof syncedAt !== "string") return undefined;
+  if (!isRecord(hours)) return undefined;
+  const parsed: Record<string, number> = {};
+  for (const [hour, usd] of Object.entries(hours)) {
+    if (typeof usd !== "number" || !Number.isFinite(usd) || Number.isNaN(Date.parse(hour))) return undefined;
+    parsed[hour] = usd;
+  }
+  return { value: { apiKeyId, refreshedAt, syncedAt, hours: parsed }, warnings: [] };
+}
+
+/** `usage/confirmed.json`을 읽는다. 없으면 undefined, 깨졌으면 경고하고 undefined */
+export async function readConfirmed(dir: string, onWarning?: (text: string) => void): Promise<ConfirmedFile | undefined> {
+  const result = await readJsonFile<ConfirmedFile | undefined>(confirmedPath(dir), validateConfirmed, undefined);
+  for (const warning of result.warnings) onWarning?.(warning);
+  return result.value;
+}
+
+/** `partial_key_hint`(앞부분 `...` 뒷부분)가 앱 키의 앞뒤와 맞는지 */
+export function matchKeyHint(appKey: string, hint: string): boolean {
+  const at = hint.indexOf("...");
+  if (at < 0) return false;
+  const prefix = hint.slice(0, at);
+  const suffix = hint.slice(at + 3);
+  if (prefix === "" || suffix === "" || appKey.length < prefix.length + suffix.length) return false;
+  return appKey.startsWith(prefix) && appKey.endsWith(suffix);
+}
+
+function floorHour(ms: number): number {
+  return Math.floor(ms / HOUR_MS) * HOUR_MS;
+}
+
+function ceilHour(ms: number): number {
+  return Math.ceil(ms / HOUR_MS) * HOUR_MS;
+}
+
+/** 시작 잔액 날짜의 로컬 0시, 없거나 형식이 틀리면 지난달 1일 로컬 0시 */
+function rangeStartLocal(startedOn: string | undefined, now: Date): number {
+  const match = startedOn ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(startedOn) : null;
+  if (match) return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime();
+  return new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
+}
+
+interface CostPage {
+  rows: Array<{ hour: string; cents: number; currency: string }>;
+  refreshedAt: string | null;
+  nextPage: string | null;
+}
+
+function parseCostPage(body: unknown): CostPage {
+  if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") throw new SyncError("format");
+  const refreshed = body.data_refreshed_at ?? null;
+  if (refreshed !== null && typeof refreshed !== "string") throw new SyncError("format");
+  const next = body.next_page ?? null;
+  if (next !== null && typeof next !== "string") throw new SyncError("format");
+  if (body.has_more && next === null) throw new SyncError("format");
+  const rows = body.data.map((row: unknown) => {
+    if (!isRecord(row) || !isRecord(row.cost) || typeof row.starting_at !== "string") throw new SyncError("format");
+    const { amount, currency } = row.cost;
+    const start = Date.parse(row.starting_at);
+    const cents = typeof amount === "string" && amount.trim() !== "" ? Number(amount) : Number.NaN;
+    if (!Number.isFinite(cents) || Number.isNaN(start) || typeof currency !== "string") throw new SyncError("format");
+    return { hour: new Date(start).toISOString(), cents, currency };
+  });
+  return { rows, refreshedAt: refreshed, nextPage: body.has_more ? next : null };
+}
+
+interface KeyPage {
+  keys: AppKeyChoice[];
+  lastId: string | null;
+  hasMore: boolean;
+}
+
+function parseKeyPage(body: unknown): KeyPage {
+  if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") throw new SyncError("format");
+  const keys = body.data.map((row: unknown): AppKeyChoice => {
+    if (!isRecord(row) || typeof row.id !== "string" || typeof row.partial_key_hint !== "string") throw new SyncError("format");
+    return {
+      id: row.id,
+      name: typeof row.name === "string" ? row.name : row.id,
+      hint: row.partial_key_hint,
+      createdAt: typeof row.created_at === "string" ? row.created_at : "",
+    };
+  });
+  const lastId = typeof body.last_id === "string" ? body.last_id : (keys.at(-1)?.id ?? null);
+  return { keys, lastId, hasMore: body.has_more && lastId !== null };
+}
+
+function sortedHours(hours: Map<string, number>): Record<string, number> {
+  return Object.fromEntries([...hours.entries()].sort(([a], [b]) => a.localeCompare(b)));
+}
+
+export function createCostSync(deps: CostSyncDeps): CostSync {
+  const setTimer =
+    deps.setTimer ??
+    ((fn: () => void, ms: number) => {
+      const handle = setInterval(fn, ms);
+      return () => clearInterval(handle);
+    });
+  let current: CostSyncStatus = { state: "disabled" };
+  let running: { promise: Promise<CostSyncStatus>; epoch: number } | undefined;
+  /** 키가 바뀌거나 멈출 때마다 올린다. 앞 시대의 결과는 상태에 반영하지 않는다 */
+  let epoch = 0;
+  let cancelTimer: (() => void) | undefined;
+  let warnedBrokenFile = false;
+  const warnedCurrencies = new Set<string>();
+
+  function setStatus(next: CostSyncStatus): void {
+    current = next;
+    deps.onChange(next);
+  }
+
+  async function getJson(url: string, adminKey: string): Promise<unknown> {
+    let response: { status: number; json(): Promise<unknown> };
+    try {
+      response = await deps.fetch(url, {
+        headers: { "x-api-key": adminKey, "anthropic-version": ANTHROPIC_VERSION, "anthropic-beta": COST_BETA },
+      });
+    } catch {
+      throw new SyncError("network");
+    }
+    if (isUnauthorized(response.status)) throw new SyncError("auth");
+    if (response.status === 410) throw new PageGoneError();
+    if (response.status < 200 || response.status >= 300) throw new SyncError("network");
+    try {
+      return await response.json();
+    } catch {
+      throw new SyncError("format");
+    }
+  }
+
+  async function fetchKeys(adminKey: string): Promise<AppKeyChoice[]> {
+    const keys: AppKeyChoice[] = [];
+    let afterId: string | null = null;
+    for (;;) {
+      const params = new URLSearchParams({ status: "active", limit: "1000" });
+      if (afterId) params.set("after_id", afterId);
+      let page: KeyPage;
+      try {
+        page = parseKeyPage(await getJson(`${ANTHROPIC_API_BASE}/v1/organizations/api_keys?${params}`, adminKey));
+      } catch (error) {
+        throw error instanceof PageGoneError ? new SyncError("network") : error;
+      }
+      keys.push(...page.keys);
+      if (!page.hasMore) return keys;
+      afterId = page.lastId;
+    }
+  }
+
+  /** 한 구간(31일 이하)의 모든 쪽. 410이면 첫 쪽부터 한 번 다시 받는다 */
+  async function fetchChunk(adminKey: string, keyId: string, start: number, end: number) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fetchChunkOnce(adminKey, keyId, start, end);
+      } catch (error) {
+        if (!(error instanceof PageGoneError)) throw error;
+        if (attempt >= 1) throw new SyncError("network");
+      }
+    }
+  }
+
+  async function fetchChunkOnce(adminKey: string, keyId: string, start: number, end: number) {
+    const cents = new Map<string, number>();
+    let refreshedAt: string | null = null;
+    let page: string | null = null;
+    do {
+      const params = new URLSearchParams({
+        starting_at: new Date(start).toISOString(),
+        ending_at: new Date(end).toISOString(),
+        time_bucket_width: "1h",
+        limit: "1000",
+      });
+      params.append("api_key_ids[]", keyId);
+      if (page) params.set("page", page);
+      const parsed = parseCostPage(await getJson(`${ANTHROPIC_API_BASE}/v1/organizations/analytics/cost?${params}`, adminKey));
+      for (const row of parsed.rows) {
+        if (row.currency !== "USD") {
+          if (!warnedCurrencies.has(row.currency)) {
+            warnedCurrencies.add(row.currency);
+            deps.onWarning(`USD가 아닌 비용 행을 건너뛰었습니다: ${row.currency}`);
+          }
+          continue;
+        }
+        cents.set(row.hour, (cents.get(row.hour) ?? 0) + row.cents);
+      }
+      refreshedAt = parsed.refreshedAt ?? refreshedAt;
+      page = parsed.nextPage;
+    } while (page);
+    return { cents, refreshedAt };
+  }
+
+  async function resolveKeyId(adminKey: string): Promise<string | undefined> {
+    const saved = deps.readKeyId();
+    if (saved) return saved;
+    const appKey = await deps.appKey();
+    const matches = (await fetchKeys(adminKey)).filter((key) => matchKeyHint(appKey, key.hint));
+    if (matches.length !== 1) return undefined;
+    await deps.writeKeyId(matches[0].id);
+    return matches[0].id;
+  }
+
+  function metaOf(file: ConfirmedFile | undefined): { syncedAt?: string; refreshedAt?: string } {
+    return file ? { syncedAt: file.syncedAt, refreshedAt: file.refreshedAt } : {};
+  }
+
+  async function run(myEpoch: number): Promise<CostSyncStatus> {
+    const adminKey = await deps.adminKey().catch(() => undefined);
+    if (!adminKey) return { state: "disabled" };
+    const previous = await readConfirmed(deps.dir, (text) => {
+      if (warnedBrokenFile) return;
+      warnedBrokenFile = true;
+      deps.onWarning(text);
+    });
+    const meta = metaOf(previous);
+    if (myEpoch === epoch) setStatus({ state: "running", ...meta });
+    try {
+      const keyId = await resolveKeyId(adminKey);
+      if (!keyId) return { state: "needsKeyChoice" };
+      const now = deps.now().getTime();
+      const keepFrom = now - KEEP_MS;
+      const start = floorHour(Math.max(rangeStartLocal(await deps.startedOn(), deps.now()), keepFrom, EARLIEST_MS));
+      const end = ceilHour(now);
+
+      // 앞 값은 모든 구간을 받은 뒤에만 바꾼다(실패하면 그대로 둔다)
+      const fetched = new Map<string, number>();
+      let refreshedAt: string | null = null;
+      for (let from = start; from < end; from += CHUNK_MS) {
+        const chunk = await fetchChunk(adminKey, keyId, from, Math.min(from + CHUNK_MS, end));
+        for (const [hour, cents] of chunk.cents) fetched.set(hour, (fetched.get(hour) ?? 0) + cents);
+        refreshedAt = chunk.refreshedAt ?? refreshedAt;
+      }
+
+      const sameKey = previous?.apiKeyId === keyId;
+      const hours = new Map<string, number>();
+      for (const [hour, usd] of Object.entries(sameKey ? previous.hours : {})) {
+        const at = Date.parse(hour);
+        // 받은 범위는 새 값으로 덮어쓴다(행이 없는 묶음은 0). 오래된 묶음은 지운다
+        if (at >= keepFrom && (at < start || at >= end)) hours.set(hour, usd);
+      }
+      for (const [hour, cents] of fetched) hours.set(hour, cents / 100);
+      const file: ConfirmedFile = {
+        apiKeyId: keyId,
+        refreshedAt: refreshedAt ?? (sameKey ? previous.refreshedAt : new Date(start).toISOString()),
+        syncedAt: new Date(now).toISOString(),
+        hours: sortedHours(hours),
+      };
+      try {
+        await writeFileAtomic(confirmedPath(deps.dir), `${JSON.stringify(file, null, 2)}\n`);
+      } catch (error) {
+        deps.onWarning(`confirmed.json을 쓰지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+        throw new SyncError("write");
+      }
+      return { state: "idle", syncedAt: file.syncedAt, refreshedAt: file.refreshedAt };
+    } catch (error) {
+      const kind: SyncErrorKind = error instanceof SyncError ? error.kind : "network";
+      return { state: "idle", ...meta, lastError: SYNC_ERRORS[kind] };
+    }
+  }
+
+  function syncNow(): Promise<CostSyncStatus> {
+    if (running) {
+      // 키가 바뀐 뒤의 요청이면 앞 동기화가 끝난 다음 새로 한다
+      if (running.epoch === epoch) return running.promise;
+      return running.promise.then(() => syncNow());
+    }
+    const myEpoch = epoch;
+    const promise = run(myEpoch)
+      .then((status) => {
+        if (myEpoch === epoch) setStatus(status);
+        return status;
+      })
+      .finally(() => {
+        running = undefined;
+      });
+    running = { promise, epoch: myEpoch };
+    return promise;
+  }
+
+  function stop(): void {
+    epoch++;
+    cancelTimer?.();
+    cancelTimer = undefined;
+  }
+
+  function start(): void {
+    stop();
+    const myEpoch = epoch;
+    void (async () => {
+      const adminKey = await deps.adminKey().catch(() => undefined);
+      if (myEpoch !== epoch) return;
+      if (!adminKey) {
+        setStatus({ state: "disabled" });
+        return;
+      }
+      cancelTimer = setTimer(() => void syncNow(), SYNC_INTERVAL_MS);
+      await syncNow();
+    })();
+  }
+
+  async function listAppKeys(): Promise<AppKeyChoice[]> {
+    const adminKey = await deps.adminKey();
+    if (!adminKey) return [];
+    return fetchKeys(adminKey);
+  }
+
+  return {
+    status: () => current,
+    syncNow,
+    start,
+    stop,
+    listAppKeys,
+    keysChanged: start,
+  };
+}

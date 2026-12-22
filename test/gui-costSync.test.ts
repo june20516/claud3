@@ -1,0 +1,510 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  SYNC_INTERVAL_MS,
+  createCostSync,
+  matchKeyHint,
+  readConfirmed,
+  type ConfirmedFile,
+} from "../src/gui/main/costSync.js";
+import type { FetchLike } from "../src/gui/main/keyCheck.js";
+import type { CostSyncStatus } from "../src/gui/shared/ipc.js";
+
+const ADMIN_KEY = "sk-ant-admin01-TOPSECRETVALUE";
+const APP_KEY = "sk-ant-api03-R2Dxxxxxxxxxxxxxxxxxxxx-igAA";
+const NOW = new Date("2026-12-22T10:30:00Z");
+const HOUR = 3_600_000;
+
+interface FakeResponse {
+  status: number;
+  body?: unknown;
+}
+type Route = (url: URL) => FakeResponse | Promise<FakeResponse>;
+
+function fakeFetch(route: Route): FetchLike & ReturnType<typeof vi.fn> {
+  return vi.fn(async (url: string) => {
+    const res = await route(new URL(url));
+    return { status: res.status, json: async () => res.body };
+  });
+}
+
+function keyList(keys: Array<{ id: string; hint: string; name?: string }>): FakeResponse {
+  return {
+    status: 200,
+    body: {
+      data: keys.map((k) => ({
+        id: k.id,
+        name: k.name ?? k.id,
+        partial_key_hint: k.hint,
+        created_at: "2026-01-02T00:00:00Z",
+        status: "active",
+        type: "api_key",
+      })),
+      has_more: false,
+      first_id: keys[0]?.id ?? null,
+      last_id: keys.at(-1)?.id ?? null,
+    },
+  };
+}
+
+function costPage(rows: Array<{ start: string; amount: string; currency?: string }>, extra: Record<string, unknown> = {}): FakeResponse {
+  return {
+    status: 200,
+    body: {
+      data: rows.map((r) => ({
+        cost: { amount: r.amount, currency: r.currency ?? "USD", list_amount: r.amount, requests: 1 },
+        starting_at: r.start,
+        ending_at: new Date(Date.parse(r.start) + HOUR).toISOString(),
+        group: {},
+      })),
+      data_refreshed_at: "2026-12-22T08:02:11Z",
+      has_more: false,
+      next_page: null,
+      ...extra,
+    },
+  };
+}
+
+const MATCHING_KEYS = keyList([
+  { id: "apikey_01", hint: "sk-ant-api03-R2D...igAA" },
+  { id: "apikey_02", hint: "sk-ant-api03-ZZZ...abcd" },
+]);
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "costsync-"));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+interface Overrides {
+  adminKey?: string | undefined;
+  keyId?: string | undefined;
+  startedOn?: string | undefined;
+  route: Route;
+  setTimer?: (fn: () => void, ms: number) => () => void;
+}
+
+function makeSync(o: Overrides) {
+  let keyId = o.keyId;
+  const changes: CostSyncStatus[] = [];
+  const warnings: string[] = [];
+  const fetch = fakeFetch(o.route);
+  const writeKeyId = vi.fn(async (id: string | undefined) => {
+    keyId = id;
+  });
+  const sync = createCostSync({
+    adminKey: async () => ("adminKey" in o ? o.adminKey : ADMIN_KEY),
+    appKey: async () => APP_KEY,
+    fetch,
+    dir,
+    now: () => NOW,
+    startedOn: async () => ("startedOn" in o ? o.startedOn : "2026-12-01"),
+    readKeyId: () => keyId,
+    writeKeyId,
+    onChange: (s) => changes.push(s),
+    onWarning: (t) => warnings.push(t),
+    setTimer: o.setTimer,
+  });
+  return { sync, fetch, writeKeyId, changes, warnings };
+}
+
+function urls(fetch: ReturnType<typeof vi.fn>): URL[] {
+  return fetch.mock.calls.map((c) => new URL(c[0] as string));
+}
+
+function costUrls(fetch: ReturnType<typeof vi.fn>): URL[] {
+  return urls(fetch).filter((u) => u.pathname === "/v1/organizations/analytics/cost");
+}
+
+async function confirmedJson(): Promise<ConfirmedFile> {
+  return JSON.parse(await readFile(join(dir, "usage", "confirmed.json"), "utf8")) as ConfirmedFile;
+}
+
+async function writeConfirmed(file: ConfirmedFile): Promise<void> {
+  await mkdir(join(dir, "usage"), { recursive: true });
+  await writeFile(join(dir, "usage", "confirmed.json"), JSON.stringify(file));
+}
+
+function route(costs: Route = () => costPage([])): Route {
+  return (url) => (url.pathname === "/v1/organizations/api_keys" ? MATCHING_KEYS : costs(url));
+}
+
+describe("matchKeyHint", () => {
+  it("앞부분은 접두어, 뒷부분은 접미어로 맞춘다", () => {
+    expect(matchKeyHint(APP_KEY, "sk-ant-api03-R2D...igAA")).toBe(true);
+    expect(matchKeyHint(APP_KEY, "sk-ant-api03-R2D...igAB")).toBe(false);
+    expect(matchKeyHint(APP_KEY, "sk-ant-api03-XXX...igAA")).toBe(false);
+  });
+
+  it("...가 없거나 키보다 길면 false", () => {
+    expect(matchKeyHint(APP_KEY, "sk-ant-api03-R2D")).toBe(false);
+    expect(matchKeyHint("sk-ab", "sk-ab...ab")).toBe(false);
+  });
+});
+
+describe("createCostSync", () => {
+  it("Admin 키가 없으면 fetch를 부르지 않고 disabled", async () => {
+    const { sync, fetch } = makeSync({ adminKey: undefined, route: route() });
+    expect(await sync.syncNow()).toEqual({ state: "disabled" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(sync.status()).toEqual({ state: "disabled" });
+    expect(await sync.listAppKeys()).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("hint가 하나 맞으면 키 id를 저장하고 그 id로 비용을 부른다", async () => {
+    const { sync, fetch, writeKeyId } = makeSync({ route: route() });
+    const status = await sync.syncNow();
+    expect(writeKeyId).toHaveBeenCalledWith("apikey_01");
+    const listUrl = urls(fetch)[0];
+    expect(listUrl.pathname).toBe("/v1/organizations/api_keys");
+    expect(listUrl.searchParams.get("status")).toBe("active");
+    expect(listUrl.searchParams.get("limit")).toBe("1000");
+    const cost = costUrls(fetch)[0];
+    expect(cost.toString()).toContain("api_key_ids%5B%5D=apikey_01");
+    expect(cost.searchParams.get("time_bucket_width")).toBe("1h");
+    const init = fetch.mock.calls[1][1] as Parameters<FetchLike>[1];
+    expect(init.headers).toEqual({
+      "x-api-key": ADMIN_KEY,
+      "anthropic-version": "2026-10-21",
+      "anthropic-beta": "analytics-usage-cost-2026-08-24",
+    });
+    expect(status).toMatchObject({ state: "idle", syncedAt: NOW.toISOString(), refreshedAt: "2026-12-22T08:02:11Z" });
+    expect(status).not.toHaveProperty("lastError");
+  });
+
+  it("키 목록은 has_more면 after_id로 다음 쪽을 부른다", async () => {
+    const { sync, fetch } = makeSync({
+      route: (url) => {
+        if (url.pathname !== "/v1/organizations/api_keys") return costPage([]);
+        if (!url.searchParams.get("after_id")) {
+          const page = keyList([{ id: "apikey_09", hint: "sk-ant-api03-ZZZ...abcd" }]);
+          return { status: 200, body: { ...(page.body as object), has_more: true } };
+        }
+        return keyList([{ id: "apikey_10", hint: "sk-ant-api03-R2D...igAA" }]);
+      },
+    });
+    await sync.syncNow();
+    const lists = urls(fetch).filter((u) => u.pathname === "/v1/organizations/api_keys");
+    expect(lists[1].searchParams.get("after_id")).toBe("apikey_09");
+    expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_10"]);
+  });
+
+  it("hint가 여럿이거나 없으면 needsKeyChoice이고 비용을 부르지 않는다", async () => {
+    for (const keys of [
+      keyList([
+        { id: "a", hint: "sk-ant-api03-R2D...igAA" },
+        { id: "b", hint: "sk-ant-api03-R2D...igAA" },
+      ]),
+      keyList([{ id: "c", hint: "sk-ant-api03-ZZZ...abcd" }]),
+    ]) {
+      const { sync, fetch, writeKeyId } = makeSync({ route: (u) => (u.pathname.endsWith("api_keys") ? keys : costPage([])) });
+      expect(await sync.syncNow()).toEqual({ state: "needsKeyChoice" });
+      expect(costUrls(fetch)).toHaveLength(0);
+      expect(writeKeyId).not.toHaveBeenCalled();
+    }
+  });
+
+  it("listAppKeys는 active 키를 이름·hint·만든 날로 돌려준다", async () => {
+    const { sync } = makeSync({ route: route() });
+    expect(await sync.listAppKeys()).toEqual([
+      { id: "apikey_01", name: "apikey_01", hint: "sk-ant-api03-R2D...igAA", createdAt: "2026-01-02T00:00:00Z" },
+      { id: "apikey_02", name: "apikey_02", hint: "sk-ant-api03-ZZZ...abcd", createdAt: "2026-01-02T00:00:00Z" },
+    ]);
+  });
+
+  it("저장된 키 id가 있으면 목록을 부르지 않는다", async () => {
+    const { sync, fetch } = makeSync({ keyId: "apikey_77", route: route() });
+    await sync.syncNow();
+    expect(urls(fetch).some((u) => u.pathname.endsWith("api_keys"))).toBe(false);
+    expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_77"]);
+  });
+
+  it("범위를 31일씩 나누고 has_more·next_page를 따른다", async () => {
+    const { sync, fetch } = makeSync({
+      keyId: "apikey_01",
+      startedOn: "2026-10-01",
+      route: (url) => {
+        const page = url.searchParams.get("page");
+        const start = url.searchParams.get("starting_at") ?? "";
+        const isSecond = Date.parse(start) > Date.parse("2026-10-15T00:00:00Z") && Date.parse(start) < Date.parse("2026-11-15T00:00:00Z");
+        if (isSecond && !page) return costPage([{ start: "2026-11-05T03:00:00Z", amount: "100" }], { has_more: true, next_page: "p2" });
+        if (isSecond && page === "p2") return costPage([{ start: "2026-11-06T03:00:00Z", amount: "250" }]);
+        return costPage([]);
+      },
+    });
+    await sync.syncNow();
+    const calls = costUrls(fetch);
+    expect(calls).toHaveLength(4);
+    const firstStart = new Date(2026, 9, 1);
+    firstStart.setUTCMinutes(0, 0, 0);
+    expect(calls[0].searchParams.get("starting_at")).toBe(firstStart.toISOString());
+    // 구간이 이어지고 31일을 넘지 않는다
+    const chunks = calls.filter((u) => !u.searchParams.get("page"));
+    expect(chunks).toHaveLength(3);
+    for (let i = 0; i < chunks.length; i++) {
+      const s = Date.parse(chunks[i].searchParams.get("starting_at") ?? "");
+      const e = Date.parse(chunks[i].searchParams.get("ending_at") ?? "");
+      expect(e - s).toBeLessThanOrEqual(31 * 24 * HOUR);
+      if (i > 0) expect(chunks[i - 1].searchParams.get("ending_at")).toBe(chunks[i].searchParams.get("starting_at"));
+    }
+    expect(chunks[2].searchParams.get("ending_at")).toBe("2026-12-22T11:00:00.000Z");
+    expect(calls[2].searchParams.get("page")).toBe("p2");
+    expect(calls[2].searchParams.get("starting_at")).toBe(calls[1].searchParams.get("starting_at"));
+    expect((await confirmedJson()).hours).toEqual({ "2026-11-05T03:00:00.000Z": 1, "2026-11-06T03:00:00.000Z": 2.5 });
+  });
+
+  it("startedOn이 없으면 지난달 1일부터, 365일·2026-01-01 이전으로 가지 않는다", async () => {
+    const a = makeSync({ keyId: "k", startedOn: undefined, route: route() });
+    await a.sync.syncNow();
+    const lastMonth = new Date(2026, 10, 1);
+    lastMonth.setUTCMinutes(0, 0, 0);
+    expect(costUrls(a.fetch)[0].searchParams.get("starting_at")).toBe(lastMonth.toISOString());
+
+    const b = makeSync({ keyId: "k", startedOn: "2025-06-01", route: route() });
+    await b.sync.syncNow();
+    expect(costUrls(b.fetch)[0].searchParams.get("starting_at")).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  it("센트 문자열을 USD로 바꾸고 같은 묶음은 더하며, USD가 아닌 행은 버리고 한 번 경고", async () => {
+    const { sync, warnings } = makeSync({
+      keyId: "apikey_01",
+      route: () =>
+        costPage([
+          { start: "2026-12-10T01:00:00Z", amount: "41280.000000" },
+          { start: "2026-12-10T01:00:00Z", amount: "20.5" },
+          { start: "2026-12-10T02:00:00Z", amount: "999", currency: "EUR" },
+          { start: "2026-12-10T03:00:00Z", amount: "1", currency: "EUR" },
+        ]),
+    });
+    await sync.syncNow();
+    expect((await confirmedJson()).hours).toEqual({ "2026-12-10T01:00:00.000Z": 413.005 });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("EUR");
+  });
+
+  it("빈 data는 그 구간 0이고 실패가 아니다", async () => {
+    await writeConfirmed({
+      apiKeyId: "apikey_01",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      hours: { "2026-12-10T01:00:00.000Z": 5, "2026-12-21T01:00:00.000Z": 3 },
+    });
+    const { sync } = makeSync({ keyId: "apikey_01", route: () => ({ status: 200, body: { data: [], data_refreshed_at: null, has_more: false, next_page: null } }) });
+    const status = await sync.syncNow();
+    expect(status).toMatchObject({ state: "idle" });
+    expect(status).not.toHaveProperty("lastError");
+    const file = await confirmedJson();
+    expect(file.hours).toEqual({});
+    expect(file.syncedAt).toBe(NOW.toISOString());
+  });
+
+  it("범위 밖의 앞 묶음은 남기고, 365일보다 오래된 묶음은 지운다", async () => {
+    await writeConfirmed({
+      apiKeyId: "apikey_01",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      hours: { "2026-03-01T00:00:00.000Z": 7, "2025-12-01T00:00:00.000Z": 9 },
+    });
+    const { sync } = makeSync({ keyId: "apikey_01", route: () => costPage([]) });
+    await sync.syncNow();
+    expect((await confirmedJson()).hours).toEqual({ "2026-03-01T00:00:00.000Z": 7 });
+  });
+
+  it("키 id가 바뀌면 hours를 비운다", async () => {
+    await writeConfirmed({
+      apiKeyId: "apikey_old",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      hours: { "2026-03-01T00:00:00.000Z": 7 },
+    });
+    const { sync } = makeSync({ keyId: "apikey_01", route: () => costPage([{ start: "2026-12-10T01:00:00Z", amount: "100" }]) });
+    await sync.syncNow();
+    const file = await confirmedJson();
+    expect(file.apiKeyId).toBe("apikey_01");
+    expect(file.hours).toEqual({ "2026-12-10T01:00:00.000Z": 1 });
+  });
+
+  it("410이면 그 구간을 첫 쪽부터 한 번 다시 받는다", async () => {
+    let gone = 0;
+    const { sync, fetch } = makeSync({
+      keyId: "apikey_01",
+      route: (url) => {
+        if (!url.searchParams.get("page")) {
+          return costPage([{ start: "2026-12-10T01:00:00Z", amount: gone === 0 ? "100" : "300" }], { has_more: true, next_page: "p2" });
+        }
+        if (gone === 0) {
+          gone++;
+          return { status: 410, body: {} };
+        }
+        return costPage([{ start: "2026-12-11T01:00:00Z", amount: "200" }]);
+      },
+    });
+    const status = await sync.syncNow();
+    expect(status).not.toHaveProperty("lastError");
+    expect(costUrls(fetch).map((u) => u.searchParams.get("page"))).toEqual([null, "p2", null, "p2"]);
+    expect((await confirmedJson()).hours).toEqual({ "2026-12-10T01:00:00.000Z": 3, "2026-12-11T01:00:00.000Z": 2 });
+  });
+
+  it("두 번째 410은 연결 실패", async () => {
+    const { sync } = makeSync({
+      keyId: "apikey_01",
+      route: (url) => (url.searchParams.get("page") ? { status: 410, body: {} } : costPage([], { has_more: true, next_page: "p2" })),
+    });
+    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "연결 실패" });
+  });
+
+  it("401은 '인증 실패', 5xx·예외는 '연결 실패', 형식이 틀리면 '응답 형식 오류', 앞의 confirmed.json은 그대로", async () => {
+    const before: ConfirmedFile = {
+      apiKeyId: "apikey_01",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      hours: { "2026-12-10T01:00:00.000Z": 5 },
+    };
+    const cases: Array<[Route, string]> = [
+      [() => ({ status: 401, body: {} }), "인증 실패"],
+      [() => ({ status: 403, body: {} }), "인증 실패"],
+      [() => ({ status: 503, body: {} }), "연결 실패"],
+      [() => { throw new Error("ECONNRESET"); }, "연결 실패"],
+      [() => ({ status: 200, body: { data: "nope" } }), "응답 형식 오류"],
+      [() => costPage([{ start: "2026-12-10T01:00:00Z", amount: "abc" }]), "응답 형식 오류"],
+    ];
+    for (const [r, error] of cases) {
+      await writeConfirmed(before);
+      const { sync } = makeSync({ keyId: "apikey_01", route: r });
+      expect(await sync.syncNow()).toEqual({ state: "idle", syncedAt: before.syncedAt, refreshedAt: before.refreshedAt, lastError: error });
+      expect(await confirmedJson()).toEqual(before);
+    }
+  });
+
+  it("키 목록을 받지 못해도 같은 실패 이유를 쓴다", async () => {
+    const { sync } = makeSync({ route: () => ({ status: 401, body: {} }) });
+    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "인증 실패" });
+  });
+
+  it("오류 문구·경고에 Admin 키 값이 없다", async () => {
+    await mkdir(join(dir, "usage"), { recursive: true });
+    await writeFile(join(dir, "usage", "confirmed.json"), "{broken");
+    const routes: Route[] = [
+      () => ({ status: 401, body: { error: { message: `bad key ${ADMIN_KEY}` } } }),
+      () => { throw new Error(`fetch failed for ${ADMIN_KEY}`); },
+      () => costPage([{ start: "2026-12-10T01:00:00Z", amount: "1", currency: "JPY" }]),
+    ];
+    for (const r of routes) {
+      const { sync, changes, warnings } = makeSync({ keyId: "apikey_01", route: r });
+      await sync.syncNow();
+      const text = JSON.stringify([changes, warnings, sync.status()]);
+      expect(text).not.toContain(ADMIN_KEY);
+      expect(text).not.toContain("TOPSECRET");
+      expect(text).not.toContain(APP_KEY);
+    }
+  });
+
+  it("동시에 두 번 부르면 한 번만 돈다", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const { sync, fetch, changes } = makeSync({
+      keyId: "apikey_01",
+      route: async () => {
+        await gate;
+        return costPage([]);
+      },
+    });
+    const a = sync.syncNow();
+    const b = sync.syncNow();
+    await vi.waitFor(() => expect(sync.status()).toMatchObject({ state: "running" }));
+    release();
+    expect(await a).toEqual(await b);
+    expect(costUrls(fetch)).toHaveLength(1);
+    expect(changes.map((c) => c.state)).toEqual(["running", "idle"]);
+  });
+
+  it("start는 Admin 키가 있을 때 바로 한 번, 그 뒤 1시간마다", async () => {
+    const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+    const setTimer = (fn: () => void, ms: number) => {
+      const t = { fn, ms, cancelled: false };
+      timers.push(t);
+      return () => {
+        t.cancelled = true;
+      };
+    };
+    const { sync, fetch } = makeSync({ keyId: "apikey_01", route: () => costPage([]), setTimer });
+    sync.start();
+    await vi.waitFor(() => expect(costUrls(fetch)).toHaveLength(1));
+    await vi.waitFor(() => expect(sync.status()).toMatchObject({ state: "idle" }));
+    expect(timers).toHaveLength(1);
+    expect(timers[0].ms).toBe(SYNC_INTERVAL_MS);
+    timers[0].fn();
+    await vi.waitFor(() => expect(costUrls(fetch)).toHaveLength(2));
+    sync.stop();
+    expect(timers[0].cancelled).toBe(true);
+  });
+
+  it("start는 Admin 키가 없으면 타이머를 걸지 않고 disabled를 알린다", async () => {
+    const setTimer = vi.fn(() => () => {});
+    const { sync, fetch, changes } = makeSync({ adminKey: undefined, route: route(), setTimer });
+    sync.start();
+    await vi.waitFor(() => expect(changes).toContainEqual({ state: "disabled" }));
+    expect(setTimer).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keysChanged는 타이머를 멈추고 키 상태에 따라 다시 시작한다", async () => {
+    let admin: string | undefined = ADMIN_KEY;
+    const cancels: Array<ReturnType<typeof vi.fn>> = [];
+    const setTimer = vi.fn(() => {
+      const cancel = vi.fn();
+      cancels.push(cancel);
+      return cancel;
+    });
+    const fetch = fakeFetch(() => costPage([]));
+    const changes: CostSyncStatus[] = [];
+    const sync = createCostSync({
+      adminKey: async () => admin,
+      appKey: async () => APP_KEY,
+      fetch,
+      dir,
+      now: () => NOW,
+      startedOn: async () => "2026-12-01",
+      readKeyId: () => "apikey_01",
+      writeKeyId: async () => {},
+      onChange: (s) => changes.push(s),
+      onWarning: () => {},
+      setTimer,
+    });
+    sync.start();
+    await vi.waitFor(() => expect(setTimer).toHaveBeenCalledTimes(1));
+    admin = undefined;
+    sync.keysChanged();
+    expect(cancels[0]).toHaveBeenCalled();
+    await vi.waitFor(() => expect(sync.status()).toEqual({ state: "disabled" }));
+    expect(setTimer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("readConfirmed", () => {
+  it("없으면 undefined, 깨지면 경고하고 undefined", async () => {
+    expect(await readConfirmed(dir)).toBeUndefined();
+    await mkdir(join(dir, "usage"), { recursive: true });
+    await writeFile(join(dir, "usage", "confirmed.json"), JSON.stringify({ apiKeyId: 1 }));
+    const warn = vi.fn();
+    expect(await readConfirmed(dir, warn)).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("깨진 파일은 동기화가 경고 한 번 뒤 새로 쓴다", async () => {
+    await mkdir(join(dir, "usage"), { recursive: true });
+    await writeFile(join(dir, "usage", "confirmed.json"), "{broken");
+    const { sync, warnings } = makeSync({ keyId: "apikey_01", route: () => costPage([]) });
+    await sync.syncNow();
+    await sync.syncNow();
+    expect(warnings.filter((w) => w.includes("confirmed.json"))).toHaveLength(1);
+    expect((await confirmedJson()).apiKeyId).toBe("apikey_01");
+  });
+});
