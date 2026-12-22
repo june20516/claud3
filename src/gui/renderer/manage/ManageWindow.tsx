@@ -19,6 +19,8 @@ export function ManageWindow({ api }: { api: AppApi }) {
   /** 저장 안 한 편집이 있을 때 미룬 동작(화면 옮기기·창 닫기). 있으면 저장 / 버리기 / 취소를 묻는다 */
   const [leave, setLeave] = useState<{ action: () => void } | undefined>(undefined);
   const [leaving, setLeaving] = useState(false);
+  /** 앱 종료가 시작됨: 편집을 받지 않는다 */
+  const [quitting, setQuitting] = useState(false);
   const sectionRef = useRef<ManageSection | undefined>(undefined);
   const dirty = useRef(false);
   const saveForLeave = useRef<SaveForLeave | undefined>(undefined);
@@ -61,7 +63,13 @@ export function ManageWindow({ api }: { api: AppApi }) {
         const target = message.section;
         guarded(() => show(target));
       }
-      if (message.channel === "manage:closeRequested") guarded(() => void api.closeManage().catch(() => undefined));
+      if (message.channel === "manage:closeRequested") {
+        // 받았다는 답으로 지금 값을 다시 알린다(main은 답이 없으면 화면이 멈춘 것으로 보고 다음 닫기를 막지 않는다).
+        // 멈췄다 되살아난 뒤에도 main이 이 값으로 다시 지킨다
+        api.setManageDirty(dirty.current).catch(() => undefined);
+        guarded(() => void api.closeManage().catch(() => undefined));
+      }
+      if (message.channel === "manage:quitting") setQuitting(true);
     });
     api.ready().catch(() => undefined);
     return unsubscribe;
@@ -103,7 +111,7 @@ export function ManageWindow({ api }: { api: AppApi }) {
         {section === "settings:cost" && <CostPage api={api} state={state} onNavigate={select} />}
         {section === "settings:shortcuts" && <ShortcutsPage api={api} state={state} />}
         {section === "harness:rulebook" && (
-          <RulebookPage api={api} state={state} onDirtyChange={onDirtyChange} registerSave={registerSave} />
+          <RulebookPage api={api} state={state} locked={quitting} onDirtyChange={onDirtyChange} registerSave={registerSave} />
         )}
         {!section.startsWith("settings:") && section !== "harness:rulebook" && <PlaceholderPage title={sectionLabel(section)} />}
       </main>

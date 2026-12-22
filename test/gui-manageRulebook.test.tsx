@@ -344,3 +344,94 @@ describe("저장 안 한 편집", () => {
     expect(api.closeManage).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("리뷰 수정", () => {
+  const otherNav = () => screen.getByRole("button", { name: t("manageNavGeneral") });
+  const leaveSave = () =>
+    within(screen.getByRole("alertdialog", { name: t("manageUnsaved") })).getByRole("button", { name: t("manageSave") });
+  const metaS = (over: Partial<KeyboardEventInit> = {}) =>
+    fireEvent.keyDown(window, { key: "s", code: "KeyS", metaKey: true, ...over });
+
+  /** 끝을 밖에서 정하는 저장 */
+  function deferredSave() {
+    const finishers: ((result: RulebookSaveResult) => void)[] = [];
+    const save = vi.fn((text: string) => new Promise<RulebookSaveResult>((resolve) => { finishers.push(resolve); void text; }));
+    return { save, finish: (result: RulebookSaveResult) => finishers.shift()?.(result) };
+  }
+
+  it("I2: 닫기 요청을 받으면 바뀌지 않았어도 지금 편집 여부를 다시 알린다(main이 화면 답으로 본다)", async () => {
+    const api = await renderWindow();
+    await type("고침");
+    const before = vi.mocked(api.setManageDirty).mock.calls.length;
+    await act(async () => api.emit({ channel: "manage:closeRequested" }));
+    expect(vi.mocked(api.setManageDirty).mock.calls.length).toBe(before + 1);
+    expect(api.setManageDirty).toHaveBeenLastCalledWith(true);
+  });
+
+  it("M1: Ctrl+S는 저장하지 않는다", async () => {
+    const api = await renderWindow();
+    await type("x");
+    await act(async () => metaS({ metaKey: false, ctrlKey: true }));
+    expect(api.saveRulebook).not.toHaveBeenCalled();
+  });
+
+  it("M2: 화면이 받는 동작(권한 모드 바꾸기)에 ⌘S를 줘도 관리 창 ⌘S는 저장한다", async () => {
+    const state = baseState();
+    state.shortcuts = state.shortcuts.map((row) => (row.action === "cyclePermissionMode" ? { ...row, key: "CmdOrCtrl+S" } : row));
+    const api = await renderWindow({}, state);
+    await type("x");
+    await act(async () => metaS());
+    expect(api.saveRulebook).toHaveBeenCalledWith("x", "v0", false);
+  });
+
+  it("M5: 저장 중에 시트의 저장을 누르면 진행 중인 저장을 기다려 그 결과로 옮긴다", async () => {
+    const { save, finish } = deferredSave();
+    const api = await renderWindow({ saveRulebook: save });
+    await type("고침");
+    await act(async () => fireEvent.click(saveButton()));
+    await act(async () => fireEvent.click(otherNav()));
+    await act(async () => fireEvent.click(leaveSave()));
+    expect(api.saveRulebook).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ ok: true, version: "v1" }));
+    expect(screen.getByRole("heading", { name: t("generalTitle") })).toBeTruthy();
+  });
+
+  it("M6: 저장 중에 더 친 글은 저장 뒤에도 '저장 안 됨'", async () => {
+    const { save, finish } = deferredSave();
+    await renderWindow({ saveRulebook: save });
+    await type("하나");
+    await act(async () => fireEvent.click(saveButton()));
+    await type("하나 둘");
+    await act(async () => finish({ ok: true, version: "v1" }));
+    expect(screen.getByText(t("rulebookUnsaved"))).toBeTruthy();
+  });
+
+  it("M6: IME 조합 중이거나 충돌 시트가 떠 있으면 ⌘S를 무시한다", async () => {
+    const save = vi.fn(async (): Promise<RulebookSaveResult> => ({ ok: false, reason: "conflict" }));
+    const api = await renderWindow({ saveRulebook: save });
+    await type("x");
+    await act(async () => metaS({ isComposing: true }));
+    expect(api.saveRulebook).not.toHaveBeenCalled();
+    await act(async () => metaS());
+    expect(api.saveRulebook).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alertdialog", { name: t("rulebookConflict") })).toBeTruthy();
+    await act(async () => metaS());
+    expect(api.saveRulebook).toHaveBeenCalledTimes(1);
+  });
+
+  it("M6: 시트의 저장이 쓰기 실패면 옮기지 않는다", async () => {
+    const api = await renderWindow({ saveRulebook: vi.fn(async (): Promise<RulebookSaveResult> => ({ ok: false, reason: "write" })) });
+    await type("고침");
+    await act(async () => fireEvent.click(otherNav()));
+    await act(async () => fireEvent.click(leaveSave()));
+    expect(api.setManageSection).not.toHaveBeenCalled();
+    expect(screen.getByText(t("manageFailed"))).toBeTruthy();
+    expect(editor().value).toBe("고침");
+  });
+
+  it("M4: 앱 종료가 시작되면 편집칸을 읽기 전용으로 둔다", async () => {
+    const api = await renderWindow();
+    await act(async () => api.emit({ channel: "manage:quitting" }));
+    expect(editor().readOnly).toBe(true);
+  });
+});

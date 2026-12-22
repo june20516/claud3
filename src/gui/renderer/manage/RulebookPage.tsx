@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import type { AppApi, ManageState, RulebookFiles } from "../../shared/ipc.js";
-import { formatAccelerator } from "../../shared/shortcuts.js";
+import { SHORTCUT_ACTIONS, formatAccelerator, matchesKey } from "../../shared/shortcuts.js";
 import { Markdown } from "../markdown/Markdown.js";
 import { t, type MessageKey } from "../messages.js";
 import { ChoiceSheet } from "./ChoiceSheet.js";
@@ -15,6 +15,8 @@ export type SaveForLeave = () => Promise<boolean>;
 export interface RulebookPageProps {
   api: AppApi;
   state: ManageState;
+  /** 앱 종료 중: 편집칸을 읽기 전용으로 둔다 */
+  locked?: boolean;
   onDirtyChange(dirty: boolean): void;
   /** 이 화면이 보이는 동안 관리 창이 쓸 저장 함수를 넘긴다(사라지면 undefined) */
   registerSave(save: SaveForLeave | undefined): void;
@@ -30,7 +32,10 @@ const STATUS_TEXT: Record<Status, MessageKey> = {
 };
 
 /** 하네스 › 룰북(spec 3c-2a): 앱 전역 룰북 편집·미리보기·저장과 프로젝트별 읽는 파일 목록 */
-export function RulebookPage({ api, state, onDirtyChange, registerSave }: RulebookPageProps) {
+/** 메뉴가 받는 동작(앱 메뉴 accelerator)인지. 화면이 받는 동작의 키는 메뉴와 겹치지 않는다 */
+const MENU_ACTIONS = new Set(SHORTCUT_ACTIONS.filter((spec) => spec.handledBy === "menu").map((spec) => spec.action));
+
+export function RulebookPage({ api, state, locked = false, onDirtyChange, registerSave }: RulebookPageProps) {
   const projectId = useId();
   const [doc, setDoc] = useState<Doc>({ kind: "loading" });
   const [text, setText] = useState("");
@@ -46,7 +51,10 @@ export function RulebookPage({ api, state, onDirtyChange, registerSave }: Rulebo
   // 저장 바탕: 마지막으로 읽거나 저장한 version. ⌘S·관리 창 시트가 지금 글을 읽게 글도 ref에 둔다
   const version = useRef("");
   const textRef = useRef("");
-  const savingRef = useRef(false);
+  /** 진행 중인 저장. 그동안 부른 저장(관리 창 시트)은 이것을 기다린다 */
+  const inFlight = useRef<Promise<boolean> | undefined>(undefined);
+  /** 마지막으로 읽거나 저장한 글(기다린 저장 뒤 아직 고친 것이 남았는지 보려고) */
+  const savedRef = useRef("");
   const filesGeneration = useRef(0);
   const selectedProject = useRef<string | undefined>(undefined);
 
@@ -66,6 +74,7 @@ export function RulebookPage({ api, state, onDirtyChange, registerSave }: Rulebo
     }
     version.current = result.version;
     textRef.current = result.text;
+    savedRef.current = result.text;
     setText(result.text);
     setSavedText(result.text);
     setStatus(undefined);
@@ -101,11 +110,9 @@ export function RulebookPage({ api, state, onDirtyChange, registerSave }: Rulebo
   // 화면을 떠나면(버리기 뒤 등) 저장 안 한 편집도 없다
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
-  const save = useCallback(
-    async (force = false): Promise<boolean> => {
-      if (savingRef.current) return false;
+  const saveOnce = useCallback(
+    async (force: boolean): Promise<boolean> => {
       const sent = textRef.current;
-      savingRef.current = true;
       setSaving(true);
       setStatus(undefined);
       let result: Awaited<ReturnType<AppApi["saveRulebook"]>>;
@@ -114,11 +121,11 @@ export function RulebookPage({ api, state, onDirtyChange, registerSave }: Rulebo
       } catch {
         result = { ok: false, reason: "write" };
       } finally {
-        savingRef.current = false;
         setSaving(false);
       }
       if (result.ok) {
         version.current = result.version;
+        savedRef.current = sent;
         setSavedText(sent);
         setConflict(false);
         setStatus("saved");
@@ -132,18 +139,35 @@ export function RulebookPage({ api, state, onDirtyChange, registerSave }: Rulebo
     [api, loadFiles],
   );
 
+  /** 저장했고 고친 것이 남지 않았으면 true. 진행 중인 저장이 있으면 그것을 기다리고, 그 뒤에도 고친 것이 남았으면 다시 저장한다 */
+  const save = useCallback(
+    async (force = false): Promise<boolean> => {
+      while (inFlight.current !== undefined) {
+        if (!(await inFlight.current)) return false;
+        if (textRef.current === savedRef.current) return true;
+      }
+      const run = saveOnce(force).finally(() => {
+        inFlight.current = undefined;
+      });
+      inFlight.current = run;
+      return run;
+    },
+    [saveOnce],
+  );
+
   useEffect(() => {
     if (doc.kind !== "ready") return undefined;
     registerSave(() => save());
     return () => registerSave(undefined);
   }, [doc.kind, registerSave, save]);
 
-  const menuOwnsSave = state.shortcuts.some((row) => row.key === SAVE_KEY);
+  const menuOwnsSave = state.shortcuts.some((row) => MENU_ACTIONS.has(row.action) && row.key === SAVE_KEY);
   useEffect(() => {
     if (menuOwnsSave || doc.kind !== "ready") return undefined;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.code !== "KeyS") return;
+      // ⌘S만(Ctrl+S는 단축키 규칙에서 다른 키다)
+      if (!matchesKey(SAVE_KEY, event)) return;
       event.preventDefault();
       if (!conflict) void save();
     };
@@ -221,7 +245,7 @@ export function RulebookPage({ api, state, onDirtyChange, registerSave }: Rulebo
         {doc.kind === "ready" && (
           <div className="manage-rulebook-body">
             {mode === "edit" ? (
-              <textarea className="manage-rulebook-editor" aria-label={t("rulebookEditorLabel")} value={text}
+              <textarea className="manage-rulebook-editor" aria-label={t("rulebookEditorLabel")} value={text} readOnly={locked}
                 placeholder={t("rulebookPlaceholder")} spellCheck={false}
                 onChange={(event) => change(event.target.value)} />
             ) : (
