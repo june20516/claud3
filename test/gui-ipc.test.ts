@@ -50,6 +50,7 @@ const samples: MainToRenderer[] = [
   { channel: "manage:state", state: manageState },
   { channel: "manage:navigate", section: "settings:cost" },
   { channel: "manage:closeRequested" },
+  { channel: "manage:quitting" },
   { channel: "ui:open", target: "find" },
   { channel: "find:result", matches: 3, active: 1 },
   { channel: "panels:state", panels: defaultPanels() },

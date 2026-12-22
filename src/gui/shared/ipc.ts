@@ -374,6 +374,8 @@ export type MainToRenderer =
   | { channel: "manage:navigate"; section: ManageSection }
   /** 저장 안 한 편집이 있어 관리 창 닫기(앱 종료 포함)를 막았다. 화면이 묻고 `closeManage()`로 닫는다 */
   | { channel: "manage:closeRequested" }
+  /** 앱 종료가 시작됐다(막을 편집이 없었다). 관리 창은 그 뒤의 편집을 받지 않는다 */
+  | { channel: "manage:quitting" }
   | { channel: "ui:open"; target: UiOpenTarget }
   | { channel: "find:result"; matches: number; active: number }
   /** 앱 상태에 기억한 패널 폭·접힘. 대화 창이 ready()를 부르면 main이 보낸다 */
@@ -586,6 +588,7 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
     case "manage:navigate":
       return (MANAGE_SECTIONS as readonly unknown[]).includes(value.section);
     case "manage:closeRequested":
+    case "manage:quitting":
       return true;
     case "ui:open":
       return typeof value.target === "string" && UI_OPEN_TARGETS.includes(value.target);

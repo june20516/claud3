@@ -56,6 +56,7 @@ import { createConversationHost, type ConversationHost } from "./conversationHos
 import { createCostReader, dayKey } from "./costSummary.js";
 import { createConfirmedReader } from "./costSync.js";
 import { createManageCloseGuard } from "./manageClose.js";
+import { manageOnly } from "./manageOnly.js";
 import { createManageRuntime, createMenuSettings, syncStateOf } from "./manageWiring.js";
 import { createRulebookPage } from "./rulebookPage.js";
 import { uiSettings, type UiSettings } from "./uiSettings.js";
@@ -210,8 +211,7 @@ const rulebookPage = createRulebookPage({
   rulebookNames: () => appConfig.read().rulebookNames ?? DEFAULT_RULEBOOK_NAMES,
   recentProjects: async () => (await appStateStore.read()).recentProjects.map((project) => project.path),
   homeDir: homedir(),
-  // shell.openPath는 실패하면 오류 글을, 열면 빈 글을 돌려준다
-  openPath: async (path) => (await shell.openPath(path)) === "",
+  shell,
   onWarning: warn,
 });
 
@@ -530,7 +530,9 @@ async function createManageWindow(section: ManageSection | undefined): Promise<v
     manageClose.reset();
   });
   window.webContents.on("render-process-gone", () => manageClose.reset());
-  window.on("unresponsive", () => manageClose.reset());
+  // 멈춘 동안은 닫기를 막지 않고, 되살아나면 화면이 알린 편집 표시로 다시 지킨다
+  window.on("unresponsive", () => manageClose.setUnresponsive(true));
+  window.on("responsive", () => manageClose.setUnresponsive(false));
   window.on("close", (event) => {
     if (readyToQuit) return;
     if (manageClose.onClose()) event.preventDefault();
@@ -928,11 +930,6 @@ function required<T>(value: T | undefined, name: InvokeName): T {
   return value;
 }
 
-/** 관리 창에서 온 호출만 받는다 */
-function manageOnly(entry: Entry, name: InvokeName): ManageEntry {
-  if (entry.kind !== "manage") throw new Error(`관리 창에서만 부를 수 있습니다: ${name}`);
-  return entry;
-}
 
 function hostOf(entry: Entry): ConversationHost | undefined {
   return entry.kind === "chat" && !entry.closing ? entry.host : undefined;
@@ -1369,6 +1366,8 @@ if (!app.requestSingleInstanceLock()) {
     // 관리 창에 저장 안 한 편집이 있으면 묻는다. 화면이 저장·버리기 뒤 closeManage로 종료를 이어 간다
     if (manageClose.onQuit()) return;
     quitting = true;
+    // 대화를 닫고 옮기기를 기다리는 동안 관리 창에서 고친 글은 지킬 수 없으므로 편집을 받지 않게 한다
+    postToManage({ channel: "manage:quitting" });
     void shutdown();
   });
 
