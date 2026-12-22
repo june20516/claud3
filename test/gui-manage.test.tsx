@@ -421,14 +421,23 @@ describe("수정 라운드 1", () => {
     expect(api.setGeneral).toHaveBeenCalledWith({ rulebookNames: ["CLAUDE.md", "AGENTS.md"] });
   });
 
-  it("setManageSection이 실패하면 같은 화면으로 오는 열기 요청을 따른다", async () => {
+  it("setManageSection이 실패해도 같은 화면으로 오는 열기 요청을 따른다", async () => {
     const { api } = await renderWindow(baseState(), {
       setManageSection: vi.fn(async () => { throw new Error("저장 실패"); }),
     });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("manageNavGeneral") })); });
     expect(screen.getByRole("heading", { name: t("generalTitle") })).toBeTruthy();
-    await act(async () => api.emit({ channel: "manage:state", state: baseState() }));
+    await act(async () => api.emit({ channel: "manage:navigate", section: "settings:keys" }));
     expect(screen.getByRole("heading", { name: t("keysTitle") })).toBeTruthy();
+  });
+
+  it("setManageSection이 실패한 뒤 일반 manage:state는 고른 화면을 되돌리지 않는다", async () => {
+    const { api } = await renderWindow(baseState(), {
+      setManageSection: vi.fn(async () => { throw new Error("저장 실패"); }),
+    });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("manageNavGeneral") })); });
+    await act(async () => api.emit({ channel: "manage:state", state: baseState({ importPending: 1 }) }));
+    expect(screen.getByRole("heading", { name: t("generalTitle") })).toBeTruthy();
   });
 
   it("앱 키 고르기 시트는 열리면 취소에 포커스를 두고 Esc로 닫힌다", async () => {
@@ -439,5 +448,86 @@ describe("수정 라운드 1", () => {
     expect(document.activeElement).toBe(within(sheet).getByRole("button", { name: t("manageCancel") }));
     fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("수정 라운드 2", () => {
+  const never = <T,>() => new Promise<T>(() => undefined);
+  const sonnet = (): ManageState["prices"] => [
+    {
+      model: "claude-sonnet-5-5",
+      price: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+      isDefault: true,
+      defaultPrice: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+    },
+  ];
+  const cell = (field: string) =>
+    screen.getByLabelText(t("priceCellLabel", { model: "claude-sonnet-5-5", field })) as HTMLInputElement;
+  const edit = async (field: string, value: string) => {
+    fireEvent.change(cell(field), { target: { value } });
+    await act(async () => { fireEvent.blur(cell(field)); });
+  };
+
+  it("가격: 중간 상태가 와도 세 번째 수정에 앞 변경이 남는다", async () => {
+    const resolvers: (() => void)[] = [];
+    const { api } = await renderWindow(baseState({ section: "settings:cost", prices: sonnet() }), {
+      setPrice: vi.fn(() => new Promise<{ ok: true }>((resolve) => { resolvers.push(() => resolve({ ok: true })); })),
+    });
+    await edit(t("priceInput"), "3");
+    await edit(t("priceOutput"), "15");
+    // main이 첫 저장만 반영한 상태를 보낸다(두 번째는 아직 처리 중)
+    const middle = sonnet();
+    middle[0] = { ...middle[0]!, price: { ...middle[0]!.price, input: 3 }, isDefault: false };
+    await act(async () => api.emit({ channel: "manage:state", state: baseState({ section: "settings:cost", prices: middle }) }));
+    await act(async () => { resolvers[0]?.(); });
+    await edit(t("priceCacheRead"), "0.3");
+    expect(api.setPrice).toHaveBeenLastCalledWith("claude-sonnet-5-5", { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 2.5 });
+  });
+
+  it("휴가: 중간 상태가 와도 세 번째 빼기에 앞의 빼기가 남는다", async () => {
+    const holidays = ["2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"];
+    const state = (list: string[]) => baseState({ section: "settings:general", general: { ...baseState().general, holidays: list } });
+    const resolvers: (() => void)[] = [];
+    const { api } = await renderWindow(state(holidays), {
+      setGeneral: vi.fn(() => new Promise<{ ok: true }>((resolve) => { resolvers.push(() => resolve({ ok: true })); })),
+    });
+    const remove = async (date: string) => {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("holidayRemove", { date }) })); });
+    };
+    await remove("2026-12-24");
+    await remove("2026-12-25");
+    await act(async () => api.emit({ channel: "manage:state", state: state(["2026-12-25", "2026-12-26", "2026-12-27"]) }));
+    await act(async () => { resolvers[0]?.(); });
+    await remove("2026-12-26");
+    expect(api.setGeneral).toHaveBeenLastCalledWith({ holidays: ["2026-12-27"] });
+  });
+
+  it("휴가: 실패한 변경은 다음 저장에 섞이지 않는다", async () => {
+    const general = { ...baseState().general, rulebookNames: ["AGENTS.md"], holidays: ["2026-12-24", "2026-12-25", "2026-12-26"] };
+    const setGeneral = vi.fn()
+      .mockImplementationOnce(() => never<{ ok: true }>())
+      .mockImplementationOnce(async () => ({ ok: false as const, reason: "configBroken" as const }))
+      .mockImplementation(() => never<{ ok: true }>());
+    const { api } = await renderWindow(baseState({ section: "settings:general", general }), { setGeneral });
+    // 다른 저장 하나를 진행 중으로 두고
+    await act(async () => { fireEvent.click(screen.getByRole("checkbox", { name: "CLAUDE.md" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("holidayRemove", { date: "2026-12-24" }) })); });
+    expect(screen.getByText(t("configBroken"))).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("holidayRemove", { date: "2026-12-25" }) })); });
+    expect(api.setGeneral).toHaveBeenLastCalledWith({ holidays: ["2026-12-24", "2026-12-26"] });
+  });
+
+  it("가격: '기본값'으로 되돌린 뒤의 수정은 되돌리기 전 값을 다시 쓰지 않는다", async () => {
+    const prices: ManageState["prices"] = [{ ...sonnet()[0]!, price: { input: 2.4, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, isDefault: false }];
+    const { api } = await renderWindow(baseState({ section: "settings:cost", prices }), {
+      setPrice: vi.fn(() => never<{ ok: true }>()),
+    });
+    await edit(t("priceOutput"), "12");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: t("priceDefaultValue", { value: "2.00" }) }));
+    });
+    expect(api.setPrice).toHaveBeenLastCalledWith("claude-sonnet-5-5", null);
+    await edit(t("priceCacheRead"), "0.3");
+    expect(api.setPrice).toHaveBeenLastCalledWith("claude-sonnet-5-5", { input: 2, output: 10, cacheRead: 0.3, cacheWrite: 2.5 });
   });
 });

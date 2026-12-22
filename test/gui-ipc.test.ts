@@ -48,6 +48,7 @@ const samples: MainToRenderer[] = [
   { channel: "window:state", state },
   { channel: "settings:changed", settings },
   { channel: "manage:state", state: manageState },
+  { channel: "manage:navigate", section: "settings:cost" },
   { channel: "ui:open", target: "find" },
   { channel: "find:result", matches: 3, active: 1 },
   { channel: "panels:state", panels: defaultPanels() },
@@ -135,6 +136,13 @@ describe("IPC 계약", () => {
     for (const key of ["keys", "general", "prices", "startingCredit", "sync", "shortcuts", "importPending"]) {
       expect(manage({ ...manageState, [key]: undefined })).toBe(false);
     }
+  });
+
+  it("isMainToRenderer는 manage:navigate의 화면 이름을 본다", () => {
+    const navigate = (value: unknown): boolean => isMainToRenderer({ channel: "manage:navigate", section: value });
+    expect(navigate("settings:keys")).toBe(true);
+    expect(navigate("settings:nope")).toBe(false);
+    expect(navigate(undefined)).toBe(false);
   });
 
   it("isMainToRenderer는 carry 메시지의 phase별 필수 필드를 본다", () => {

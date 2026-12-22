@@ -454,11 +454,13 @@ function refreshManage(): Promise<void> {
 async function openManage(section?: ManageSection): Promise<void> {
   if (quitting) return;
   if (section !== undefined) {
-    // 열려 있으면 처리기가 manage:state로 화면을 바꾸고, 새로 열면 저장한 화면으로 연다
+    // 새로 열면 저장한 화면으로 연다. 열려 있으면 아래에서 manage:navigate로 바꾼다
     await manageHost.setManageSection(section).catch((error: unknown) => warn(`${APP_STATE_WRITE_FAILED_MESSAGE}: ${errorText(error)}`));
   }
   const existing = manageEntry();
   if (existing !== undefined) {
+    // 화면 저장이 실패했어도 요청한 화면으로 간다
+    if (section !== undefined) post(existing.window, { channel: "manage:navigate", section });
     focusWindow(existing.window);
     return;
   }

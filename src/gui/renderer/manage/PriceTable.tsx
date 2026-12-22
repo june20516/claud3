@@ -114,38 +114,76 @@ export function PriceTable({ api, prices }: { api: AppApi; prices: PriceRow[] })
   const [draftError, setDraftError] = useState<MessageKey | undefined>(undefined);
   const [confirmingReset, setConfirmingReset] = useState(false);
   /**
-   * 모델별 마지막으로 보낸 가격. main이 새 상태를 보내기 전에 같은 줄의 다른 칸을 고쳐도
-   * 앞의 변경을 옛 값으로 덮지 않게 이것을 바탕으로 합친다. 새 가격표가 오면 비운다
+   * 모델별로 보냈지만 아직 화면 상태에 다 반영됐다고 볼 수 없는 가격. 같은 줄의 다른 칸을 고칠 때 이것을 바탕으로
+   * 합쳐, 처리 중인 앞의 변경을 옛 값으로 덮지 않는다. 중간 상태가 와도 비우지 않고, 보낸 저장이 모두 끝났을 때만
+   * 비운다(main은 상태를 보낸 뒤에 답하므로 그때는 최신 상태가 와 있다)
    */
   const pending = useRef<Record<string, ModelPrice>>({});
-  useEffect(() => { pending.current = {}; }, [prices]);
+  const inFlight = useRef(0);
 
-  const saveField = async (row: PriceRow, field: PriceField, value: number): Promise<boolean> => {
-    const price = { ...(pending.current[row.model] ?? row.price), [field]: value };
-    pending.current[row.model] = price;
-    const saved = await save(row.model, price);
-    if (!saved && pending.current[row.model] === price) delete pending.current[row.model];
+  async function tracked<T>(task: () => Promise<T>): Promise<T> {
+    inFlight.current += 1;
+    try {
+      return await task();
+    } finally {
+      inFlight.current -= 1;
+      if (inFlight.current === 0) pending.current = {};
+    }
+  }
+
+  /** 저장 결과를 문구로 보이고 성공 여부를 돌려준다 */
+  const send = (model: string, price: ModelPrice | null): Promise<boolean> =>
+    tracked(async () => {
+      let next: MessageKey | undefined;
+      try {
+        next = resultError(await api.setPrice(model, price));
+      } catch {
+        next = "manageFailed";
+      }
+      setError(next);
+      return next === undefined;
+    });
+
+  /** 보낸 바탕을 기억하고 보낸다. 실패하면 그 바탕이 아직 마지막 것일 때만 뺀다 */
+  const sendWithBase = async (model: string, price: ModelPrice | null, base: ModelPrice | undefined): Promise<boolean> => {
+    if (base === undefined) delete pending.current[model];
+    else pending.current[model] = base;
+    const saved = await send(model, price);
+    if (!saved && base !== undefined && pending.current[model] === base) delete pending.current[model];
     return saved;
   };
 
-  const save = async (model: string, price: ModelPrice | null): Promise<boolean> => {
-    let next: MessageKey | undefined;
-    try {
-      next = resultError(await api.setPrice(model, price));
-    } catch {
-      next = "manageFailed";
-    }
-    setError(next);
-    return next === undefined;
+  const saveField = (row: PriceRow, field: PriceField, value: number): Promise<boolean> => {
+    const price = { ...(pending.current[row.model] ?? row.price), [field]: value };
+    return sendWithBase(row.model, price, price);
   };
+
+  /** 기본값으로(기본 모델) 또는 빼기(추가한 모델). 되돌리기 전 값이 다음 수정에 섞이지 않게 바탕도 바꾼다 */
+  const revert = (row: PriceRow): Promise<boolean> =>
+    sendWithBase(row.model, null, row.defaultPrice === undefined ? undefined : { ...row.defaultPrice });
 
   const reset = async (): Promise<void> => {
     setConfirmingReset(false);
-    try {
-      setError(resultError(await api.resetPrices()));
-    } catch {
-      setError("manageFailed");
+    const bases = new Map<string, ModelPrice>();
+    pending.current = {};
+    for (const row of prices) {
+      if (row.defaultPrice === undefined) continue;
+      const base = { ...row.defaultPrice };
+      bases.set(row.model, base);
+      pending.current[row.model] = base;
     }
+    const ok = await tracked(async () => {
+      try {
+        const next = resultError(await api.resetPrices());
+        setError(next);
+        return next === undefined;
+      } catch {
+        setError("manageFailed");
+        return false;
+      }
+    });
+    if (ok) return;
+    for (const [model, base] of bases) if (pending.current[model] === base) delete pending.current[model];
   };
 
   const addDraft = async (): Promise<void> => {
@@ -159,19 +197,19 @@ export function PriceTable({ api, prices }: { api: AppApi; prices: PriceRow[] })
       values.map(([field, parsed]) => [field, parsed.kind === "ok" ? parsed.value : 0]),
     ) as Record<PriceField, number>;
     setDraftError(undefined);
-    if (await save(name, price)) setDraft(undefined);
+    if (await send(name, price)) setDraft(undefined);
   };
 
   const action = (row: PriceRow) => {
     const defaults = row.defaultPrice;
     if (defaults === undefined) {
-      return <button type="button" className="manage-small" onClick={() => void save(row.model, null)}>{t("priceRemove")}</button>;
+      return <button type="button" className="manage-small" onClick={() => void revert(row)}>{t("priceRemove")}</button>;
     }
     if (row.isDefault) return <span className="manage-muted">{t("priceDefault")}</span>;
     const differing = FIELDS.filter(({ field }) => row.price[field] !== defaults[field]);
     const value = differing.map(({ field }) => formatPrice(defaults[field])).join(" / ");
     return (
-      <button type="button" className="manage-small" onClick={() => void save(row.model, null)}>
+      <button type="button" className="manage-small" onClick={() => void revert(row)}>
         {value === "" ? t("priceDefault") : t("priceDefaultValue", { value })}
       </button>
     );

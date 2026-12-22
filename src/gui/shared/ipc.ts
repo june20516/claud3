@@ -337,6 +337,11 @@ export type MainToRenderer =
     }
   /** 관리 창 상태 */
   | { channel: "manage:state"; state: ManageState }
+  /**
+   * 관리 창을 그 화면으로 연다(메뉴·비용 탭 링크 등 열기 요청). 화면은 이것과 첫 `manage:state`에서만 화면을 바꾸고,
+   * 그 밖의 `manage:state`의 section은 따르지 않는다(화면 저장이 실패해도 고른 화면을 되돌리지 않게)
+   */
+  | { channel: "manage:navigate"; section: ManageSection }
   | { channel: "ui:open"; target: UiOpenTarget }
   | { channel: "find:result"; matches: number; active: number }
   /** 앱 상태에 기억한 패널 폭·접힘. 대화 창이 ready()를 부르면 main이 보낸다 */
@@ -534,6 +539,8 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
       return isSettings(value.settings);
     case "manage:state":
       return isManageState(value.state);
+    case "manage:navigate":
+      return (MANAGE_SECTIONS as readonly unknown[]).includes(value.section);
     case "ui:open":
       return typeof value.target === "string" && UI_OPEN_TARGETS.includes(value.target);
     case "find:result":

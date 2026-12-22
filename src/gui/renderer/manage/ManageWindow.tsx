@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { AppApi, ManageSection, ManageState } from "../../shared/ipc.js";
 import { setLanguage, useLanguage } from "../messages.js";
@@ -14,8 +14,6 @@ export function ManageWindow({ api }: { api: AppApi }) {
   useLanguage();
   const [state, setState] = useState<ManageState | undefined>(undefined);
   const [section, setSection] = useState<ManageSection | undefined>(undefined);
-  /** main이 마지막으로 알려 준 화면. 바뀌었을 때만 따른다(고른 직후 늦게 온 옛 상태가 되돌리지 않게) */
-  const mainSection = useRef<ManageSection | undefined>(undefined);
 
   // ready()에 main이 바로 답하므로 구독을 먼저 건다
   useEffect(() => {
@@ -23,11 +21,11 @@ export function ManageWindow({ api }: { api: AppApi }) {
       if (message.channel === "settings:changed") setLanguage(message.settings.language);
       if (message.channel === "manage:state") {
         setState(message.state);
-        if (message.state.section !== mainSection.current) {
-          mainSection.current = message.state.section;
-          setSection(message.state.section);
-        }
+        // 처음 받은 상태의 화면(저장해 둔 마지막 화면)으로 연다. 그 뒤의 상태는 화면을 바꾸지 않는다
+        // (고른 직후 늦게 온 옛 상태나, 화면 저장이 실패한 뒤의 상태가 고른 화면을 되돌리지 않게)
+        setSection((current) => current ?? message.state.section);
       }
+      if (message.channel === "manage:navigate") setSection(message.section);
     });
     api.ready().catch(() => undefined);
     return unsubscribe;
@@ -35,10 +33,8 @@ export function ManageWindow({ api }: { api: AppApi }) {
 
   const select = (next: ManageSection): void => {
     setSection(next);
-    api.setManageSection(next).catch(() => {
-      // 저장하지 못했으면 main이 아는 화면을 모르는 것으로 두어, 다음에 오는 열기 요청(같은 화면이어도)을 따른다
-      mainSection.current = undefined;
-    });
+    // 저장하지 못해도 이번 창에서는 고른 화면을 유지한다(다음에 열 때만 옛 화면)
+    api.setManageSection(next).catch(() => undefined);
   };
 
   if (state === undefined || section === undefined) return <div className="manage-window" />;
