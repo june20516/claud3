@@ -102,4 +102,86 @@ describe("창 관리자", () => {
     expect(m.claimPersona(2, "yuri").ok).toBe(false);
     expect(m.focusIfOpen({ persona: "mio" })).toBe(false);
   });
+
+  it("예약한 인격은 다른 창이 잡을 수 없고 예약한 창을 돌려준다", () => {
+    const m = createWindowManager();
+    const w1 = win(1);
+    m.add(w1);
+    m.add(win(2));
+    expect(m.reservePersona(1, "yuri")).toEqual({ ok: true });
+    expect(m.claimPersona(2, "yuri")).toEqual({ ok: false, holder: w1 });
+    expect(m.reservePersona(2, "yuri")).toEqual({ ok: false, holder: w1 });
+    expect(m.holderOfPersona("yuri")).toBe(w1);
+    expect(m.focusIfOpen({ persona: "yuri" }, 2)).toBe(true);
+    expect(w1.focus).toHaveBeenCalledTimes(1);
+    expect(() => m.add(win(3, { persona: "yuri" }))).toThrow();
+  });
+
+  it("예약은 지금 잡은 인격과 따로다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.add(win(2));
+    m.claimPersona(1, "mio");
+    m.reservePersona(1, "yuri");
+    expect(m.get(1)?.persona).toBe("mio");
+    m.releasePersona(1);
+    expect(m.claimPersona(2, "mio")).toEqual({ ok: true });
+    expect(m.claimPersona(2, "yuri").ok).toBe(false);
+  });
+
+  it("같은 창이 예약한 인격을 잡으면 예약이 잡음으로 바뀐다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.add(win(2));
+    m.reservePersona(1, "yuri");
+    expect(m.claimPersona(1, "yuri")).toEqual({ ok: true });
+    expect(m.get(1)?.persona).toBe("yuri");
+    // 잡음만 남았으므로 놓으면 다른 창이 잡는다
+    m.releasePersona(1);
+    expect(m.claimPersona(2, "yuri")).toEqual({ ok: true });
+  });
+
+  it("예약을 풀거나 창을 지우면 다른 창이 잡을 수 있다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.add(win(2));
+    m.reservePersona(1, "yuri");
+    m.releaseReservation(1);
+    expect(m.claimPersona(2, "yuri")).toEqual({ ok: true });
+    m.reservePersona(1, "mio");
+    m.remove(1);
+    expect(m.claimPersona(2, "mio")).toEqual({ ok: true });
+    // 없는 창은 무시한다
+    expect(() => m.releaseReservation(9)).not.toThrow();
+  });
+
+  it("다른 창이 잡은 인격은 예약할 수 없고 잡은 창을 돌려주며, 이 창의 앞 예약은 그대로 둔다", () => {
+    const m = createWindowManager();
+    const w2 = win(2);
+    m.add(win(1));
+    m.add(w2);
+    m.reservePersona(1, "mio");
+    m.claimPersona(2, "yuri");
+    expect(m.reservePersona(1, "yuri")).toEqual({ ok: false, holder: w2 });
+    expect(m.holderOfPersona("mio")?.id).toBe(1);
+  });
+
+  it("한 창의 예약은 하나라 새 예약이 앞 예약을 바꾼다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.add(win(2));
+    m.reservePersona(1, "yuri");
+    m.reservePersona(1, "mio");
+    expect(m.holderOfPersona("yuri")).toBeUndefined();
+    expect(m.holderOfPersona("mio")?.id).toBe(1);
+  });
+
+  it("이미 잡은 인격을 예약하면 따로 남지 않는다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.claimPersona(1, "yuri");
+    expect(m.reservePersona(1, "yuri")).toEqual({ ok: true });
+    m.releasePersona(1);
+    expect(m.holderOfPersona("yuri")).toBeUndefined();
+  });
 });

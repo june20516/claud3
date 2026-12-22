@@ -6,9 +6,11 @@ import type { Conversation, OpenConversationParams, OpenConversationResult } fro
 import { createAppServices, type AppServices } from "../src/app/services.js";
 import type { HarnessEvent, PermissionMode } from "../src/harness/events.js";
 import type { PermissionDecision, UserQuestionAnswers } from "../src/harness/prompts.js";
-import type { Runner } from "../src/harness/runner.js";
-import type { HarnessSession } from "../src/harness/session.js";
-import { createConversationHost, type ConversationHostDeps } from "../src/gui/main/conversationHost.js";
+import type { CarryOver } from "../src/harness/carryOver.js";
+import type { InputImage, Runner } from "../src/harness/runner.js";
+import { BUSY_MESSAGE } from "../src/commands.js";
+import { NOT_CONNECTED_MESSAGE, type HarnessSession } from "../src/harness/session.js";
+import { createConversationHost, UNKNOWN_ATTACHMENT_MESSAGE, type ConversationHostDeps } from "../src/gui/main/conversationHost.js";
 import { isMainToRenderer, type CostBrief, type MainToRenderer, type ScreenPhase } from "../src/gui/shared/ipc.js";
 import { initialMood, readMood } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
@@ -64,6 +66,19 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+const image: InputImage = { path: "/att/a.png", mediaType: "image/png" };
+
+const carryOver: CarryOver = { kind: "summary", fromSessionId: "s0", text: "요약" };
+
+const turnResult: HarnessEvent = {
+  type: "turn_result",
+  usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+  model: "claude-test",
+  costUsd: 0,
+  totalCostUsd: 0,
+  isError: false,
+};
+
 interface FakeOptions {
   beforeStart?: (io: StartupIo) => Promise<void>;
   startFailures?: number;
@@ -77,8 +92,17 @@ interface FakeOptions {
 function fakeConversation(configDir: string, options: FakeOptions = {}) {
   const listeners: ((event: HarnessEvent) => void)[] = [];
   let failures = options.startFailures ?? 0;
-  const state = { hasRecord: options.hasRecord ?? false, busy: false, mode: "default" as PermissionMode };
+  const state = {
+    hasRecord: options.hasRecord ?? false,
+    busy: false,
+    mode: "default" as PermissionMode,
+    carryOver: undefined as CarryOver | undefined,
+  };
   const calls: string[] = [];
+  const injected = {
+    resolve: (_text: string): void => undefined,
+    reject: (_error: Error): void => undefined,
+  };
   const session = {
     get sessionId() {
       return "s1";
@@ -101,6 +125,9 @@ function fakeConversation(configDir: string, options: FakeOptions = {}) {
     get totalCostUsd() {
       return 0;
     },
+    get currentCarryOver() {
+      return state.carryOver;
+    },
     onEvent: (listener: (event: HarnessEvent) => void) => listeners.push(listener),
     start: vi.fn(async (_resume?: string) => {
       calls.push("start");
@@ -110,11 +137,23 @@ function fakeConversation(configDir: string, options: FakeOptions = {}) {
         throw new Error("연결 실패");
       }
     }),
-    send: vi.fn((_text: string) => {
+    send: vi.fn((_text: string, _images?: InputImage[]) => {
       calls.push("send");
     }),
-    replace: vi.fn(async (_resume?: string) => true),
-    interrupt: vi.fn(async () => undefined),
+    replace: vi.fn(async (_resume?: string, _options?: { carryOver?: CarryOver }) => true),
+    // 실제 세션처럼 앱의 input 이벤트를 바로 내고, 응답은 시험이 injected로 끝낸다
+    runInjectedTurn: vi.fn(
+      (text: string, _options: { tag: string; blockTools: boolean }) =>
+        new Promise<string>((resolve, reject) => {
+          injected.resolve = resolve;
+          injected.reject = reject;
+          for (const listener of listeners) listener({ type: "input", entryId: "i1", text, source: "injected" });
+        }),
+    ),
+    recordHandoffOut: vi.fn(async (_entry: { toPersona: string }) => undefined),
+    interrupt: vi.fn(async () => {
+      injected.reject(new Error("중단"));
+    }),
     compact: vi.fn(async (_instruction?: string) => undefined),
     setPermissionMode: vi.fn(async (mode: PermissionMode) => {
       state.mode = mode;
@@ -146,7 +185,7 @@ function fakeConversation(configDir: string, options: FakeOptions = {}) {
   const emit = (event: HarnessEvent): void => {
     for (const listener of listeners) listener(event);
   };
-  return { conversation, session, close, bindGrowthAsker, emit, calls, state };
+  return { conversation, session, close, bindGrowthAsker, emit, calls, state, injected };
 }
 
 async function setup(options: FakeOptions = {}) {
@@ -195,6 +234,9 @@ async function setup(options: FakeOptions = {}) {
     // 파일 접근과 같은 findProjectRoot 결과(시험은 cwd 위 폴더)
     projectRoot: async () => "/work",
     showThinking: () => true,
+    carryState: () => ({ phase: "idle" }),
+    // 저장소가 아는 id는 id1 하나
+    attachments: { resolve: (id) => (id === "id1" ? image : undefined) },
     actions,
     cost,
     // main이 창마다 들고 새 호스트에 넘기는 요청 id 카운터
@@ -375,17 +417,31 @@ describe("createConversationHost", () => {
     let finish: (value: boolean) => void = () => undefined;
     ctx.fake.session.replace.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finish = resolve)));
     const replacing = ctx.host.replaceSession();
-    ctx.host.send("교체 중 보낸 말", []);
+    ctx.host.send("교체 중 보낸 말", [], []);
     finish(true);
     await replacing;
     expect(ctx.messages.slice(-4).map((m) => m.channel)).toContain("conversation:resent");
     const resetAt = ctx.messages.findLastIndex((m) => m.channel === "conversation:reset");
     const resentAt = ctx.messages.findLastIndex((m) => m.channel === "conversation:resent");
     expect(resentAt).toBeGreaterThan(resetAt);
-    expect(ctx.of("conversation:resent")).toEqual([{ channel: "conversation:resent", texts: ["교체 중 보낸 말"] }]);
+    expect(ctx.of("conversation:resent")).toEqual([{ channel: "conversation:resent", items: [{ text: "교체 중 보낸 말" }] }]);
     // 다음 교체에는 이어지지 않는다
     await ctx.host.replaceSession();
     expect(ctx.of("conversation:resent")).toHaveLength(1);
+  });
+
+  it("교체 중에 보낸 그림은 경로와 첨부 id를 함께 실어 다시 그린다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    let finish: (value: boolean) => void = () => undefined;
+    ctx.fake.session.replace.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    const replacing = ctx.host.replaceSession();
+    ctx.host.send("", [], ["id1"]);
+    finish(true);
+    await replacing;
+    expect(ctx.of("conversation:resent")).toEqual([
+      { channel: "conversation:resent", items: [{ text: "", images: [image.path], imageIds: ["id1"] }] },
+    ]);
   });
 
   it("겹친 교체에서 먼저 끝난 교체가 나중 교체의 모으기를 지우지 않는다", async () => {
@@ -397,10 +453,10 @@ describe("createConversationHost", () => {
     const second = ctx.host.replaceSession();
     finishers[0]?.(false);
     await first;
-    ctx.host.send("두 번째 교체 중", []);
+    ctx.host.send("두 번째 교체 중", [], []);
     finishers[1]?.(true);
     await second;
-    expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["두 번째 교체 중"]);
+    expect(ctx.of("conversation:resent").at(-1)?.items.map((item) => item.text)).toEqual(["두 번째 교체 중"]);
   });
 
   it("교체 A 중에 보낸 말은 교체 B가 성공한 뒤에도 남는다", async () => {
@@ -409,14 +465,14 @@ describe("createConversationHost", () => {
     const finishers: Array<(value: boolean) => void> = [];
     ctx.fake.session.replace.mockImplementation(() => new Promise<boolean>((resolve) => finishers.push(resolve)));
     const first = ctx.host.replaceSession();
-    ctx.host.send("A 중에 보낸 말", []);
+    ctx.host.send("A 중에 보낸 말", [], []);
     const second = ctx.host.replaceSession();
-    ctx.host.send("B 중에 보낸 말", []);
+    ctx.host.send("B 중에 보낸 말", [], []);
     finishers[0]?.(false);
     await first;
     finishers[1]?.(true);
     await second;
-    expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["A 중에 보낸 말", "B 중에 보낸 말"]);
+    expect(ctx.of("conversation:resent").at(-1)?.items.map((item) => item.text)).toEqual(["A 중에 보낸 말", "B 중에 보낸 말"]);
   });
 
   it("기록 있는 세션 교체에서도 replace 중 보낸 말은 다시 그리고, 옮기기를 기다리는 동안 보낸 말은 다시 그리지 않는다", async () => {
@@ -430,13 +486,13 @@ describe("createConversationHost", () => {
     let finish: (value: boolean) => void = () => undefined;
     ctx.fake.session.replace.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finish = resolve)));
     const replacing = host.replaceSession("old");
-    host.send("옮기는 중 보낸 말", []);
+    host.send("옮기는 중 보낸 말", [], []);
     finishMigration();
     await vi.waitFor(() => expect(ctx.fake.session.replace).toHaveBeenCalled());
-    host.send("replace 중 보낸 말", []);
+    host.send("replace 중 보낸 말", [], []);
     finish(true);
     await replacing;
-    expect(ctx.of("conversation:resent").at(-1)?.texts).toEqual(["replace 중 보낸 말"]);
+    expect(ctx.of("conversation:resent").at(-1)?.items.map((item) => item.text)).toEqual(["replace 중 보낸 말"]);
     // reset은 start의 한 번뿐(history가 갈아 끼운다)
     expect(ctx.of("conversation:reset")).toHaveLength(1);
   });
@@ -525,7 +581,7 @@ describe("createConversationHost", () => {
       { channel: "notice", level: "warn", text: "연결하지 못했어요. 첫 메시지를 보낼 때 다시 연결합니다: 연결 실패" },
     ]);
     expect(ctx.phases().at(-1)).toBe("empty");
-    ctx.host.send("안녕", []);
+    ctx.host.send("안녕", [], []);
     await vi.waitFor(() => expect(ctx.fake.session.send).toHaveBeenCalledWith("안녕"));
     expect(ctx.fake.calls).toEqual(["beforeStart", "start", "start", "send"]);
     expect(ctx.phases().at(-1)).toBe("chat");
@@ -534,7 +590,7 @@ describe("createConversationHost", () => {
   it("다시 연결도 실패하면 warn 알림을 내고 입력은 보내지 않는다", async () => {
     const ctx = await setup({ startFailures: 2 });
     await ctx.host.start();
-    ctx.host.send("안녕", []);
+    ctx.host.send("안녕", [], []);
     await vi.waitFor(() => expect(ctx.of("notice")).toHaveLength(2));
     expect(ctx.of("notice")[1]?.level).toBe("warn");
     expect(ctx.fake.session.send).not.toHaveBeenCalled();
@@ -543,7 +599,7 @@ describe("createConversationHost", () => {
   it("send는 첨부 경로를 메시지 끝에 줄마다 붙이고 첫 입력이면 phase chat", async () => {
     const ctx = await setup();
     await ctx.host.start();
-    ctx.host.send("봐 줘", ["/a/b.png", "/c.ts"]);
+    ctx.host.send("봐 줘", ["/a/b.png", "/c.ts"], []);
     expect(ctx.fake.session.send).toHaveBeenCalledWith("봐 줘\n\n/a/b.png\n/c.ts");
     expect(ctx.phases().at(-1)).toBe("chat");
   });
@@ -678,7 +734,7 @@ describe("createConversationHost", () => {
     const ctx = await setup({ startGate: new Promise<void>((resolve) => (openGate = resolve)) });
     const started = ctx.host.start("abc");
     await vi.waitFor(() => expect(ctx.fake.session.start).toHaveBeenCalledTimes(1));
-    ctx.host.send("안녕", []);
+    ctx.host.send("안녕", [], []);
     expect(ctx.fake.session.send).toHaveBeenCalledWith("안녕");
     openGate();
     await started;
@@ -692,7 +748,7 @@ describe("createConversationHost", () => {
     const ctx = await setup({ beforeStart: () => new Promise<void>((resolve) => (finishStartup = resolve)) });
     const started = ctx.host.start();
     await vi.waitFor(() => expect(ctx.fake.calls).toContain("beforeStart"));
-    ctx.host.send("안녕", []);
+    ctx.host.send("안녕", [], []);
     await Promise.resolve();
     expect(ctx.fake.session.start).not.toHaveBeenCalled();
     expect(ctx.fake.session.send).not.toHaveBeenCalled();
@@ -731,7 +787,7 @@ describe("createConversationHost", () => {
   it("start(resume)의 미리 연결이 실패하면 첫 send의 재연결도 같은 resume으로 연다", async () => {
     const ctx = await setup({ startFailures: 1 });
     await ctx.host.start("abc");
-    ctx.host.send("안녕", []);
+    ctx.host.send("안녕", [], []);
     await vi.waitFor(() => expect(ctx.fake.session.send).toHaveBeenCalledWith("안녕"));
     expect(ctx.fake.session.start.mock.calls).toEqual([["abc"], ["abc"]]);
   });
@@ -889,5 +945,242 @@ describe("비용 요약 알림", () => {
     await ctx.host.start();
     await ctx.host.postCostSummary();
     expect(ctx.of("cost:summary").at(-1)?.cost.sessionUsd).toBe(0.42);
+  });
+});
+
+describe("이어받기·숨은 턴·그림", () => {
+  const sentEvents = (ctx: Awaited<ReturnType<typeof setup>>): string[] =>
+    ctx.of("session:event").map((message) => message.event.type);
+  const hiddenOptions = { tag: "carrySummary", blockTools: true, hidden: true } as const;
+
+  it("숨은 턴의 이벤트는 turn_result까지 보내지 않고, 다음 사람 턴은 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const running = ctx.host.runInjectedTurn("요약해 줘", hiddenOptions);
+    expect(ctx.fake.session.runInjectedTurn).toHaveBeenCalledWith("요약해 줘", { tag: "carrySummary", blockTools: true });
+    ctx.fake.emit({ type: "text_delta", text: "요약" });
+    ctx.fake.emit({ type: "tool_start", toolUseId: "t1", name: "Write", summary: "x", input: { file_path: "no-such-file" } });
+    ctx.fake.injected.resolve("요약");
+    await expect(running).resolves.toBe("요약");
+    // 약속이 먼저 끝나고 늦게 오는 같은 턴의 turn_result도 나가지 않는다
+    ctx.fake.emit(turnResult);
+    expect(sentEvents(ctx)).toEqual([]);
+    expect(ctx.of("tool:created")).toEqual([]);
+    // 비용 요약·상태 처리는 그대로다
+    await vi.waitFor(() => expect(ctx.of("cost:summary").length).toBeGreaterThan(1));
+    ctx.fake.emit({ type: "input", entryId: "i2", text: "안녕", source: "human" });
+    ctx.fake.emit({ type: "text_delta", text: "응" });
+    expect(sentEvents(ctx)).toEqual(["input", "text_delta"]);
+  });
+
+  it.each<[string, HarnessEvent]>([
+    ["사람 입력", { type: "input", entryId: "i2", text: "안녕", source: "human" }],
+    ["session_start", { type: "session_start", sessionId: "s2", runner: "fake", model: "m" }],
+  ])("turn_result 없이 끝난 숨은 턴의 숨김은 다음 %s에서 풀린다", async (_name, next) => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const running = ctx.host.runInjectedTurn("요약해 줘", hiddenOptions);
+    ctx.fake.injected.reject(new Error("끊김"));
+    await expect(running).rejects.toThrow("끊김");
+    ctx.fake.emit({ type: "text_delta", text: "늦은 글" });
+    expect(sentEvents(ctx)).toEqual([]);
+    ctx.fake.emit(next);
+    expect(sentEvents(ctx)).toEqual([next.type]);
+  });
+
+  it("턴을 시작하지 못한 숨은 턴은 아무것도 숨기지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    ctx.fake.session.runInjectedTurn.mockRejectedValueOnce(new Error("연결 없음"));
+    await expect(ctx.host.runInjectedTurn("요약해 줘", hiddenOptions)).rejects.toThrow("연결 없음");
+    ctx.fake.emit({ type: "error", message: "알림" });
+    expect(sentEvents(ctx)).toEqual(["error"]);
+  });
+
+  it("턴 중에 부른 숨은 턴은 거절하고 진행 중인 턴을 숨기지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    ctx.fake.state.busy = true;
+    await expect(ctx.host.runInjectedTurn("요약해 줘", hiddenOptions)).rejects.toThrow(BUSY_MESSAGE);
+    expect(ctx.fake.session.runInjectedTurn).not.toHaveBeenCalled();
+    ctx.fake.emit({ type: "text_delta", text: "진행" });
+    expect(sentEvents(ctx)).toEqual(["text_delta"]);
+  });
+
+  it("숨은 턴 중 interrupt()하면 약속이 reject한다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const running = ctx.host.runInjectedTurn("요약해 줘", hiddenOptions);
+    const rejected = expect(running).rejects.toThrow("중단");
+    await ctx.host.interrupt();
+    await rejected;
+  });
+
+  it("숨은 턴 중 interrupt 뒤 isError turn_result로 숨김이 풀리고 다음 사람 턴은 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const running = ctx.host.runInjectedTurn("요약해 줘", hiddenOptions);
+    const rejected = expect(running).rejects.toThrow("중단");
+    await ctx.host.interrupt();
+    await rejected;
+    ctx.fake.emit({ ...turnResult, isError: true });
+    expect(sentEvents(ctx)).toEqual([]);
+    ctx.fake.emit({ type: "input", entryId: "i2", text: "안녕", source: "human" });
+    expect(sentEvents(ctx)).toEqual(["input"]);
+  });
+
+  it("숨은 턴의 글은 인격 패널의 행동 줄을 바꾸지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const displays = ctx.of("persona:display").length;
+    const running = ctx.host.runInjectedTurn("요약해 줘", hiddenOptions);
+    ctx.fake.emit({ type: "text_delta", text: "(고개를 끄덕인다)\n요약" });
+    ctx.fake.injected.resolve("요약");
+    await running;
+    ctx.fake.emit(turnResult);
+    expect(ctx.of("persona:display")).toHaveLength(displays);
+  });
+
+  it("숨은 턴이 끝난 뒤에도 session_closed는 화면으로 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const running = ctx.host.runInjectedTurn("요약해 줘", hiddenOptions);
+    ctx.fake.injected.reject(new Error("끊김"));
+    await expect(running).rejects.toThrow("끊김");
+    ctx.fake.emit({ type: "text_delta", text: "늦은 글" });
+    ctx.fake.emit({ type: "session_closed", sessionId: "s1", totalCostUsd: 0, resumable: false });
+    expect(sentEvents(ctx)).toEqual(["session_closed"]);
+  });
+
+  it("미리 연결이 실패했으면 앱의 턴도 다시 연결한 뒤 돌린다", async () => {
+    const ctx = await setup({ startFailures: 1 });
+    await ctx.host.start();
+    const running = ctx.host.runInjectedTurn("첫 인사", { tag: "greeting", blockTools: false, hidden: false });
+    await vi.waitFor(() => expect(ctx.fake.session.runInjectedTurn).toHaveBeenCalled());
+    expect(ctx.fake.session.start).toHaveBeenCalledTimes(2);
+    ctx.fake.injected.resolve("반가워요");
+    await expect(running).resolves.toBe("반가워요");
+  });
+
+  it("다시 연결도 실패하면 앱의 턴을 돌리지 않고 실패한다", async () => {
+    const ctx = await setup({ startFailures: 2 });
+    await ctx.host.start();
+    await expect(
+      ctx.host.runInjectedTurn("첫 인사", { tag: "greeting", blockTools: false, hidden: false }),
+    ).rejects.toThrow(NOT_CONNECTED_MESSAGE);
+    expect(ctx.fake.session.runInjectedTurn).not.toHaveBeenCalled();
+  });
+
+  it("hidden이 아닌 앱의 턴은 이벤트를 그대로 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const running = ctx.host.runInjectedTurn("남길 글", { tag: "handoff", blockTools: true, hidden: false });
+    ctx.fake.emit({ type: "text_delta", text: "글" });
+    ctx.fake.injected.resolve("글");
+    await expect(running).resolves.toBe("글");
+    expect(sentEvents(ctx)).toEqual(["input", "text_delta"]);
+  });
+
+  it("send는 파일 경로를 글에 붙이고 아는 그림만 넘기며, 모르는 id는 한 번 경고한다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    ctx.host.send("본문", ["/p/x.txt"], ["id1", "zzz", "yyy"]);
+    expect(ctx.fake.session.send).toHaveBeenCalledWith("본문\n\n/p/x.txt", [image]);
+    expect(ctx.of("notice")).toEqual([{ channel: "notice", text: UNKNOWN_ATTACHMENT_MESSAGE, level: "warn" }]);
+  });
+
+  it("그림만 있는 send는 보내고, 모르는 그림뿐이면 보내지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    ctx.host.send("", [], ["zzz"]);
+    expect(ctx.fake.session.send).not.toHaveBeenCalled();
+    ctx.host.send("", [], ["id1"]);
+    expect(ctx.fake.session.send).toHaveBeenCalledWith("", [image]);
+  });
+
+  it("carryOver로 교체하면 교체 전에 reset을 보내고 교체 뒤에는 reset·resent를 보내지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    const from = ctx.messages.length;
+    ctx.fake.session.replace.mockImplementationOnce(async () => {
+      ctx.host.send("교체 중 보낸 말", [], []);
+      ctx.fake.emit({ type: "carry_over", carryOver });
+      return true;
+    });
+    await expect(ctx.host.replaceSession(undefined, { carryOver })).resolves.toBe(true);
+    expect(ctx.fake.session.replace).toHaveBeenCalledWith(undefined, { carryOver });
+    const after = ctx.messages.slice(from);
+    const channels = after.map((message) => message.channel);
+    expect(channels.filter((channel) => channel === "conversation:reset")).toHaveLength(1);
+    expect(channels.indexOf("conversation:reset")).toBeLessThan(channels.indexOf("session:event"));
+    expect(channels).not.toContain("conversation:resent");
+    // 카드가 있으니 빈 화면이 아니다
+    expect(ctx.phases().at(-1)).toBe("chat");
+  });
+
+  it("턴 중의 carryOver 교체는 화면을 비우지 않는다", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    ctx.fake.state.busy = true;
+    ctx.fake.session.replace.mockRejectedValueOnce(new Error(BUSY_MESSAGE));
+    await expect(ctx.host.replaceSession(undefined, { carryOver })).resolves.toBe(false);
+    expect(ctx.of("conversation:reset")).toHaveLength(1);
+  });
+
+  it("start의 carryOver를 세션에 넘기고, 연결에 실패해 다시 연결할 때도 넘긴다", async () => {
+    const ctx = await setup({ startFailures: 1 });
+    await ctx.host.start(undefined, { carryOver });
+    expect(ctx.fake.session.start).toHaveBeenLastCalledWith(undefined, { carryOver });
+    expect(ctx.phases().at(-1)).toBe("chat");
+    ctx.host.send("안녕", [], []);
+    await vi.waitFor(() => expect(ctx.fake.session.send).toHaveBeenCalled());
+    expect(ctx.fake.session.start).toHaveBeenCalledTimes(2);
+    expect(ctx.fake.session.start).toHaveBeenLastCalledWith(undefined, { carryOver });
+  });
+
+  it("window:state에 지금 세션의 기록 여부(hasRecord)를 싣는다(이어받기 토글)", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    expect(ctx.of("window:state").at(-1)?.state.hasRecord).toBe(false);
+    ctx.fake.state.hasRecord = true;
+    ctx.fake.emit(turnResult);
+    expect(ctx.of("window:state").at(-1)?.state.hasRecord).toBe(true);
+  });
+
+  it("ready()는 창의 이어가기 상태를 carry:state로 다시 보낸다", async () => {
+    const ctx = await setup();
+    ctx.deps.carryState = () => ({ phase: "failed", kind: "handoff" });
+    await ctx.host.start();
+    ctx.host.ready();
+    expect(ctx.of("carry:state")).toEqual([{ channel: "carry:state", state: { phase: "failed", kind: "handoff" } }]);
+  });
+
+  it("ready()는 지금 세션이 이어받은 글을 history 뒤에 carry_over로 다시 보낸다", async () => {
+    const ctx = await setup({ hasRecord: true });
+    const entries = [{ type: "user", id: "e1", at: "2026-12-17T00:00:00Z", text: "안녕" }];
+    ctx.deps.services.records.open = vi.fn(async () => ({ entries }) as unknown as Awaited<ReturnType<AppServices["records"]["open"]>>);
+    await ctx.host.start();
+    ctx.fake.state.carryOver = carryOver;
+    ctx.host.ready();
+    await vi.waitFor(() => expect(sentEvents(ctx)).toContain("carry_over"));
+    expect(sentEvents(ctx).slice(-2)).toEqual(["history", "carry_over"]);
+    expect(ctx.of("session:event").at(-1)).toEqual({ channel: "session:event", event: { type: "carry_over", carryOver } });
+  });
+
+  it("ready()는 기록이 아직 없는 세션도 이어받은 글을 다시 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start(undefined, { carryOver });
+    ctx.fake.state.carryOver = carryOver;
+    ctx.host.ready();
+    await vi.waitFor(() => expect(sentEvents(ctx)).toEqual(["carry_over"]));
+  });
+
+  it("recordHandoffOut은 세션에 넘기고, displayName은 인격 표시 이름이다", async () => {
+    const ctx = await setup();
+    expect(ctx.host.displayName).toBeUndefined();
+    await ctx.host.start();
+    expect(ctx.host.displayName).toBe(profile.displayName);
+    await ctx.host.recordHandoffOut({ toPersona: "yuri" });
+    expect(ctx.fake.session.recordHandoffOut).toHaveBeenCalledWith({ toPersona: "yuri" });
   });
 });

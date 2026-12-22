@@ -1,5 +1,5 @@
 import type { RecordEntry } from "../../harness/record/types.js";
-import { isVisibleEntry, userText } from "../../historyFilter.js";
+import { userText, visibleEntries } from "../../historyFilter.js";
 import { charCount, sliceChars } from "../text.js";
 import { SEGMENT_LIMITS } from "../tuning.js";
 
@@ -77,7 +77,7 @@ function linesOf(
   outcomes: Map<string, boolean>,
   includeTools: boolean,
 ): Line[] {
-  return entries.filter(isVisibleEntry).flatMap((entry): Line[] => {
+  return entries.flatMap((entry): Line[] => {
     switch (entry.type) {
       case "user": {
         const text = userText(entry.text);
@@ -136,8 +136,11 @@ export function buildSegment(
     return undefined;
   }
   const outcomes = toolOutcomes(entries);
-  const segmentLines = linesOf(entries.slice(start), speakerName, limits, outcomes, true);
-  const before = cursor === null ? [] : linesOf(entries.slice(0, start), speakerName, limits, outcomes, false);
+  // 커서가 숨은 요약 턴 안에 있을 수 있으므로 자르기 전에 전체에서 거른다
+  const visible = new Set(visibleEntries(entries));
+  const visibleIn = (part: RecordEntry[]): RecordEntry[] => part.filter((entry) => visible.has(entry));
+  const segmentLines = linesOf(visibleIn(entries.slice(start)), speakerName, limits, outcomes, true);
+  const before = cursor === null ? [] : linesOf(visibleIn(entries.slice(0, start)), speakerName, limits, outcomes, false);
   return {
     lines: fitTotal(segmentLines.map((line) => line.text), limits.totalChars),
     context: contextLines(before),

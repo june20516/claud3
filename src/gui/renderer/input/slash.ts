@@ -28,9 +28,3 @@ export function slashSuggestions(text: string, commands: SlashCommand[]): SlashC
   const prefix = text.slice(1).toLowerCase();
   return commands.filter((c) => c.name.toLowerCase().startsWith(prefix));
 }
-
-const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|heic)$/i;
-
-export function isImagePath(path: string): boolean {
-  return IMAGE_EXTENSIONS.test(path);
-}

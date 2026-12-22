@@ -17,7 +17,7 @@ function params(overrides: Partial<HostStartParams> = {}) {
 describe("runHostStart", () => {
   it("start가 던져도 인격 잠금을 풀고 오류를 알리고 세션을 맞춘다", async () => {
     const p = params({ start: vi.fn(async () => { throw new Error("열기 실패"); }) });
-    await runHostStart(p);
+    expect(await runHostStart(p)).toBe(false);
     expect(p.releasePersona).toHaveBeenCalledTimes(1);
     expect(p.notifyError).toHaveBeenCalledTimes(1);
     expect(p.notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: "열기 실패" }));
@@ -33,22 +33,22 @@ describe("runHostStart", () => {
     expect(order).toEqual(["notify", "sync"]);
   });
 
-  it("인격을 열지 못했으면 잠금을 푼다", async () => {
+  it("인격을 열지 못했으면 잠금을 풀고 false", async () => {
     const p = params({ openFailed: vi.fn(() => true) });
-    await runHostStart(p);
+    expect(await runHostStart(p)).toBe(false);
     expect(p.releasePersona).toHaveBeenCalledTimes(1);
   });
 
-  it("정상이면 잠금을 풀지 않는다", async () => {
+  it("정상이면 잠금을 풀지 않고 true", async () => {
     const p = params();
-    await runHostStart(p);
+    expect(await runHostStart(p)).toBe(true);
     expect(p.releasePersona).not.toHaveBeenCalled();
     expect(p.sync).toHaveBeenCalledTimes(1);
   });
 
   it("그사이 같은 창의 호스트가 바뀌었으면 새 호스트의 잠금이므로 풀지 않는다", async () => {
     const p = params({ isCurrent: vi.fn(() => false), openFailed: vi.fn(() => true) });
-    await runHostStart(p);
+    expect(await runHostStart(p)).toBe(false);
     expect(p.releasePersona).not.toHaveBeenCalled();
   });
 
@@ -77,7 +77,7 @@ describe("runHostStart", () => {
   it("sync가 던져도 처리되지 않은 reject가 되지 않고 notifyError로 넘어간다", async () => {
     const boom = new Error("sync 실패");
     const p = params({ sync: vi.fn(() => { throw boom; }) });
-    await expect(runHostStart(p)).resolves.toBeUndefined();
+    await expect(runHostStart(p)).resolves.toBe(true);
     expect(p.notifyError).toHaveBeenCalledWith(boom);
   });
 });

@@ -261,6 +261,15 @@ describe("reduceTranscript", () => {
   });
 });
 
+describe("carry_over 이벤트", () => {
+  it("이어받은 글의 앞 80자를 한 줄 안내로 넣는다", () => {
+    const text = `첫 줄\n${"가".repeat(100)}`;
+    const state = reduceAll([{ type: "carry_over", carryOver: { kind: "summary", fromSessionId: "s0", text } }]);
+
+    expect(state.done).toEqual([{ kind: "notice", id: 0, tone: "info", text: `이어받은 대화: 첫 줄 ${"가".repeat(76)}` }]);
+  });
+});
+
 describe("history 이벤트", () => {
   const AT = "2026-12-15T00:00:00.000Z";
   const entries: RecordEntry[] = [

@@ -333,6 +333,11 @@ function fakeApi(): FakeApi {
     listDir: fn({ entries: [], more: 0 }), readFile: fn({ kind: "error", reason: "unreadable" }),
     openPath: fn(false), revealPath: fn(false), pathsExist: fn([]),
     costDetail: vi.fn(async () => detail()), setStartingCredit: fn({ ok: true }),
+    continueWithPersona: fn(undefined),
+    resolveCarryFailure: fn(undefined),
+    retryGreeting: fn(undefined),
+    prepareAttachment: fn({ ok: false, name: "", reason: "" }),
+    attachmentThumb: fn(undefined),
     pathForFile: () => "",
   };
 }

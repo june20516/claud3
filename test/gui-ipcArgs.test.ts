@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   parseAnswerPermissionArgs,
   parseAnswerQuestionArgs,
+  parseCarryChoice,
   parseCompactArgs,
+  parseContinueWithPersonaArgs,
   parseFindArgs,
   parseModeArgs,
   parseNewConversationArgs,
@@ -11,6 +13,7 @@ import {
   parsePanelsArgs,
   parsePathArg,
   parsePathsArg,
+  parsePrepareAttachmentArgs,
   parseUsdArg,
   parseSendArgs,
   parseStringArg,
@@ -19,11 +22,15 @@ import { CREDIT_MAX_USD, defaultPanels } from "../src/gui/shared/ipc.js";
 
 describe("IPC 인자 좁히기", () => {
   it("parseSendArgs", () => {
-    expect(parseSendArgs(["안녕", ["/a", "/b"]])).toEqual({ text: "안녕", files: ["/a", "/b"] });
-    expect(parseSendArgs(["안녕", []])).toEqual({ text: "안녕", files: [] });
-    expect(parseSendArgs([1, []])).toBeUndefined();
-    expect(parseSendArgs(["안녕", "/a"])).toBeUndefined();
-    expect(parseSendArgs(["안녕", ["/a", 3]])).toBeUndefined();
+    expect(parseSendArgs(["안녕", ["/a", "/b"], ["i1"]])).toEqual({ text: "안녕", files: ["/a", "/b"], imageIds: ["i1"] });
+    expect(parseSendArgs(["안녕", [], []])).toEqual({ text: "안녕", files: [], imageIds: [] });
+    expect(parseSendArgs([1, [], []])).toBeUndefined();
+    expect(parseSendArgs(["안녕", "/a", []])).toBeUndefined();
+    expect(parseSendArgs(["안녕", ["/a", 3], []])).toBeUndefined();
+    expect(parseSendArgs(["안녕", []])).toBeUndefined();
+    expect(parseSendArgs(["안녕", [], [1]])).toBeUndefined();
+    expect(parseSendArgs(["안녕", [], ["1", "2", "3", "4", "5"]])?.imageIds).toHaveLength(5);
+    expect(parseSendArgs(["안녕", [], ["1", "2", "3", "4", "5", "6"]])).toBeUndefined();
     expect(parseSendArgs([])).toBeUndefined();
   });
 
@@ -61,9 +68,12 @@ describe("IPC 인자 좁히기", () => {
   });
 
   it("parseNewConversationArgs·parseOpenSessionArgs", () => {
-    expect(parseNewConversationArgs(["mio", true])).toEqual({ persona: "mio", inNewWindow: true });
-    expect(parseNewConversationArgs(["mio", "true"])).toBeUndefined();
-    expect(parseNewConversationArgs(["", false])).toBeUndefined();
+    expect(parseNewConversationArgs(["mio", true, false])).toEqual({ persona: "mio", inNewWindow: true, carry: false });
+    expect(parseNewConversationArgs(["mio", false, true])).toEqual({ persona: "mio", inNewWindow: false, carry: true });
+    expect(parseNewConversationArgs(["mio", "true", false])).toBeUndefined();
+    expect(parseNewConversationArgs(["mio", true, "yes"])).toBeUndefined();
+    expect(parseNewConversationArgs(["mio", true])).toBeUndefined();
+    expect(parseNewConversationArgs(["", false, false])).toBeUndefined();
     expect(parseOpenSessionArgs(["s1", false])).toEqual({ sessionId: "s1", inNewWindow: false });
     expect(parseOpenSessionArgs([1, false])).toBeUndefined();
   });
@@ -108,6 +118,32 @@ describe("IPC 인자 좁히기", () => {
     expect(CREDIT_MAX_USD).toBe(1_000_000);
     expect(parseUsdArg([CREDIT_MAX_USD])).toBe(CREDIT_MAX_USD);
     expect(parseUsdArg([CREDIT_MAX_USD + 0.01])).toBeUndefined();
+  });
+
+  it("parseContinueWithPersonaArgs: 세션 id와 인격", () => {
+    expect(parseContinueWithPersonaArgs(["s1", "mio"])).toEqual({ sessionId: "s1", persona: "mio" });
+    expect(parseContinueWithPersonaArgs(["", "mio"])).toBeUndefined();
+    expect(parseContinueWithPersonaArgs(["s1", ""])).toBeUndefined();
+    expect(parseContinueWithPersonaArgs(["s1"])).toBeUndefined();
+  });
+
+  it("parseCarryChoice: retry·fresh·cancel만", () => {
+    for (const choice of ["retry", "fresh", "cancel"]) expect(parseCarryChoice([choice])).toBe(choice);
+    expect(parseCarryChoice(["skip"])).toBeUndefined();
+    expect(parseCarryChoice([1])).toBeUndefined();
+  });
+
+  it("parsePrepareAttachmentArgs: 20MB 이하 Uint8Array와 선택 이름", () => {
+    const bytes = new Uint8Array([1, 2]);
+    expect(parsePrepareAttachmentArgs([{ name: "a.png", bytes }])).toEqual({ name: "a.png", bytes });
+    expect(parsePrepareAttachmentArgs([{ bytes }])).toStrictEqual({ bytes });
+    expect(parsePrepareAttachmentArgs([{ name: undefined, bytes }])).toStrictEqual({ bytes });
+    expect(parsePrepareAttachmentArgs([{ bytes: [1, 2] }])).toBeUndefined();
+    expect(parsePrepareAttachmentArgs([{ name: 3, bytes }])).toBeUndefined();
+    expect(parsePrepareAttachmentArgs(["x"])).toBeUndefined();
+    const limit = 20 * 1024 * 1024;
+    expect(parsePrepareAttachmentArgs([{ bytes: new Uint8Array(limit) }])?.bytes).toHaveLength(limit);
+    expect(parsePrepareAttachmentArgs([{ bytes: new Uint8Array(limit + 1) }])).toBeUndefined();
   });
 
   it("parseFindArgs", () => {

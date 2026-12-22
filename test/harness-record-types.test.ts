@@ -68,4 +68,28 @@ describe("parseRecordLine", () => {
       expect(parseRecordLine(JSON.stringify(bad))).toBeUndefined();
     });
   }
+
+  it("머리의 carryOver는 맞으면 그대로, 깨졌으면 그 필드만 버린다", () => {
+    const carryOver = { kind: "summary", fromSessionId: "s0", text: "요약" };
+    const withCarryOver = { ...header, carryOver };
+    expect(parseRecordLine(JSON.stringify(withCarryOver))).toEqual(withCarryOver);
+    expect(parseRecordLine(JSON.stringify({ ...header, carryOver: { kind: "summary" } }))).toStrictEqual(header);
+  });
+
+  const user = { type: "user", id: "1", at: "t", text: "글", source: "injected" };
+
+  it("user의 images·tag는 선택이고 틀리면 그 필드만 버린다", () => {
+    const full = { ...user, images: ["a.png"], tag: "handoff" };
+    expect(parseRecordLine(JSON.stringify(full))).toEqual(full);
+    expect(parseRecordLine(JSON.stringify({ ...full, images: ["a.png", 3] }))).toStrictEqual({ ...user, tag: "handoff" });
+    expect(parseRecordLine(JSON.stringify({ ...full, tag: "zzz" }))).toStrictEqual({ ...user, images: ["a.png"] });
+    expect(parseRecordLine(JSON.stringify({ ...full, tag: "toString" }))).toStrictEqual({ ...user, images: ["a.png"] });
+  });
+
+  it("handoff_out은 toPersona가 글이어야 한다", () => {
+    const handoffOut = { type: "handoff_out", id: "1", at: "t", toPersona: "yuri", toDisplayName: "유리", toSessionId: "s2" };
+    expect(parseRecordLine(JSON.stringify(handoffOut))).toEqual(handoffOut);
+    expect(parseRecordLine(JSON.stringify({ ...handoffOut, toPersona: 1 }))).toBeUndefined();
+    expect(parseRecordLine(JSON.stringify({ ...handoffOut, toSessionId: 1 }))).toBeUndefined();
+  });
 });

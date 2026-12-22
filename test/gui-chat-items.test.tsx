@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { CarryCard } from "../src/gui/renderer/chat/CarryCard.js";
 import { Message } from "../src/gui/renderer/chat/Message.js";
 import { Monologue } from "../src/gui/renderer/chat/Monologue.js";
 import { ToolLine } from "../src/gui/renderer/chat/ToolLine.js";
@@ -77,6 +78,22 @@ describe("ToolLine", () => {
 });
 
 describe("Message", () => {
+  const userItem = (text: string, images?: string[]) => ({ kind: "user" as const, id: "u", text, ...(images === undefined ? {} : { images }) });
+
+  it("user의 그림은 썸네일로, 못 읽으면 자리 문구로 보인다", async () => {
+    const loadThumb = async (path: string) => (path === "/a.png" ? "data:image/png;base64,AA" : undefined);
+    const { container } = render(
+      <Message item={userItem("이거", ["/a.png", "/gone.png"])} showThinking loadThumb={loadThumb} />,
+    );
+    await waitFor(() => expect(screen.getByText("그림을 찾을 수 없어요")).toBeTruthy());
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AA");
+    expect(screen.getByText("이거")).toBeTruthy();
+  });
+
+  it("그림만 있으면 빈 글 줄을 두지 않는다", () => {
+    const { container } = render(<Message item={userItem("", ["/a.png"])} showThinking loadThumb={async () => undefined} />);
+    expect(container.querySelector(".message-text")).toBeNull();
+  });
   it("행동 줄이 인격 색으로 그려진다", () => {
     const { container } = render(
       <Message
@@ -86,5 +103,19 @@ describe("Message", () => {
       />,
     );
     expect((container.querySelector(".action-line") as HTMLElement).style.getPropertyValue("--persona-color")).toBe("rgb(9, 8, 7)");
+  });
+});
+
+describe("CarryCard", () => {
+  const item = { kind: "carryCard", id: "c0", carry: "handoff", fromDisplayName: "유리", text: "남은 일 정리" } as const;
+
+  it("처음엔 접혀 제목만 보이고 누르면 본문이 보인다", async () => {
+    render(<CarryCard item={item} />);
+    const head = screen.getByRole("button", { name: "유리가 남긴 글" });
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("남은 일 정리")).toBeNull();
+    await userEvent.click(head);
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("남은 일 정리")).toBeTruthy();
   });
 });

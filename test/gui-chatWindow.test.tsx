@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HarnessEvent } from "../src/harness/events.js";
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
-import { DEFAULT_PANELS, type AppApi, type MainToRenderer, type PersonaCard, type WindowState } from "../src/gui/shared/ipc.js";
+import { DEFAULT_PANELS, type AppApi, type CarryState, type MainToRenderer, type PersonaCard, type WindowState } from "../src/gui/shared/ipc.js";
 
 afterEach(cleanup);
 
@@ -58,6 +58,11 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     listSessions: track("listSessions", []),
     listPersonas: track("listPersonas", [card("a")]),
     newConversation: track("newConversation", undefined),
+    continueWithPersona: track("continueWithPersona", undefined),
+    resolveCarryFailure: track("resolveCarryFailure", undefined),
+    retryGreeting: track("retryGreeting", undefined),
+    prepareAttachment: track("prepareAttachment", { ok: false, name: "", reason: "" }),
+    attachmentThumb: track("attachmentThumb", undefined),
     openSession: track("openSession", undefined),
     readHistory: track("readHistory", []),
     appendHistory: track("appendHistory", undefined),
@@ -121,7 +126,7 @@ describe("ChatWindow", () => {
   it("보낸 글은 send와 appendHistory로 가고 대화에 보인다", async () => {
     const api = setup();
     type("hello");
-    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", []));
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", [], []));
     expect(api.appendHistory).toHaveBeenCalledWith("hello");
     expect(screen.getByText("hello")).toBeTruthy();
   });
@@ -140,7 +145,7 @@ describe("ChatWindow", () => {
     expect(screen.getByText("대기 중")).toBeTruthy();
     event(api, turnResult);
     await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
-    expect(api.send).toHaveBeenCalledWith("다음 일", []);
+    expect(api.send).toHaveBeenCalledWith("다음 일", [], []);
     event(api, turnResult);
     expect(api.send).toHaveBeenCalledTimes(1);
   });
@@ -151,7 +156,7 @@ describe("ChatWindow", () => {
     expect(screen.getByTestId("card")).toBeTruthy();
     expect(screen.getByText("거절하고 지시로 보내집니다")).toBeTruthy();
     type("대신 테스트만");
-    await waitFor(() => expect(api.send).toHaveBeenCalledWith("대신 테스트만", []));
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("대신 테스트만", [], []));
     expect(api.answerPermission).toHaveBeenCalledWith(7, "deny");
     expect(api.calls.filter((name) => name === "answerPermission" || name === "send")).toEqual(["answerPermission", "send"]);
     expect(screen.queryByTestId("card")).toBeNull();
@@ -245,7 +250,7 @@ describe("ChatWindow", () => {
     await waitFor(() => expect(screen.getByTestId("persona-sheet")).toBeTruthy());
     expect(api.interrupt).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText("a"));
-    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("a", false));
+    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("a", false, false));
   });
 
   it("busy가 아니면 ui:open newConversation은 바로 인격 시트를 연다", async () => {
@@ -321,7 +326,7 @@ describe("ChatWindow", () => {
     const api = setup({ phase: "empty" }, { listPersonas });
     await waitFor(() => expect(screen.getByTestId("empty-screen")).toBeTruthy());
     fireEvent.click(screen.getByText("새 인격 만들기"));
-    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("b", false));
+    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("b", false, false));
     expect(api.runCommand).toHaveBeenCalledWith("/persona-create");
   });
 
@@ -415,7 +420,7 @@ describe("ChatWindow", () => {
     event(api, { ...turnResult, isError: true, errorMessage: "끊겼어요" });
     fireEvent.click(screen.getByText("다시 보내기"));
     await waitFor(() => expect(api.send).toHaveBeenCalledTimes(2));
-    expect(api.send).toHaveBeenLastCalledWith("해 줘", []);
+    expect(api.send).toHaveBeenLastCalledWith("해 줘", [], []);
   });
 
   it("오류 화면에서도 입력창은 열려 있고 질문 카드가 있으면 입력이 그 질문의 답이 된다", async () => {
@@ -463,7 +468,7 @@ describe("ChatWindow", () => {
     const api = setup({ busy: true });
     event(api, { type: "text_delta", text: "옛 대화 글" });
     api.emit({ channel: "conversation:reset" });
-    api.emit({ channel: "conversation:resent", texts: ["교체 중 보낸 말"] });
+    api.emit({ channel: "conversation:resent", items: [{ text: "교체 중 보낸 말" }] });
     expect(screen.queryByText("옛 대화 글")).toBeNull();
     expect(screen.getByText("교체 중 보낸 말")).toBeTruthy();
   });
@@ -533,5 +538,344 @@ describe("ChatWindow", () => {
     api.emit({ channel: "notice", text: "알림 줄", level: "warn" });
     expect(screen.getByText("비용 $0.10")).toBeTruthy();
     expect(screen.getByText("알림 줄")).toBeTruthy();
+  });
+});
+
+describe("ChatWindow 이어가기", () => {
+  const carry = (api: FakeApi, state: CarryState): void => api.emit({ channel: "carry:state", state });
+  // 빈 화면에도 같은 이름의 버튼이 있어 메뉴 줄 안에서 찾는다(■는 입력창)
+  const menu = (name: string): HTMLButtonElement =>
+    within(document.querySelector(".chat-menu") as HTMLElement).getByRole("button", { name }) as HTMLButtonElement;
+
+  it("요약 중이면 진행 줄을 보이고 보내기를 막다가 idle이면 푼다", async () => {
+    const api = setup();
+    carry(api, { phase: "summarizing" });
+    expect(screen.getByText("요약 중")).toBeTruthy();
+    expect(screen.getByText("이어가는 중이에요")).toBeTruthy();
+    type("hello");
+    expect(api.send).not.toHaveBeenCalled();
+    expect(api.appendHistory).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("hello");
+    carry(api, { phase: "idle" });
+    expect(screen.queryByText("요약 중")).toBeNull();
+    expect(screen.queryByText("이어가는 중이에요")).toBeNull();
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", [], []));
+  });
+
+  it("이어가는 중 Esc와 ■는 interrupt", () => {
+    const api = setup();
+    carry(api, { phase: "summarizing" });
+    fireEvent.keyDown(textarea(), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "중단" }));
+    expect(api.interrupt).toHaveBeenCalledTimes(2);
+  });
+
+  it("handoff 중에도 막고, 턴 진행 줄이 없을 때만 넘기는 중 줄을 그린다", () => {
+    const api = setup();
+    carry(api, { phase: "handoff", toDisplayName: "비" });
+    expect(screen.getByText("비에게 넘기는 중")).toBeTruthy();
+    type("hello");
+    expect(api.send).not.toHaveBeenCalled();
+    event(api, { type: "compact_start" });
+    expect(screen.queryByText("비에게 넘기는 중")).toBeNull();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+  });
+
+  it("넘긴 뒤 첫 마디 동안은 넘기는 중 문구를 숨기고 입력은 계속 막는다", async () => {
+    const api = setup();
+    carry(api, { phase: "handoff", toDisplayName: "비" });
+    api.emit({ channel: "carry:handoffDone", toDisplayName: "비" });
+    api.emit({ channel: "conversation:reset" });
+    expect(screen.queryByText("비에게 넘기는 중")).toBeNull();
+    type("hello");
+    expect(api.send).not.toHaveBeenCalled();
+    carry(api, { phase: "idle" });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", [], []));
+    event(api, turnResult);
+    carry(api, { phase: "handoff", toDisplayName: "씨" });
+    expect(screen.getByText("씨에게 넘기는 중")).toBeTruthy();
+  });
+
+  it.each<CarryState>([{ phase: "summarizing" }, { phase: "failed", kind: "summary" }])(
+    "$phase 동안 새 대화·세션 열기·압축을 막는다",
+    async (state) => {
+      const api = setup();
+      carry(api, state);
+      for (const name of ["새 대화…", "이전 세션", "압축"]) expect(menu(name).disabled).toBe(true);
+      api.emit({ channel: "ui:open", target: "newConversation" });
+      api.emit({ channel: "ui:open", target: "sessionSheet" });
+      api.emit({ channel: "ui:open", target: "compact" });
+      await act(async () => {});
+      expect(api.listPersonas).not.toHaveBeenCalled();
+      expect(api.listSessions).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      carry(api, { phase: "idle" });
+      expect(menu("새 대화…").disabled).toBe(false);
+    },
+  );
+
+  it("열려 있던 시트는 이어가기가 시작되면 닫는다", async () => {
+    const api = setup();
+    fireEvent.click(menu("새 대화…"));
+    await screen.findByTestId("persona-sheet");
+    carry(api, { phase: "summarizing" });
+    expect(screen.queryByTestId("persona-sheet")).toBeNull();
+  });
+
+  it("실패하면 실패 시트를 보이고 고른 답을 보낸다", () => {
+    const api = setup();
+    carry(api, { phase: "failed", kind: "handoff" });
+    expect(screen.getByRole("alertdialog", { name: "인수인계를 쓰지 못했어요" })).toBeTruthy();
+    fireEvent.click(screen.getByText("다시 시도"));
+    expect(api.resolveCarryFailure).toHaveBeenCalledWith("retry");
+    carry(api, { phase: "idle" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("넘겼다는 메시지는 구분선이 된다", () => {
+    const api = setup();
+    api.emit({ channel: "carry:handoffDone", toDisplayName: "비" });
+    expect(screen.getByText("비에게 넘겼어요")).toBeTruthy();
+  });
+
+  it("carry_over는 접힌 카드가 된다", () => {
+    const api = setup();
+    event(api, { type: "carry_over", carryOver: { kind: "summary", fromSessionId: "s", text: "요약 본문" } });
+    expect(screen.getByRole("button", { name: "이전 대화 요약" })).toBeTruthy();
+    expect(screen.queryByText("요약 본문")).toBeNull();
+  });
+
+  it("첫 인사 실패 블록의 다시 시도는 retryGreeting", () => {
+    const api = setup();
+    api.emit({ channel: "greeting:failed" });
+    expect(screen.getByText("첫 인사를 받지 못했어요")).toBeTruthy();
+    fireEvent.click(screen.getByText("다시 시도"));
+    expect(api.retryGreeting).toHaveBeenCalledTimes(1);
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("지금 세션이 있으면 이어받기를 켜고 새 대화를 연다", async () => {
+    const api = setup({ hasRecord: true });
+    fireEvent.click(menu("새 대화…"));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "지금 대화 이어받기" }));
+    fireEvent.click(screen.getByTestId("persona-sheet").querySelector(".sheet-item") as HTMLElement);
+    expect(api.newConversation).toHaveBeenCalledWith("a", false, true);
+  });
+
+  it.each<Partial<WindowState>>([{ phase: "empty" }, { phase: "chat" }, { phase: "chat", hasRecord: false }])(
+    "세션 기록이 없으면(%j) 이어받기는 비활성",
+    async (state) => {
+      setup(state);
+      fireEvent.click(menu("새 대화…"));
+      const toggle = (await screen.findByRole("checkbox", { name: "지금 대화 이어받기" })) as HTMLInputElement;
+      expect(toggle.disabled).toBe(true);
+    },
+  );
+
+  it("멈추고 시작을 고르면 대기시킨 말을 거둬 턴이 끝나도 보내지 않는다", async () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    event(api, { ...turnResult, isError: true });
+    await screen.findByTestId("persona-sheet");
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("멈추고 시작을 고르면 대기시킨 말은 보내지 않고 입력창으로 돌아온다", async () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    expect(textarea().value).toBe("");
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    event(api, { ...turnResult, isError: true });
+    await screen.findByTestId("persona-sheet");
+    expect(api.send).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("대기 말");
+    expect(screen.queryByText("대기 중")).toBeNull();
+  });
+
+  it("멈추고 시작할 때 입력창에 쓰던 글이 있으면 그 뒤에 줄을 바꿔 대기 말을 잇는다", async () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    fireEvent.change(textarea(), { target: { value: "쓰던 글" } });
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(textarea().value).toBe("쓰던 글\n대기 말");
+  });
+
+  it("멈추고 시작할 때 입력창에 명령을 쓰던 중이면 대기 말을 그 앞에 두어 명령으로 읽히지 않게 한다", async () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    fireEvent.change(textarea(), { target: { value: "/cost" } });
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(textarea().value).toBe("대기 말\n/cost");
+  });
+
+  it("멈추고 시작하면 대기시킨 파일 경로 칩도 돌아와 다시 보낼 때 실린다", async () => {
+    const api = setup({ busy: true }, { pathForFile: () => "/x/b.txt" });
+    const area = textarea().parentElement as HTMLElement;
+    const dropped = createEvent.drop(area);
+    Object.defineProperty(dropped, "dataTransfer", { value: { files: [new File(["x"], "b.txt")] } });
+    fireEvent(area, dropped);
+    expect(screen.getByText("b.txt")).toBeTruthy();
+    type("봐 줘");
+    expect(screen.queryByText("b.txt")).toBeNull();
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(screen.getByText("b.txt")).toBeTruthy();
+    api.emit({ channel: "window:state", state: { ...baseState, busy: false } });
+    fireEvent.click(within(screen.getByTestId("persona-sheet")).getByRole("button", { name: "닫기" }));
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("봐 줘", ["/x/b.txt"], []));
+  });
+
+  it("이어가기가 시작되면 대기시킨 말을 거둔다", () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    carry(api, { phase: "summarizing" });
+    event(api, turnResult);
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("이어가는 중에도 질문 카드에는 입력창으로 답할 수 있다", async () => {
+    const api = setup({ busy: true });
+    carry(api, { phase: "summarizing" });
+    api.emit({
+      channel: "question:request",
+      id: 41,
+      request: {
+        source: "ask_user",
+        questions: [{ question: "질문", header: "", options: [{ label: "A", description: "" }], multiSelect: false }],
+      },
+    });
+    type("직접 답");
+    await waitFor(() => expect(api.answerQuestion).toHaveBeenCalledWith(41, { 질문: "직접 답" }));
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("이어가는 중의 권한 카드에서는 입력창 글로 거절·전송하지 않는다", async () => {
+    const api = setup({ busy: true });
+    carry(api, { phase: "handoff", toDisplayName: "비" });
+    api.emit({ channel: "permission:request", id: 42, request: { toolName: "Bash", summary: "ls" } });
+    type("이 말");
+    await act(async () => {});
+    expect(api.answerPermission).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+    expect(screen.getByTestId("card")).toBeTruthy();
+  });
+
+  it("세션 항목에서 다른 인격과 이어가기", async () => {
+    const api = setup({}, {
+      listSessions: vi.fn(async () => [{ sessionId: "s9", title: "옛 대화", lastModified: 0, resumable: true, persona: "b" }]),
+      listPersonas: vi.fn(async () => [card("a"), card("b"), card("c")]),
+    });
+    fireEvent.click(menu("이전 세션"));
+    fireEvent.click(await screen.findByRole("button", { name: "더 보기" }));
+    fireEvent.click(screen.getByText("다른 인격과 이어가기"));
+    const sheet = screen.getByTestId("persona-sheet");
+    const names = Array.from(sheet.querySelectorAll(".sheet-name"), (node) => node.textContent);
+    expect(names).toEqual(["a", "c"]);
+    fireEvent.click(within(sheet).getByText("c"));
+    expect(api.continueWithPersona).toHaveBeenCalledWith("s9", "c");
+  });
+});
+
+describe("ChatWindow: 그림", () => {
+  const image = () => new File([new Uint8Array([1])], "image.png", { type: "image/png" });
+  const ready = { ok: true, kind: "image", id: "id1", name: "붙여넣은 그림", thumb: "data:," } as const;
+
+  it("붙여넣은 그림은 id로 보내고, 실패한 턴의 다시 보내기도 같은 id를 보낸다", async () => {
+    const api = setup({}, { prepareAttachment: vi.fn(async () => ready) });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("", [], ["id1"]));
+    expect(api.appendHistory).not.toHaveBeenCalled();
+    event(api, { ...turnResult, isError: true });
+    fireEvent.click(screen.getByRole("button", { name: "다시 보내기" }));
+    expect(api.send).toHaveBeenCalledTimes(2);
+    expect(api.send).toHaveBeenLastCalledWith("", [], ["id1"]);
+  });
+
+  it("교체 중 보낸 그림 말이 다시 그려진 뒤 턴이 실패하면 다시 보내기가 같은 그림 id를 보낸다", async () => {
+    const api = setup();
+    api.emit({ channel: "conversation:reset" });
+    api.emit({ channel: "conversation:resent", items: [{ text: "이거 봐", images: ["/a/1.png"], imageIds: ["id1"] }] });
+    event(api, { ...turnResult, isError: true });
+    fireEvent.click(screen.getByRole("button", { name: "다시 보내기" }));
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
+    expect(api.send).toHaveBeenLastCalledWith("이거 봐", [], ["id1"]);
+  });
+
+  it("멈추고 시작하면 대기시킨 그림 말의 글과 그림 칩이 입력창으로 돌아온다", async () => {
+    const api = setup({ busy: true }, { prepareAttachment: vi.fn(async () => ready) });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
+    type("이거");
+    expect(document.querySelector(".input-chip img")).toBeNull();
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(api.send).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("이거");
+    const chip = document.querySelector(".input-chip.ready");
+    expect(chip?.querySelector("img")?.getAttribute("src")).toBe("data:,");
+    expect(chip?.textContent).toContain("붙여넣은 그림");
+    // 돌아온 칩은 다음 보내기에 같은 id로 실린다
+    api.emit({ channel: "window:state", state: { ...baseState, busy: false } });
+    fireEvent.click(within(screen.getByTestId("persona-sheet")).getByRole("button", { name: "닫기" }));
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("이거", [], ["id1"]));
+  });
+
+  it("되돌릴 그림이 5장 제한을 넘으면 넘는 것은 칩으로 달지 않고 몇 장인지 알린다", async () => {
+    let next = 0;
+    const prepareAttachment = vi.fn(async () => ({ ...ready, id: `id${next++}` }));
+    const api = setup({ busy: true }, { prepareAttachment });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image(), image(), image(), image(), image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelectorAll(".input-chip.ready").length).toBe(5));
+    type("많이");
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelectorAll(".input-chip.ready").length).toBe(1));
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(document.querySelectorAll(".input-chip.ready").length).toBe(5);
+    expect(screen.getByText("그림 1장은 5장 제한을 넘어 되돌리지 못했어요. 다시 붙여 주세요")).toBeTruthy();
+  });
+
+  it("응답 중에 붙인 그림은 대기했다가 턴이 끝나면 보낸다", async () => {
+    const api = setup({ busy: true }, { prepareAttachment: vi.fn(async () => ready) });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
+    type("이거");
+    expect(api.send).not.toHaveBeenCalled();
+    event(api, turnResult);
+    expect(api.send).toHaveBeenCalledWith("이거", [], ["id1"]);
+  });
+
+  it("응답 중에 그림만 대기시키면 대기 칩에 그림 장수를 보인다", async () => {
+    setup({ busy: true }, { prepareAttachment: vi.fn(async () => ready) });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(document.querySelector(".input-chip.queued")?.textContent).toContain("그림 1장");
+  });
+
+  it("같은 경로의 썸네일은 한 번만 읽는다", async () => {
+    const attachmentThumb = vi.fn(async () => "data:image/png;base64,AA");
+    const api = setup({}, { attachmentThumb });
+    const user = (id: string) => ({ type: "user" as const, id, at: "t", text: id, source: "human" as const, images: ["/a.png"] });
+    event(api, { type: "history", entries: [user("u1"), user("u2")] });
+    await waitFor(() => expect(document.querySelectorAll(".message.user img").length).toBe(2));
+    expect(attachmentThumb).toHaveBeenCalledTimes(1);
+    expect(attachmentThumb).toHaveBeenCalledWith("/a.png");
   });
 });

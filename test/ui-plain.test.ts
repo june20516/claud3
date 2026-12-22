@@ -174,6 +174,13 @@ describe("formatEvent", () => {
     expect(stripVTControlCharacters(formatEvent({ type: "notice", text: "훅 안내" }))).toBe("\n훅 안내\n");
   });
 
+  it("carry_over는 이어받은 글의 앞 80자 한 줄", () => {
+    const text = `첫 줄\n${"가".repeat(100)}`;
+    const event = { type: "carry_over", carryOver: { kind: "summary", fromSessionId: "s0", text } } as const;
+
+    expect(stripVTControlCharacters(formatEvent(event))).toBe(`\n이어받은 대화: 첫 줄 ${"가".repeat(76)}\n`);
+  });
+
   it("permission_mode는 '권한 모드: <설명>' 한 줄", () => {
     expect(stripVTControlCharacters(formatEvent({ type: "permission_mode", mode: "plan" }))).toBe(
       "\n권한 모드: plan — 계획만 세우고 도구 실행 안 함\n",

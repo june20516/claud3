@@ -1,11 +1,25 @@
 // Electron main: 앱 수명·창·메뉴·IPC를 조립한다. 대화 하나는 창마다 대화 호스트(conversationHost.ts)가 맡는다.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell, type OpenDialogOptions, type WebContents } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  session,
+  shell,
+  type NativeImage,
+  type OpenDialogOptions,
+  type WebContents,
+} from "electron";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openConversation } from "../../app/conversation.js";
 import { createAppServices, waitForMigrationBeforeExit, type AppServices } from "../../app/services.js";
 import { readApiKey } from "../../auth.js";
+import type { CarryOver } from "../../harness/carryOver.js";
 import { findProjectRoot } from "../../harness/config/rulebook.js";
 import { createHistorySaver, HISTORY_SIZE, loadHistory } from "../../inputHistory.js";
 import { personaColor, type PersonaDisplay } from "../../persona/display.js";
@@ -30,6 +44,8 @@ import {
 } from "../shared/ipc.js";
 import { productName } from "../shared/product.js";
 import { createAppStateStore, panelsStateMessage, touchRecentProject, type AppState } from "./appState.js";
+import { createAttachmentStore, type DecodedImage, type ImageCodec } from "./attachments.js";
+import { createCarryFlow, type CarryFlow } from "./carryFlow.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";
 import { createCostReader, dayKey } from "./costSummary.js";
 import { createFileAccess, type FileAccess } from "./fileAccess.js";
@@ -37,7 +53,9 @@ import { CONTENT_SECURITY_POLICY } from "./csp.js";
 import {
   parseAnswerPermissionArgs,
   parseAnswerQuestionArgs,
+  parseCarryChoice,
   parseCompactArgs,
+  parseContinueWithPersonaArgs,
   parseFindArgs,
   parseModeArgs,
   parseNewConversationArgs,
@@ -46,6 +64,7 @@ import {
   parsePanelsArgs,
   parsePathArg,
   parsePathsArg,
+  parsePrepareAttachmentArgs,
   parseSendArgs,
   parseStringArg,
   parseUsdArg,
@@ -72,6 +91,7 @@ const ALL_PERSONAS_BUSY_MESSAGE = "모든 인격이 다른 창에서 대화 중�
 const FOLDER_NOT_FOUND_MESSAGE = "폴더를 찾을 수 없어요";
 const SETTINGS_WRITE_FAILED_MESSAGE = "설정을 저장하지 못했습니다";
 const APP_STATE_WRITE_FAILED_MESSAGE = "앱 상태를 저장하지 못했습니다";
+const CARRY_CANCEL_FAILED_MESSAGE = "이어가기를 멈추지 못했습니다";
 const RELOAD_GAVE_UP_MESSAGE = "화면이 계속 멈춰 다시 불러오지 않았어요. 창을 닫았다가 다시 열어 주세요";
 const personaBusyMessage = (persona: string): string => `인격 ${persona}은(는) 이 창에서 대화 중이에요`;
 
@@ -90,6 +110,8 @@ interface ChatEntry extends EntryBase {
   kind: "chat";
   cwd: string;
   host: ConversationHost;
+  /** 이 창의 이어가기 흐름. 호스트를 바꿔도 그대로 쓴다 */
+  carry: CarryFlow;
   /** 창 cwd의 프로젝트 루트 안 파일 접근(보조 패널). 같은 창에서 인격을 바꿔도 cwd가 같아 그대로 쓴다 */
   files: Promise<FileAccess>;
   /** 닫는 중(호스트 닫기를 기다림)이거나 닫음 */
@@ -137,6 +159,34 @@ const costReader = createCostReader({ dir: configRoot, now: () => new Date(), on
 
 const appStateStore = createAppStateStore({ file: join(configRoot, "gui", "state.json"), onWarning: warn });
 const saveHistory = createHistorySaver(historyFile, (error) => warn(`입력 기록을 저장하지 못했습니다: ${errorText(error)}`));
+
+function decodedImage(image: NativeImage): DecodedImage {
+  const { width, height } = image.getSize();
+  return {
+    width,
+    height,
+    resize: (toWidth, toHeight) => decodedImage(image.resize({ width: toWidth, height: toHeight, quality: "best" })),
+    toPng: () => image.toPNG(),
+    toJpeg: (quality) => image.toJPEG(quality),
+  };
+}
+
+/** Electron의 nativeImage로 만든 코덱. png·jpeg만 읽는다(gif·webp는 화면이 png로 바꿔 보낸다) */
+function nativeImageCodec(): ImageCodec {
+  return {
+    decode(bytes) {
+      const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+      return image.isEmpty() ? undefined : decodedImage(image);
+    },
+  };
+}
+
+/** 첨부 그림 저장소. 창끼리 함께 써 어느 창에서 준비한 id인지 가리지 않는다 */
+const attachmentStore = createAttachmentStore({
+  dir: join(configRoot, "attachments"),
+  codec: nativeImageCodec(),
+  now: () => new Date(),
+});
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -306,6 +356,7 @@ function syncSession(windowId: number): void {
 function makeHost(window: BrowserWindow, cwd: string, persona: string, appServices: AppServices): ConversationHost {
   const windowId = window.id;
   return createConversationHost({
+    attachments: attachmentStore,
     windowId,
     cwd,
     persona,
@@ -319,10 +370,12 @@ function makeHost(window: BrowserWindow, cwd: string, persona: string, appServic
     readWorkspace: () => readWorkspaceInfo({ cwd }),
     projectRoot: () => projectRootOf(cwd),
     showThinking: () => showThinking,
+    carryState: () => chatEntry(windowId)?.carry.state() ?? { phase: "idle" },
     nextRequestId: () => ++lastRequestId,
     cost: { brief: (sessionId) => costReader.brief(sessionId), subscribe: onUsageCall },
     actions: {
-      newConversation: (name, inNewWindow) => newConversation(windowId, name, inNewWindow),
+      // /clear는 이어받지 않는다
+      newConversation: (name, inNewWindow) => newConversation(windowId, name, inNewWindow, false),
       openSession: (sessionId, inNewWindow) => openSession(windowId, sessionId, inNewWindow),
       openSessionSheet: () => post(window, menuActionToMessage("openSessions")),
     },
@@ -339,10 +392,11 @@ function focusPersonaHolder(persona: string, exceptId?: number): boolean {
   return true;
 }
 
-function startHost(entry: ChatEntry, resume?: string): void {
+/** 호스트를 시작한다. 대화를 열었으면 true */
+function startHost(entry: ChatEntry, resume?: string, carryOver?: CarryOver): Promise<boolean> {
   const { host } = entry;
-  void runHostStart({
-    start: () => host.start(resume),
+  return runHostStart({
+    start: () => host.start(resume, carryOver === undefined ? undefined : { carryOver }),
     isCurrent: () => entry.host === host,
     openFailed: () => host.openFailed,
     releasePersona: () => windowManager.releasePersona(entry.window.id),
@@ -386,6 +440,7 @@ async function openChatWindow(params: { cwd: string; persona: string; resume?: s
     ...entryBase(window),
     cwd: params.cwd,
     host: makeHost(window, params.cwd, params.persona, appServices),
+    carry: makeCarryFlow(window),
     files: projectFiles(params.cwd),
     closing: false,
   };
@@ -394,7 +449,38 @@ async function openChatWindow(params: { cwd: string; persona: string; resume?: s
   watchChatClose(entry);
   await rememberProject(params.cwd, params.persona);
   closeStartWindows();
-  startHost(entry, params.resume);
+  void startHost(entry, params.resume);
+}
+
+/** 창의 이어가기 흐름. 호스트는 부를 때마다 창의 지금 것을 본다 */
+function makeCarryFlow(window: BrowserWindow): CarryFlow {
+  const id = window.id;
+  return createCarryFlow({
+    host: () => chatEntry(id)?.host,
+    displayNameOf: async (persona) => {
+      const loaded = await loadProfile(persona, personasDir);
+      return loaded.ok ? loaded.profile.displayName : persona;
+    },
+    reserve: (persona) => {
+      const claim = windowManager.reservePersona(id, persona);
+      return claim.ok ? claim : { ok: false, focusHolder: () => void focusPersonaHolder(persona, id) };
+    },
+    release: () => windowManager.releaseReservation(id),
+    switchPersona: async (persona, carryOver) => {
+      const entry = chatEntry(id);
+      return entry === undefined ? undefined : switchPersona(entry, persona, undefined, carryOver);
+    },
+    post: (message) => post(window, message),
+    warn: (text) => {
+      console.warn(text);
+      post(window, { channel: "notice", text, level: "warn" });
+    },
+  });
+}
+
+/** 창을 닫거나 앱을 끝낼 때 흐름을 그만둔다. 예약은 부르는 즉시 풀린다 */
+function cancelCarry(entry: ChatEntry): void {
+  void entry.carry.cancel().catch((error: unknown) => console.warn(`${CARRY_CANCEL_FAILED_MESSAGE}: ${errorText(error)}`));
 }
 
 /** 파일 접근과 화면(WindowState.projectRoot)이 함께 쓰는 루트. 찾지 못하면 cwd를 루트로 본다 */
@@ -423,6 +509,8 @@ function watchChatClose(entry: ChatEntry): void {
     event.preventDefault();
     if (entry.closing) return;
     entry.closing = true;
+    // 창 관리자에서 지우기 전에 흐름을 그만둔다
+    cancelCarry(entry);
     void entry.host
       .close()
       .catch((error: unknown) => console.warn(`대화를 닫지 못했습니다: ${errorText(error)}`))
@@ -434,8 +522,16 @@ function watchChatClose(entry: ChatEntry): void {
   });
 }
 
-/** 같은 창에서 인격을 바꾼다: 잠금 확인 → 지금 호스트 닫기 → 인격 잡기 → 새 호스트 */
-async function switchPersona(entry: ChatEntry, persona: string, resume?: string): Promise<void> {
+/**
+ * 같은 창에서 인격을 바꾼다: 잠금 확인 → 지금 호스트 닫기 → 인격 잡기 → 새 호스트.
+ * 새 호스트의 시작이 끝나면 그 호스트를 돌려준다. 바꾸지 못했거나 대화를 열지 못했으면 undefined
+ */
+async function switchPersona(
+  entry: ChatEntry,
+  persona: string,
+  resume?: string,
+  carryOver?: CarryOver,
+): Promise<ConversationHost | undefined> {
   const appServices = services;
   const id = entry.window.id;
   if (appServices === undefined || quitting) return;
@@ -451,28 +547,55 @@ async function switchPersona(entry: ChatEntry, persona: string, resume?: string)
     entry.window.close();
     return;
   }
-  entry.host = makeHost(entry.window, entry.cwd, persona, appServices);
+  const host = makeHost(entry.window, entry.cwd, persona, appServices);
+  entry.host = host;
   await rememberProject(entry.cwd, persona);
-  startHost(entry, resume);
+  const opened = await startHost(entry, resume, carryOver);
+  return opened && entry.host === host && !entry.closing ? host : undefined;
 }
 
-async function newConversation(windowId: number, persona: string, inNewWindow: boolean): Promise<void> {
+/** carry면 지금 대화를 이어받는다(새 창에서는 무시) */
+async function newConversation(windowId: number, persona: string, inNewWindow: boolean, carry: boolean): Promise<void> {
   const entry = chatEntry(windowId);
   if (entry === undefined || quitting) return;
   if (inNewWindow) {
     await openChatWindow({ cwd: entry.cwd, persona });
     return;
   }
-  if (persona === entry.host.persona) {
+  // 이어가기가 도는 동안은 창의 대화를 바꾸지 않는다
+  if (entry.carry.active) return;
+  const samePersona = persona === entry.host.persona;
+  // 기록이 없는 대화는 이어받을 것이 없어 이어받지 않는 새 대화로 연다
+  if (carry && entry.host.hasRecord) {
+    await (samePersona ? entry.carry.summarize() : entry.carry.handOff(persona));
+    return;
+  }
+  if (samePersona) {
     if (await entry.host.replaceSession()) syncSession(windowId);
     return;
   }
   await switchPersona(entry, persona);
 }
 
+/** 이전 세션을 이 창에 연 뒤 다른 인격에게 넘긴다 */
+async function continueWithPersona(windowId: number, sessionId: string, persona: string): Promise<void> {
+  const entry = chatEntry(windowId);
+  if (entry === undefined || entry.carry.active) return;
+  // 넘길 인격이 다른 창에 있으면 세션을 열기 전에 그 창으로 옮긴다(spec 6.1)
+  if (focusPersonaHolder(persona, windowId)) return;
+  await openSession(windowId, sessionId, false);
+  // 그 세션을 열지 못했으면(다른 창에서 열림·턴 중·읽기 실패) 지금 대화를 넘기지 않는다
+  if (!entry.host.hasRecord || entry.host.sessionId !== sessionId) return;
+  // 연 세션이 이미 그 인격의 대화면 넘길 것이 없다
+  if (persona === entry.host.persona) return;
+  await entry.carry.handOff(persona);
+}
+
 /** 같은 세션을 여는 중이면 무시한다(두 번째 열기가 창 관리자 확인을 함께 통과하지 않게) */
 async function openSession(windowId: number, sessionId: string, inNewWindow: boolean): Promise<void> {
   if (quitting || openingSessions.has(sessionId)) return;
+  // 이어가기가 도는 동안은 이 창의 대화를 바꾸지 않는다(새 창으로 여는 것은 된다)
+  if (!inNewWindow && chatEntry(windowId)?.carry.active === true) return;
   openingSessions.add(sessionId);
   try {
     await openSessionNow(windowId, sessionId, inNewWindow);
@@ -609,6 +732,10 @@ function hostOf(entry: Entry): ConversationHost | undefined {
   return entry.kind === "chat" && !entry.closing ? entry.host : undefined;
 }
 
+function carryOf(entry: Entry): CarryFlow | undefined {
+  return entry.kind === "chat" && !entry.closing ? entry.carry : undefined;
+}
+
 /** 대화 창의 파일 접근. 시작 창은 프로젝트가 없어 모든 경로가 밖이다 */
 function filesOf(entry: Entry): Promise<FileAccess> | undefined {
   return entry.kind === "chat" ? entry.files : undefined;
@@ -641,8 +768,8 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     return panelsStateMessage(appStateStore).then((message) => post(entry.window, message));
   },
   send: (entry, args) => {
-    const { text, files } = required(parseSendArgs(args), "send");
-    hostOf(entry)?.send(text, files);
+    const { text, files, imageIds } = required(parseSendArgs(args), "send");
+    hostOf(entry)?.send(text, files, imageIds);
   },
   interrupt: (entry) => hostOf(entry)?.interrupt(),
   compact: (entry, args) => hostOf(entry)?.compact(required(parseCompactArgs(args), "compact").instruction),
@@ -674,8 +801,8 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   },
   listPersonas: () => personaCards(),
   newConversation: (entry, args) => {
-    const { persona, inNewWindow } = required(parseNewConversationArgs(args), "newConversation");
-    return newConversation(entry.window.id, persona, inNewWindow);
+    const { persona, inNewWindow, carry } = required(parseNewConversationArgs(args), "newConversation");
+    return newConversation(entry.window.id, persona, inNewWindow, carry);
   },
   openSession: (entry, args) => {
     const { sessionId, inNewWindow } = required(parseOpenSessionArgs(args), "openSession");
@@ -731,6 +858,18 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     entry.window.webContents.stopFindInPage("clearSelection");
     delete entry.findText;
   },
+  continueWithPersona: (entry, args) => {
+    const { sessionId, persona } = required(parseContinueWithPersonaArgs(args), "continueWithPersona");
+    return continueWithPersona(entry.window.id, sessionId, persona);
+  },
+  resolveCarryFailure: (entry, args) => {
+    const choice = required(parseCarryChoice(args), "resolveCarryFailure");
+    return carryOf(entry)?.resolveFailure(choice);
+  },
+  retryGreeting: (entry) => carryOf(entry)?.retryGreeting(),
+  prepareAttachment: (_entry, args) =>
+    attachmentStore.prepare(required(parsePrepareAttachmentArgs(args), "prepareAttachment")),
+  attachmentThumb: (_entry, args) => attachmentStore.thumbnail(required(parsePathArg(args), "attachmentThumb")),
 };
 
 function registerIpc(): void {
@@ -913,7 +1052,12 @@ async function boot(): Promise<void> {
 
 /** 모든 대화를 닫고, 옮기기 중이면 알린 뒤 끝날 때까지 기다리고 끝낸다 */
 async function shutdown(): Promise<void> {
-  await Promise.allSettled(chatEntries().map((entry) => entry.host.close()));
+  await Promise.allSettled(
+    chatEntries().map((entry) => {
+      cancelCarry(entry);
+      return entry.host.close();
+    }),
+  );
   if (services !== undefined) {
     await waitForMigrationBeforeExit(services.migration, (line) => {
       void dialog.showMessageBox({ message: line, buttons: ["확인"] });

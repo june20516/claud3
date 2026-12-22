@@ -108,8 +108,14 @@ function titleOf(entries: RecordEntry[]): string {
   if (explicit !== undefined) {
     return explicit;
   }
-  const firstUser = entries.find((entry) => entry.type === "user");
-  return firstUser?.type === "user" ? Array.from(firstUser.text).slice(0, TITLE_FALLBACK_CHARS).join("") : "";
+  // 앱이 넣은 입력(요약·인수인계 요청)은 사용자의 말이 아니다
+  const humanInputs = entries.filter(
+    (entry): entry is Extract<RecordEntry, { type: "user" }> => entry.type === "user" && entry.source === "human",
+  );
+  const withText = humanInputs.find((entry) => entry.text.trim() !== "");
+  if (withText !== undefined) return Array.from(withText.text).slice(0, TITLE_FALLBACK_CHARS).join("");
+  const imageCount = humanInputs.find((entry) => (entry.images?.length ?? 0) > 0)?.images?.length;
+  return imageCount === undefined ? "" : `그림 ${imageCount}장`;
 }
 
 export function createRecordStore(deps: RecordStoreDeps): RecordStore {

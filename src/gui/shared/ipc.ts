@@ -28,6 +28,8 @@ export interface WindowState {
   errorKind?: ScreenErrorKind;
   migrating: boolean;
   busy: boolean;
+  /** 지금 세션에 기록 파일이 있다(이어받을 것이 있다). 대화 창만 보낸다 */
+  hasRecord?: boolean;
 }
 
 export interface SessionCard {
@@ -39,6 +41,37 @@ export interface SessionCard {
   reason?: string;
   openInWindow?: number;
 }
+
+/** 그림 원본 하나의 크기 상한 */
+export const ATTACHMENT_MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+/** 저장하는 그림의 긴 변 상한(px) */
+export const ATTACHMENT_MAX_EDGE = 1568;
+/** 한 메시지에 싣는 그림 수 상한 */
+export const ATTACHMENT_MAX_PER_MESSAGE = 5;
+
+/** 화면이 붙인 그림을 main이 준비한 결과. 그림은 id로 보낸다 */
+export type AttachmentResult =
+  | { ok: true; kind: "image"; id: string; name: string; thumb: string }
+  | { ok: false; name: string; reason: string };
+
+/** 교체 중 보낸 말 하나. images는 저장된 그림 경로 */
+export interface ResentInput {
+  text: string;
+  /** 그림 파일 경로(그리기용) */
+  images?: string[];
+  /** 그 그림의 main 첨부 id. 이 턴이 실패하면 다시 보내기가 같은 id를 보낸다 */
+  imageIds?: string[];
+}
+
+/** 이어받기가 실패했을 때 사용자의 선택 */
+export type CarryChoice = "retry" | "fresh" | "cancel";
+
+/** 이어가기 진행 상태: 요약 중 → 넘기는 중, 실패하면 어느 단계였는지 */
+export type CarryState =
+  | { phase: "idle" }
+  | { phase: "summarizing" }
+  | { phase: "handoff"; toDisplayName: string }
+  | { phase: "failed"; kind: "summary" | "handoff" };
 
 export interface PersonaCard {
   name: string;
@@ -200,18 +233,24 @@ export type MainToRenderer =
    * 이전 세션 열기는 보내지 않는다(history가 대화를 갈아 끼운다).
    */
   | { channel: "conversation:reset" }
-  /** 교체 중 사용자가 보낸 말을 새 대화(비우기·history 뒤)에 사용자 줄로 다시 그린다 */
-  | { channel: "conversation:resent"; texts: string[] }
+  /** 교체 중 사용자가 보낸 말(그림은 저장된 경로)을 새 대화(비우기·history 뒤)에 사용자 줄로 다시 그린다 */
+  | { channel: "conversation:resent"; items: ResentInput[] }
   /** 도구 호출로 파일이 만들어졌다(생성물 목록을 다시 확인할 때) */
   | { channel: "tool:created"; toolUseId: string }
   /** 비용 요약(상태 줄·요약 블록) */
-  | { channel: "cost:summary"; cost: CostBrief };
+  | { channel: "cost:summary"; cost: CostBrief }
+  /** 이어가기 진행 줄·실패 시트 */
+  | { channel: "carry:state"; state: CarryState }
+  /** 인수인계를 마쳤다 → 화면에 구분선을 그린다 */
+  | { channel: "carry:handoffDone"; toDisplayName: string }
+  /** 새 인격의 첫 마디를 받지 못했다 → 화면에 다시 시도를 보인다 */
+  | { channel: "greeting:failed" };
 
 export interface AppApi {
   on(listener: (message: MainToRenderer) => void): () => void;
   /** 화면이 구독을 마쳤다 → main이 상태·기다리던 요청을 다시 보낸다 */
   ready(): Promise<void>;
-  send(text: string, files: string[]): Promise<void>;
+  send(text: string, files: string[], imageIds: string[]): Promise<void>;
   interrupt(): Promise<void>;
   compact(instruction?: string): Promise<void>;
   setMode(mode: PermissionMode): Promise<void>;
@@ -222,7 +261,15 @@ export interface AppApi {
   answerQuestion(id: number, answers: UserQuestionAnswers | undefined): Promise<void>;
   listSessions(): Promise<SessionCard[]>;
   listPersonas(): Promise<PersonaCard[]>;
-  newConversation(persona: string, inNewWindow: boolean): Promise<void>;
+  /** carry면 지금 대화를 이어받는다 */
+  newConversation(persona: string, inNewWindow: boolean, carry: boolean): Promise<void>;
+  /** 이전 세션을 다른 인격과 이어간다 */
+  continueWithPersona(sessionId: string, persona: string): Promise<void>;
+  resolveCarryFailure(choice: CarryChoice): Promise<void>;
+  retryGreeting(): Promise<void>;
+  prepareAttachment(input: { name?: string; bytes: Uint8Array }): Promise<AttachmentResult>;
+  /** 저장해 둔 그림의 data URL. 저장 폴더 밖이거나 읽지 못하면 undefined */
+  attachmentThumb(path: string): Promise<string | undefined>;
   openSession(sessionId: string, inNewWindow: boolean): Promise<void>;
   readHistory(): Promise<string[]>;
   appendHistory(line: string): Promise<void>;
@@ -254,6 +301,8 @@ export const INVOKE_CHANNELS = [
   "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
   "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
   "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
+  "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment",
+  "attachmentThumb",
 ] as const satisfies readonly InvokeName[];
 
 /** invoke 채널 이름은 `app:<메서드 이름>` */
@@ -267,6 +316,30 @@ export const MAIN_CHANNEL = "app:message";
 const UI_OPEN_TARGETS: readonly string[] = [
   "sessionSheet", "newConversation", "newWindow", "compact", "find", "focusInput", "togglePersonaPanel", "toggleSidePanel",
 ];
+
+function isResentInput(value: unknown): value is ResentInput {
+  if (!isRecord(value) || typeof value.text !== "string") return false;
+  return isOptionalStrings(value.images) && isOptionalStrings(value.imageIds);
+}
+
+function isOptionalStrings(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every((item) => typeof item === "string"));
+}
+
+function isCarryState(value: unknown): value is CarryState {
+  if (!isRecord(value)) return false;
+  switch (value.phase) {
+    case "idle":
+    case "summarizing":
+      return true;
+    case "handoff":
+      return typeof value.toDisplayName === "string";
+    case "failed":
+      return value.kind === "summary" || value.kind === "handoff";
+    default:
+      return false;
+  }
+}
 
 /**
  * 계약의 메시지인지 얕게 판단한다: channel이 계약의 것이고, 그 채널의 필수 필드가 있고
@@ -312,7 +385,7 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
     case "conversation:reset":
       return true;
     case "conversation:resent":
-      return Array.isArray(value.texts) && value.texts.every((text) => typeof text === "string");
+      return Array.isArray(value.items) && value.items.every(isResentInput);
     case "tool:created":
       return typeof value.toolUseId === "string";
     case "cost:summary":
@@ -322,6 +395,12 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
         typeof value.cost.todayUsd === "number" &&
         typeof value.cost.remainingUsd === "number"
       );
+    case "carry:state":
+      return isCarryState(value.state);
+    case "carry:handoffDone":
+      return typeof value.toDisplayName === "string";
+    case "greeting:failed":
+      return true;
     default:
       return false;
   }

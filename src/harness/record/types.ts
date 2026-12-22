@@ -1,5 +1,7 @@
+import { parseCarryOver, type CarryOver } from "../carryOver.js";
 import { isRecord } from "../guards.js";
 import type { TokenUsage } from "../events.js";
+import type { InjectedTag } from "../runner.js";
 
 /** 세션 기록 항목 타입 (spec 8절). SDK 타입을 import하지 않는다. */
 
@@ -16,6 +18,8 @@ export interface RecordHeader {
   /** `state`는 실행기가 정하는 값이라 하네스는 해석하지 않는다 */
   runner: { id: string; state?: unknown };
   migratedFrom?: "claude-sdk";
+  /** 이전 세션에서 이어받은 글. 다시 열 때 같은 문단을 넣는다 */
+  carryOver?: CarryOver;
 }
 
 interface EntryBase {
@@ -30,7 +34,8 @@ interface EntryBase {
 
 export type RecordEntry =
   | { type: "runner_state"; state: unknown }
-  | ({ type: "user"; text: string; source: "human" | "injected" } & EntryBase)
+  /** images: 저장한 복사본 경로 */
+  | ({ type: "user"; text: string; source: "human" | "injected"; images?: string[]; tag?: InjectedTag } & EntryBase)
   | ({ type: "assistant"; text: string; agentId?: string } & EntryBase)
   | ({ type: "tool_call"; toolUseId: string; name: string; input: unknown; agentId?: string } & EntryBase)
   | ({ type: "tool_result"; toolUseId: string; isError: boolean; text: string; agentId?: string } & EntryBase)
@@ -42,6 +47,8 @@ export type RecordEntry =
       costUsd: number;
       isError: boolean;
     } & EntryBase)
+  /** 이 세션을 다른 인격에게 넘겼다 */
+  | ({ type: "handoff_out"; toPersona: string; toDisplayName?: string; toSessionId?: string } & EntryBase)
   | { type: "title"; title: string };
 
 /** 프로젝트 키: cwd의 영숫자가 아닌 글자를 `-`로 (SDK와 같은 방식) */
@@ -62,9 +69,20 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || isString(value);
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(isString);
+}
+
 /** 없거나(undefined) 문자열 배열이면 true */
 function isOptionalStringArray(value: unknown): boolean {
-  return value === undefined || (Array.isArray(value) && value.every(isString));
+  return value === undefined || isStringArray(value);
+}
+
+/** 값 목록은 InjectedTag 타입 하나에서 온다. 타입에 값이 늘거나 줄면 여기서 컴파일 오류가 난다 */
+const INJECTED_TAGS: Record<InjectedTag, true> = { carrySummary: true, handoff: true, greeting: true };
+
+function isInjectedTag(value: unknown): value is InjectedTag {
+  return typeof value === "string" && Object.hasOwn(INJECTED_TAGS, value);
 }
 
 function isUsage(value: unknown): value is TokenUsage {
@@ -91,7 +109,23 @@ function parseHeader(value: Record<string, unknown>): RecordHeader | undefined {
   ) {
     return undefined;
   }
-  return value as unknown as RecordHeader;
+  // 깨진 carryOver는 그 필드만 버린다
+  const { carryOver, ...header } = value;
+  const parsed = parseCarryOver(carryOver);
+  return { ...header, ...(parsed ? { carryOver: parsed } : {}) } as unknown as RecordHeader;
+}
+
+/** 틀린 images·tag는 그 필드만 버리고 항목은 살린다 */
+function parseUserEntry(value: Record<string, unknown>): RecordEntry | undefined {
+  if (!isString(value.text) || (value.source !== "human" && value.source !== "injected")) {
+    return undefined;
+  }
+  const { images, tag, ...entry } = value;
+  return {
+    ...entry,
+    ...(isStringArray(images) ? { images } : {}),
+    ...(isInjectedTag(tag) ? { tag } : {}),
+  } as unknown as RecordEntry;
 }
 
 function parseEntry(value: Record<string, unknown>): RecordEntry | undefined {
@@ -106,9 +140,7 @@ function parseEntry(value: Record<string, unknown>): RecordEntry | undefined {
   }
   switch (value.type) {
     case "user":
-      return isString(value.text) && (value.source === "human" || value.source === "injected")
-        ? (value as unknown as RecordEntry)
-        : undefined;
+      return parseUserEntry(value);
     case "assistant":
       return isString(value.text) ? (value as unknown as RecordEntry) : undefined;
     case "tool_call":
@@ -127,6 +159,10 @@ function parseEntry(value: Record<string, unknown>): RecordEntry | undefined {
         : undefined;
     case "turn_end":
       return isString(value.model) && isUsage(value.usage) && isNumber(value.costUsd) && typeof value.isError === "boolean"
+        ? (value as unknown as RecordEntry)
+        : undefined;
+    case "handoff_out":
+      return isString(value.toPersona) && isOptionalString(value.toDisplayName) && isOptionalString(value.toSessionId)
         ? (value as unknown as RecordEntry)
         : undefined;
     default:

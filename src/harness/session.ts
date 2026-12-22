@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { carryOverSection, type CarryOver } from "./carryOver.js";
 import { emptyHarnessConfig, type ResolvedHarnessConfig } from "./config/resolve.js";
 import { DEFAULT_RULEBOOK_NAMES } from "./config/rulebook.js";
 import { skillsSection } from "./config/skills.js";
@@ -25,7 +26,16 @@ import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
 import type { RecordStore, RecordWriter, SessionRecord } from "./record/store.js";
 import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./record/types.js";
-import type { ModelOption, Runner, RunnerConfig, RunnerSession, RunnerState } from "./runner.js";
+import type {
+  InjectedTag,
+  InputImage,
+  ModelOption,
+  Runner,
+  RunnerConfig,
+  RunnerSession,
+  RunnerState,
+  UserInput,
+} from "./runner.js";
 import {
   createAskUserTool,
   createSubmitPlanTool,
@@ -90,7 +100,13 @@ export const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
 export const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
 export const OTHER_RUNNER_MESSAGE = "이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요";
 export const RECORD_NOT_FOUND_MESSAGE = "이전 대화를 찾지 못했어요";
+export const CARRY_WITH_RESUME_MESSAGE = "이어받은 글과 이전 세션을 함께 열 수 없습니다";
 export const PENDING_CANCELLED_MESSAGE = "재연결로 대기 중 입력이 취소되었습니다";
+/** 앱이 넣는 턴(`runInjectedTurn`)의 도구를 막는 사유 */
+export const INJECTED_TOOLS_BLOCKED_MESSAGE = "이 요청에서는 도구를 쓰지 않습니다. 글로만 답해 주세요";
+export const INJECTED_TURN_FAILED_MESSAGE = "요청한 턴을 마치지 못했습니다";
+export const INJECTED_TURN_EMPTY_MESSAGE = "응답 글이 비어 있습니다";
+export const NOT_CONNECTED_MESSAGE = "아직 연결되지 않았습니다";
 /** 교체된 옛 연결이 다시 연결하려 할 때 */
 const STALE_CONNECTION_MESSAGE = "교체된 연결이라 다시 열지 않습니다";
 export const QUESTION_UNSUPPORTED_MESSAGE = "이 화면에서는 질문에 답할 수 없습니다";
@@ -128,6 +144,15 @@ export function invalidRuleWarning(rule: string): string {
   return `권한 규칙 ${rule}을 읽지 못해 무시했습니다: 형식이 맞지 않습니다`;
 }
 
+/** 새 세션을 여는 `start`·`replace` 옵션 */
+export interface NewSessionOptions {
+  carryOver?: CarryOver;
+}
+
+function assertNotResumingWithCarryOver(resume: string | undefined, options: NewSessionOptions): void {
+  if (resume !== undefined && options.carryOver !== undefined) throw new Error(CARRY_WITH_RESUME_MESSAGE);
+}
+
 function withAgent<T extends object>(entry: T, agentId: string | undefined): T & { agentId?: string } {
   return agentId === undefined ? entry : { ...entry, agentId };
 }
@@ -152,6 +177,16 @@ interface RecordTarget {
   header: RecordHeader;
   /** 이어가기면 이미 있는 파일 뒤에 붙인다 */
   reopen: boolean;
+}
+
+/** 앱이 넣어 지금 돌고 있는 턴 */
+interface InjectedTurn {
+  blockTools: boolean;
+  /** 본 대화 응답 글 */
+  text: string;
+  interrupted: boolean;
+  resolve: (text: string) => void;
+  reject: (error: Error) => void;
 }
 
 export class HarnessSession {
@@ -188,6 +223,8 @@ export class HarnessSession {
   private writer: RecordWriter | undefined;
   /** 지금 세션의 기록 파일이 있는지(첫 항목을 썼거나 이어가기로 열었음) */
   private recordExists = false;
+  /** 지금 세션이 이어받은 글. 새 세션이면 받은 값, 다시 연 세션이면 기록 머리 값 */
+  private carryOver: CarryOver | undefined;
   /** start·replace마다 늘린다. 기다리는 동안 더 나중의 교체가 시작되면 앞의 것은 연결을 열지 않는다 */
   private generation = 0;
   private recordWarned = false;
@@ -197,7 +234,10 @@ export class HarnessSession {
   private hasTitle = false;
   private busy = false;
   private closed = false;
-  private readonly pendingInputs: string[] = [];
+  /** replace가 옮겨 갈 기록을 읽기 시작해 새 연결을 열기까지. 그동안의 입력은 옛 연결에 보내지 않고 보관한다(D12) */
+  private replacing = false;
+  private readonly pendingInputs: UserInput[] = [];
+  private injectedTurn: InjectedTurn | undefined;
   /** 소속(agentId, 본 대화는 "")별로 모으는 중인 글 */
   private readonly textBuffers = new Map<string, string>();
   /** 이번 턴에 마지막으로 기록한 본 대화 글. Stop 훅 입력에 실행기 값이 없을 때 쓴다 */
@@ -221,6 +261,8 @@ export class HarnessSession {
     // 실행기는 open 때 시간 제한을 한 번 읽으므로 처리기 등록은 여기서 끝낸다.
     // 처리기는 연결마다 바뀌는 구성(this.config 등)을 부를 때마다 읽는다.
     this.hooks = createHookDispatcher(deps.onWarning);
+    // 맨 앞이어야 다른 처리기의 막는 사유보다 이 사유가 남는다.
+    this.hooks.add(this.injectedTurnHooks());
     this.hooks.add(this.planModeHooks());
     this.hooks.add(this.permissionRuleHooks());
     this.hooks.add(this.userHooks.handlers);
@@ -291,12 +333,21 @@ export class HarnessSession {
     return this.busy;
   }
 
+  /** 지금 세션이 이어받은 글(새 세션이면 받은 값, 다시 연 세션이면 기록 머리 값) */
+  get currentCarryOver(): CarryOver | undefined {
+    return this.carryOver;
+  }
+
   onEvent(listener: (event: HarnessEvent) => void): void {
     this.listeners.push(listener);
   }
 
-  /** resume이 있으면 그 기록으로 열고, 이어갈 수 없으면 error를 내고 새 대화로 연다 */
-  async start(resume?: string): Promise<void> {
+  /**
+   * resume이 있으면 그 기록으로 열고, 이어갈 수 없으면 error를 내고 새 대화로 연다.
+   * carryOver는 새 대화에만 줄 수 있고, resume과 함께 주면 던진다
+   */
+  async start(resume?: string, options: NewSessionOptions = {}): Promise<void> {
+    assertNotResumingWithCarryOver(resume, options);
     if (this.closed || this.connection !== undefined) return;
     const generation = ++this.generation;
     const superseded = (): boolean => this.closed || generation !== this.generation;
@@ -308,23 +359,50 @@ export class HarnessSession {
     const config = await this.loadConfig();
     if (superseded()) return;
     if (record !== undefined) this.connectResumed(record, config);
-    else this.connect(undefined, config);
+    else this.connectNew(this.currentSessionId, options.carryOver, config);
   }
 
-  /** 턴 중이거나 연결이 아직 없으면(시작 전·교체 중) 보관했다가 보낸다 */
-  send(text: string): void {
-    if (this.closed || text.trim() === "") return;
-    if (this.busy || this.connection === undefined) {
-      this.pendingInputs.push(text);
+  /** 턴 중이거나 연결이 아직 없으면(시작 전·교체 중) 보관했다가 보낸다. 글이 비어도 그림이 있으면 보낸다 */
+  send(text: string, images: InputImage[] = []): void {
+    if (this.closed || (text.trim() === "" && images.length === 0)) return;
+    const input: UserInput = { text, source: "human", ...(images.length === 0 ? {} : { images }) };
+    if (this.busy || this.replacing || this.connection === undefined) {
+      this.pendingInputs.push(input);
       return;
     }
-    this.deliver(text);
+    this.deliver(input);
+  }
+
+  /**
+   * 앱이 넣는 입력으로 턴 하나를 돌리고 본 대화의 응답 글을 돌려준다. blockTools면 그 턴의 도구를 모두 막는다.
+   * 턴이 실패·중단·끊김으로 끝나거나 세션이 닫히거나 글이 비면 reject한다. 연결이 없으면 보관하지 않고 바로 reject한다
+   */
+  async runInjectedTurn(text: string, options: { tag: InjectedTag; blockTools: boolean }): Promise<string> {
+    if (this.closed) throw new Error(CLOSED_MESSAGE);
+    if (this.replacing || this.connection === undefined) throw new Error(NOT_CONNECTED_MESSAGE);
+    if (this.busy) throw new Error(BUSY_MESSAGE);
+    return new Promise((resolve, reject) => {
+      this.injectedTurn = { blockTools: options.blockTools, text: "", interrupted: false, resolve, reject };
+      this.deliver({ text, source: "injected", tag: options.tag });
+    });
+  }
+
+  /**
+   * 이 세션을 다른 인격에게 넘긴 것을 기록하고 쓰기를 기다린다. 기록 파일이 없는 세션은 남기지 않는다.
+   * 교체 중이거나 연결이 없으면 쓰지 않는다(옛 기록 파일을 다시 열어 새 세션 항목이 섞이지 않게)
+   */
+  async recordHandoffOut(entry: { toPersona: string; toDisplayName?: string; toSessionId?: string }): Promise<void> {
+    if (this.closed || this.replacing || this.connection === undefined || !this.recordExists) return;
+    this.record({ type: "handoff_out", id: randomUUID(), at: now(), ...entry });
+    await this.writer?.flush();
   }
 
   async interrupt(): Promise<void> {
     const runnerSession = this.connection?.runnerSession;
     if (!this.busy || runnerSession === undefined) return;
     this.pendingInputs.length = 0;
+    // 중단한 턴의 turn_end가 오류가 아닐 수 있어 따로 표시한다.
+    if (this.injectedTurn !== undefined) this.injectedTurn.interrupted = true;
     try {
       await runnerSession.interrupt();
     } catch (error) {
@@ -368,16 +446,25 @@ export class HarnessSession {
   /**
    * resume이 없으면 새 대화, 있으면 그 기록으로 옮긴다. 옮겼으면 true.
    * 이어갈 수 없으면 error를 내고 지금 세션을 두며 false. 기다리는 동안 더 나중의 교체가 시작되었어도 false.
+   * carryOver는 새 대화에만 줄 수 있고, resume과 함께 주면 던진다.
    */
-  async replace(resume?: string): Promise<boolean> {
+  async replace(resume?: string, options: NewSessionOptions = {}): Promise<boolean> {
+    assertNotResumingWithCarryOver(resume, options);
     if (this.closed) throw new Error(CLOSED_MESSAGE);
     if (this.busy) throw new Error(BUSY_MESSAGE);
     const generation = ++this.generation;
     const superseded = (): boolean => this.closed || generation !== this.generation;
     let record: SessionRecord | undefined;
     if (resume !== undefined) {
+      this.replacing = true;
       record = await this.openResumable(resume);
-      if (record === undefined || superseded()) return false;
+      // 더 나중의 교체가 시작되었으면 replacing은 그쪽이 끈다.
+      if (superseded()) return false;
+      if (record === undefined) {
+        this.replacing = false;
+        this.deliverNextPending();
+        return false;
+      }
     }
     await this.disconnect();
     // 옛 연결을 닫는 동안 close되었거나 다른 교체가 시작되었으면 새 연결을 열지 않는다(실행기 하위 프로세스가 남지 않게).
@@ -387,12 +474,10 @@ export class HarnessSession {
     if (superseded()) return false;
     this.accumulatedCostUsd = 0;
     if (record === undefined) {
-      this.currentSessionId = this.newSessionId();
-      this.recordTarget = { header: this.newHeader(this.currentSessionId), reopen: false };
       this.recordExists = false;
       this.hasTitle = false;
       this.lastMainText = undefined;
-      this.connect(undefined, config);
+      this.connectNew(this.newSessionId(), options.carryOver, config);
     } else {
       this.connectResumed(record, config);
     }
@@ -405,6 +490,7 @@ export class HarnessSession {
     this.pendingInputs.length = 0;
     this.preToolUses.clear();
     this.busy = false;
+    this.takeInjectedTurn()?.reject(new Error(INJECTED_TURN_FAILED_MESSAGE));
     await this.disconnect();
     // 실행기를 닫으며 SessionEnd 훅까지 처리한 뒤, 남은 사용자 훅 프로세스(async 포함)를 끝낸다.
     await this.userHooks.close();
@@ -426,6 +512,7 @@ export class HarnessSession {
       runner: { id: this.deps.runner.id },
     };
     if (this.deps.persona !== undefined) header.persona = this.deps.persona;
+    if (this.carryOver !== undefined) header.carryOver = this.carryOver;
     return header;
   }
 
@@ -435,9 +522,10 @@ export class HarnessSession {
     return this.connection.runnerSession;
   }
 
+  /** 턴 중이거나 교체가 옮길 기록을 읽는 중이면 바쁨 */
   private requireIdleConnection(): RunnerSession {
     const runnerSession = this.requireConnection();
-    if (this.busy) throw new Error(BUSY_MESSAGE);
+    if (this.busy || this.replacing) throw new Error(BUSY_MESSAGE);
     return runnerSession;
   }
 
@@ -461,13 +549,32 @@ export class HarnessSession {
     return record;
   }
 
+  /** 새 대화로 연다. 기록 머리는 첫 항목 때 쓴다 */
+  private connectNew(sessionId: string, carryOver: CarryOver | undefined, config: ResolvedHarnessConfig): void {
+    if (this.closed) return;
+    this.currentSessionId = sessionId;
+    this.carryOver = carryOver;
+    this.recordTarget = { header: this.newHeader(sessionId), reopen: false };
+    this.connect(undefined, config);
+  }
+
+  private emitCarryOver(): void {
+    // 리스너가 앞 이벤트를 받고 동기로 close했을 수 있다.
+    if (this.closed || this.carryOver === undefined) return;
+    this.emit({ type: "carry_over", carryOver: this.carryOver });
+  }
+
   private connectResumed(record: SessionRecord, config: ResolvedHarnessConfig): void {
     if (this.closed) return;
     this.currentSessionId = record.header.sessionId;
     this.recordTarget = { header: record.header, reopen: true };
     this.recordExists = true;
-    this.hasTitle = record.title !== undefined || record.entries.some((entry) => entry.type === "user");
+    this.hasTitle =
+      record.title !== undefined ||
+      record.entries.some((entry) => entry.type === "user" && entry.source === "human" && entry.text.trim() !== "");
+    this.carryOver = record.header.carryOver;
     this.emit({ type: "history", entries: record.entries });
+    this.emitCarryOver();
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState }, config);
   }
 
@@ -581,7 +688,10 @@ export class HarnessSession {
     });
     const connection: Connection = { runnerSession, hooksAbort };
     this.connection = connection;
+    this.replacing = false;
     void this.consume(connection);
+    // 새 대화의 carry_over는 보관한 입력보다 먼저 낸다. 다시 연 대화는 history 뒤에 이미 냈다.
+    if (resume === undefined) this.emitCarryOver();
     this.deliverNextPending();
   }
 
@@ -607,9 +717,10 @@ export class HarnessSession {
     await writer?.flush();
   }
 
-  /** 지금 구성으로 실행기 구성을 만든다. 시스템 append는 룰북 → 스킬 목록 → 인격 소개(빈 것은 뺌) */
+  /** 지금 구성으로 실행기 구성을 만든다. 시스템 append는 룰북 → 스킬 목록 → 인격 소개 → 이어받은 대화(빈 것은 뺌) */
   private buildConfig(): RunnerConfig {
-    const systemAppend = [this.config.rulebook.text, skillsSection(this.config.skills), this.deps.personaAppend]
+    const carried = this.carryOver === undefined ? "" : carryOverSection(this.carryOver);
+    const systemAppend = [this.config.rulebook.text, skillsSection(this.config.skills), this.deps.personaAppend, carried]
       .filter((part) => part.trim() !== "")
       .join("\n\n");
     const tools = [
@@ -648,6 +759,15 @@ export class HarnessSession {
     return {
       ...createAskUserTool(async () => undefined),
       handler: async () => ({ text: QUESTION_UNSUPPORTED_MESSAGE, isError: true }),
+    };
+  }
+
+  /** 도구를 막기로 한 앱의 턴 동안만 모든 도구를 막는다 */
+  private injectedTurnHooks(): HookHandlers {
+    return {
+      PreToolUse: {
+        run: async () => (this.injectedTurn?.blockTools === true ? { block: { reason: INJECTED_TOOLS_BLOCKED_MESSAGE } } : {}),
+      },
     };
   }
 
@@ -698,20 +818,24 @@ export class HarnessSession {
     };
   }
 
-  private deliver(text: string): void {
+  private deliver(input: UserInput): void {
     const runnerSession = this.connection?.runnerSession;
     if (runnerSession === undefined) return;
     this.busy = true;
     // Stop 보충 글이 앞 턴의 글이 되지 않게 턴마다 비운다.
     this.lastMainText = undefined;
     const entryId = randomUUID();
-    this.record({ type: "user", id: entryId, at: now(), text, source: "human" });
-    if (!this.hasTitle) {
+    const { text, source } = input;
+    const images = input.images === undefined ? {} : { images: input.images.map((image) => image.path) };
+    const tag = input.tag === undefined ? {} : { tag: input.tag };
+    this.record({ type: "user", id: entryId, at: now(), text, source, ...images, ...tag });
+    // 앱이 넣은 글은 제목이 아니고, 그림만 보낸 입력은 제목이 될 글이 없다.
+    if (!this.hasTitle && source === "human" && text.trim() !== "") {
       this.hasTitle = true;
       this.record({ type: "title", title: titleOf(text) });
     }
-    this.emit({ type: "input", entryId, text, source: "human" });
-    runnerSession.send({ text, source: "human" });
+    this.emit({ type: "input", entryId, text, source, ...images });
+    runnerSession.send(input);
   }
 
   private async consume(connection: Connection): Promise<void> {
@@ -731,6 +855,7 @@ export class HarnessSession {
     switch (event.type) {
       case "text_delta":
         this.appendText(event.agentId, event.text);
+        if (event.agentId === undefined && this.injectedTurn !== undefined) this.injectedTurn.text += event.text;
         this.emit(event);
         return;
       case "tool_start":
@@ -826,6 +951,8 @@ export class HarnessSession {
       isError: event.isError,
     });
     this.busy = false;
+    // 다음 입력을 보내기 전에 끝내야 그 턴의 도구를 막거나 글을 섞지 않는다.
+    this.settleInjectedTurn(event.isError, event.errorMessage);
     this.emit({
       type: "turn_result",
       usage: event.usage,
@@ -853,6 +980,22 @@ export class HarnessSession {
     if (!this.busy && !this.closed) {
       this.fireHook({ ...this.hookCommon(), point: "Notification", message: IDLE_PROMPT_MESSAGE, notificationType: "idle_prompt" });
     }
+  }
+
+  private takeInjectedTurn(): InjectedTurn | undefined {
+    const turn = this.injectedTurn;
+    this.injectedTurn = undefined;
+    return turn;
+  }
+
+  /** 오류 턴의 원인 문구가 있으면 실패 사유에 붙인다 */
+  private settleInjectedTurn(isError: boolean, errorMessage: string | undefined): void {
+    const turn = this.takeInjectedTurn();
+    if (turn === undefined) return;
+    if (isError && errorMessage !== undefined) turn.reject(new Error(`${INJECTED_TURN_FAILED_MESSAGE}: ${errorMessage}`));
+    else if (isError || turn.interrupted) turn.reject(new Error(INJECTED_TURN_FAILED_MESSAGE));
+    else if (turn.text.trim() === "") turn.reject(new Error(INJECTED_TURN_EMPTY_MESSAGE));
+    else turn.resolve(turn.text);
   }
 
   /** PreToolUse 합친 결과의 ask(R32)와 서브에이전트 소속(R33)을 그 호출이 끝날 때까지 기억한다 */
@@ -934,7 +1077,9 @@ export class HarnessSession {
     await this.writer?.flush();
   }
 
+  /** 보낼 연결이 없으면 꺼내지 않고 둔다 */
   private deliverNextPending(): void {
+    if (this.replacing || this.connection === undefined) return;
     const next = this.pendingInputs.shift();
     if (next !== undefined) this.deliver(next);
   }

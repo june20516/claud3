@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { isVisibleEntry, userText } from "../src/historyFilter.js";
+import { isVisibleEntry, userText, visibleEntries } from "../src/historyFilter.js";
 import type { RecordEntry } from "../src/harness/record/types.js";
 
 const base = { id: "e1", at: "2026-01-01T00:00:00.000Z" };
@@ -33,6 +33,29 @@ describe("isVisibleEntry", () => {
 
   it("compact 항목은 숨긴다", () => {
     expect(isVisibleEntry(compactEntry())).toBe(false);
+  });
+});
+
+describe("visibleEntries", () => {
+  const human = (id: string): RecordEntry => ({ ...base, id, type: "user", text: id, source: "human" });
+  const injected = (id: string, tag: "carrySummary" | "handoff"): RecordEntry => ({ ...base, id, type: "user", text: id, source: "injected", tag });
+  const reply = (id: string): RecordEntry => ({ ...base, id, type: "assistant", text: id });
+  const call: RecordEntry = { ...base, id: "call", type: "tool_call", toolUseId: "t1", name: "Read", input: {} };
+  const result: RecordEntry = { ...base, id: "result", type: "tool_result", toolUseId: "t1", isError: false, text: "본문" };
+  const handoffOut: RecordEntry = { ...base, id: "out", type: "handoff_out", toPersona: "yuri" };
+  const ids = (entries: RecordEntry[]) => visibleEntries(entries).map((entry) => ("id" in entry ? entry.id : entry.type));
+
+  it("숨은 요약 턴은 다음 user 항목 전까지 뺀다", () => {
+    const entries = [human("h1"), reply("r1"), injected("s", "carrySummary"), reply("요약"), call, result, human("h2"), reply("r2")];
+    expect(ids(entries)).toEqual(["h1", "r1", "h2", "r2"]);
+  });
+
+  it("인수인계 턴의 응답은 남긴다", () => {
+    expect(ids([injected("s", "handoff"), reply("인수인계")])).toEqual(["인수인계"]);
+  });
+
+  it("handoff_out은 남긴다", () => {
+    expect(ids([human("h1"), handoffOut])).toEqual(["h1", "out"]);
   });
 });
 

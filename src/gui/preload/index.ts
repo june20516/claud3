@@ -13,7 +13,7 @@ const api: AppApi = {
     };
   },
   ready: () => ipcRenderer.invoke(invokeChannel("ready")),
-  send: (text, files) => ipcRenderer.invoke(invokeChannel("send"), text, files),
+  send: (text, files, imageIds) => ipcRenderer.invoke(invokeChannel("send"), text, files, imageIds),
   interrupt: () => ipcRenderer.invoke(invokeChannel("interrupt")),
   compact: (instruction) => ipcRenderer.invoke(invokeChannel("compact"), instruction),
   setMode: (mode) => ipcRenderer.invoke(invokeChannel("setMode"), mode),
@@ -24,7 +24,14 @@ const api: AppApi = {
   answerQuestion: (id, answers) => ipcRenderer.invoke(invokeChannel("answerQuestion"), id, answers),
   listSessions: () => ipcRenderer.invoke(invokeChannel("listSessions")),
   listPersonas: () => ipcRenderer.invoke(invokeChannel("listPersonas")),
-  newConversation: (persona, inNewWindow) => ipcRenderer.invoke(invokeChannel("newConversation"), persona, inNewWindow),
+  newConversation: (persona, inNewWindow, carry) =>
+    ipcRenderer.invoke(invokeChannel("newConversation"), persona, inNewWindow, carry),
+  continueWithPersona: (sessionId, persona) =>
+    ipcRenderer.invoke(invokeChannel("continueWithPersona"), sessionId, persona),
+  resolveCarryFailure: (choice) => ipcRenderer.invoke(invokeChannel("resolveCarryFailure"), choice),
+  retryGreeting: () => ipcRenderer.invoke(invokeChannel("retryGreeting")),
+  prepareAttachment: (input) => ipcRenderer.invoke(invokeChannel("prepareAttachment"), input),
+  attachmentThumb: (path) => ipcRenderer.invoke(invokeChannel("attachmentThumb"), path),
   openSession: (sessionId, inNewWindow) => ipcRenderer.invoke(invokeChannel("openSession"), sessionId, inNewWindow),
   readHistory: () => ipcRenderer.invoke(invokeChannel("readHistory")),
   appendHistory: (line) => ipcRenderer.invoke(invokeChannel("appendHistory"), line),

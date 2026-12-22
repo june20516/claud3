@@ -14,18 +14,19 @@ export interface HostStartParams {
 
 /**
  * 시작하고, 인격을 열지 못했거나 시작이 던지면 인격 잠금을 놓는다(spec 12절). 다른 창이 그 인격을 열 수 있다.
- * 그사이 같은 창에서 인격을 바꿨으면 새 호스트의 잠금이므로 둔다
+ * 그사이 같은 창에서 인격을 바꿨으면 새 호스트의 잠금이므로 둔다. 대화를 열었으면 true
  */
-export async function runHostStart(params: HostStartParams): Promise<void> {
-  let threw = false;
+export async function runHostStart(params: HostStartParams): Promise<boolean> {
+  let failed = false;
   try {
     await params.start();
   } catch (error) {
-    threw = true;
+    failed = true;
     params.notifyError(error);
   } finally {
     try {
-      if ((threw || params.openFailed()) && params.isCurrent()) params.releasePersona();
+      failed ||= params.openFailed();
+      if (failed && params.isCurrent()) params.releasePersona();
     } catch (error) {
       // 잠금을 못 풀어도 세션 맞추기는 한다
       params.notifyError(error);
@@ -37,4 +38,5 @@ export async function runHostStart(params: HostStartParams): Promise<void> {
       params.notifyError(error);
     }
   }
+  return !failed;
 }

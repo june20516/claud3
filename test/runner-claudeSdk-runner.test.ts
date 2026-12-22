@@ -9,13 +9,20 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import type { PermissionMode, RunnerEvent } from "../src/harness/events.js";
-import type { RunnerCallbacks, RunnerConfig, RunnerOpenParams, RunnerState } from "../src/harness/runner.js";
+import type { InputImage, RunnerCallbacks, RunnerConfig, RunnerOpenParams, RunnerState } from "../src/harness/runner.js";
 import type { HarnessTool } from "../src/harness/tools.js";
-import { createClaudeSdkRunner, type QueryFn } from "../src/runner/claudeSdk/runner.js";
+import {
+  IMAGE_READ_FAILED_PREFIX,
+  createClaudeSdkRunner,
+  toUserMessage,
+  type ClaudeSdkRunnerDeps,
+  type QueryFn,
+} from "../src/runner/claudeSdk/runner.js";
 
 interface FakeCall {
   options: Options;
   prompts: string[];
+  contents: SDKUserMessage["message"]["content"][];
   interrupt: Mock<() => Promise<void>>;
   setModel: Mock<(model?: string) => Promise<void>>;
   supportedModels: Mock<() => Promise<ModelInfo[]>>;
@@ -106,6 +113,7 @@ class FakeSdk {
     const call: FakeCall = {
       options,
       prompts: [],
+      contents: [],
       interrupt: vi.fn(async () => {}),
       setModel: vi.fn(async (next?: string) => {
         model = next ?? "m";
@@ -117,7 +125,8 @@ class FakeSdk {
     const sdk = this;
     async function* run(): AsyncGenerator<SDKMessage, void> {
       for await (const message of prompt) {
-        call.prompts.push(String((message as SDKUserMessage).message.content));
+        call.prompts.push(String(message.message.content));
+        call.contents.push(message.message.content);
         if (sdk.throwOnNextInput) {
           const error = sdk.throwOnNextInput;
           sdk.throwOnNextInput = undefined;
@@ -168,6 +177,7 @@ interface SetupOptions {
   resume?: RunnerState;
   model?: string;
   callbacks?: Partial<RunnerCallbacks>;
+  readFile?: ClaudeSdkRunnerDeps["readFile"];
 }
 
 function setup(options: SetupOptions = {}) {
@@ -177,6 +187,7 @@ function setup(options: SetupOptions = {}) {
   const hook = vi.fn<RunnerCallbacks["hook"]>(async () => ({}));
   const runner = createClaudeSdkRunner({
     queryFn: sdk.queryFn,
+    ...(options.readFile === undefined ? {} : { readFile: options.readFile }),
     baseOptions: options.baseOptions ?? {
       cwd: "/base",
       settingSources: ["user", "project", "local"],
@@ -959,5 +970,133 @@ describe("createClaudeSdkRunner", () => {
       expect(sdk.last.prompts).toEqual([]);
       expect(sdk.calls).toHaveLength(1);
     });
+  });
+});
+
+const PNG: InputImage = { path: "/att/a.png", mediaType: "image/png" };
+const JPEG: InputImage = { path: "/att/b.jpg", mediaType: "image/jpeg" };
+
+/** 경로를 그대로 파일 내용으로 돌려준다 */
+const readPath = async (path: string): Promise<Buffer> => Buffer.from(path);
+
+function imageBlock(image: InputImage) {
+  const data = Buffer.from(image.path).toString("base64");
+  return { type: "image", source: { type: "base64", media_type: image.mediaType, data } };
+}
+
+describe("그림 입력", () => {
+  it("그림 블록을 순서대로 넣고 글 블록을 마지막에 둔다", async () => {
+    const message = await toUserMessage({ text: "이거 봐", source: "human", images: [PNG, JPEG] }, readPath);
+    expect(message.message.content).toEqual([imageBlock(PNG), imageBlock(JPEG), { type: "text", text: "이거 봐" }]);
+  });
+
+  it.each(["", "  \n "])("글이 비거나 공백뿐이면(%j) 글 블록을 넣지 않는다", async (text) => {
+    const message = await toUserMessage({ text, source: "human", images: [PNG] }, readPath);
+    expect(message.message.content).toEqual([imageBlock(PNG)]);
+  });
+
+  it.each([undefined, []])("그림이 없으면(%j) content는 글 그대로", async (images) => {
+    const message = await toUserMessage({ text: "안녕", source: "human", images }, readPath);
+    expect(message.message.content).toBe("안녕");
+  });
+
+  it("그림을 읽는 동안 뒤에 온 입력이 앞지르지 않는다", async () => {
+    let finishRead = (): void => {};
+    const readFile = () =>
+      new Promise<Buffer>((resolve) => {
+        finishRead = () => resolve(Buffer.from("x"));
+      });
+    const { sdk, session } = setup({ readFile });
+    session.send({ text: "먼저", source: "human", images: [PNG] });
+    session.send({ text: "나중", source: "human" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sdk.last.contents).toEqual([]);
+    finishRead();
+    await vi.waitFor(() => expect(sdk.last.contents).toHaveLength(2));
+    expect(sdk.last.contents[1]).toBe("나중");
+  });
+
+  it("그림을 읽지 못하면 보내지 않고 첫 실패를 알린 뒤 턴을 실패로 닫는다. 다음 입력은 간다", async () => {
+    const readFile = async (path: string): Promise<Buffer> => {
+      throw new Error(`ENOENT ${path}`);
+    };
+    const { sdk, session, events } = setup({ readFile });
+    session.send({ text: "이거", source: "human", images: [PNG, JPEG] });
+    await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+    expect(ofType(events, "error").map((event) => event.message)).toEqual([`${IMAGE_READ_FAILED_PREFIX}a.png`]);
+    expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
+    expect(ofType(events, "turn_end")[0]).not.toHaveProperty("disconnected");
+    expect(sdk.last.contents).toEqual([]);
+
+    session.send({ text: "다시", source: "human" });
+    await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+    expect(sdk.last.contents).toEqual(["다시"]);
+  });
+
+  it("그림을 읽지 못한 오류는 원래 오류를 cause로 남긴다", async () => {
+    const original = new Error("EACCES");
+    const readFile = async (): Promise<Buffer> => {
+      throw original;
+    };
+    await expect(toUserMessage({ text: "", source: "human", images: [PNG] }, readFile)).rejects.toMatchObject({
+      message: `${IMAGE_READ_FAILED_PREFIX}a.png`,
+      cause: original,
+    });
+  });
+
+  it("그림을 읽는 중 interrupt하면 그 입력을 보내지 않고 턴을 실패로 닫는다. 다음 입력은 간다", async () => {
+    let finishRead = (): void => {};
+    const readFile = () =>
+      new Promise<Buffer>((resolve) => {
+        finishRead = () => resolve(Buffer.from("x"));
+      });
+    const { sdk, session, events } = setup({ readFile });
+    session.send({ text: "이거", source: "human", images: [PNG] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await session.interrupt();
+    finishRead();
+    await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+    expect(ofType(events, "turn_end")[0]).toMatchObject({ isError: true });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sdk.last.contents).toEqual([]);
+    expect(sdk.last.interrupt).not.toHaveBeenCalled();
+
+    session.send({ text: "다시", source: "human" });
+    await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(2));
+    expect(sdk.last.contents).toEqual(["다시"]);
+  });
+
+  it("그림을 읽는 도중 연결이 끊기고 읽기도 실패하면 이미 닫힌 턴을 다시 닫지 않는다", async () => {
+    let failRead = (): void => {};
+    const readFile = () =>
+      new Promise<Buffer>((_resolve, reject) => {
+        failRead = () => reject(new Error("ENOENT"));
+      });
+    const { sdk, session, events } = setup({
+      readFile,
+      resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } },
+    });
+    sdk.failOnNextInput(new Error("died"));
+    session.send({ text: "앞", source: "human" });
+    session.send({ text: "그림", source: "human", images: [PNG] });
+    await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+    failRead();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events.map((event) => event.type)).toEqual(["error", "turn_end"]);
+    expect(ofType(events, "error").map((event) => event.message)).toEqual(["died"]);
+    expect(sdk.last.contents).toEqual([]);
+  });
+
+  it.each([
+    { text: "이거 봐", prompt: "이거 봐" },
+    { text: "", prompt: "" },
+    { text: "  ", prompt: "" },
+  ])("UserPromptSubmit은 글(%j)로 비교해 그림 입력의 source를 쓴다", async ({ text, prompt }) => {
+    const { sdk, session, hook } = setup({ readFile: readPath });
+    session.send({ text, source: "human", images: [PNG] });
+    const callback = firstHook(sdk.last, "UserPromptSubmit").hooks[0]!;
+    const input = { session_id: "s1", transcript_path: "/t", cwd: "/work", hook_event_name: "UserPromptSubmit", prompt };
+    await callback(input as Parameters<typeof callback>[0], undefined, { signal: new AbortController().signal });
+    expect(hook.mock.calls[0]?.[1]).toMatchObject({ source: "human" });
   });
 });

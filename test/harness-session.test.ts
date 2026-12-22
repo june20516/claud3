@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { AsyncQueue } from "../src/asyncQueue.js";
 import type { HarnessEvent, RunnerEvent, TokenUsage } from "../src/harness/events.js";
 import type { HookHandlers, HookInput, HookPoint } from "../src/harness/hooks.js";
 import { HOOK_DENIED_MESSAGE, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "../src/harness/permissions.js";
@@ -15,19 +14,29 @@ import type {
   Runner,
   RunnerOpenParams,
   RunnerSession,
+  InputImage,
   RunnerState,
   UserInput,
 } from "../src/harness/runner.js";
 import {
+  BUSY_MESSAGE,
+  CARRY_WITH_RESUME_MESSAGE,
+  CLOSED_MESSAGE,
   createOnceWarning,
   HarnessSession,
   IDLE_PROMPT_MESSAGE,
+  INJECTED_TOOLS_BLOCKED_MESSAGE,
+  INJECTED_TURN_EMPTY_MESSAGE,
+  INJECTED_TURN_FAILED_MESSAGE,
+  NOT_CONNECTED_MESSAGE,
   PLAN_PROMPT_MESSAGE,
   QUESTION_PROMPT_MESSAGE,
   permissionPromptMessage,
   type HarnessSessionDeps,
 } from "../src/harness/session.js";
 import type { HarnessTool } from "../src/harness/tools.js";
+import { FakeRunner } from "./fakeRunner.js";
+import { carryOverSection, type CarryOver } from "../src/harness/carryOver.js";
 import { emptyHarnessConfig, type ResolvedHarnessConfig } from "../src/harness/config/resolve.js";
 import { skillsSection } from "../src/harness/config/skills.js";
 import { ruleDeniedMessage } from "../src/harness/permissionRules/decide.js";
@@ -37,65 +46,9 @@ import type { UserHookSet } from "../src/harness/userHooks/handlers.js";
 
 const CWD = "/work/app";
 const RUNNER_ID = "fake-runner";
+const IMAGE: InputImage = { path: "/a.png", mediaType: "image/png" };
 const ZERO: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 const USAGE: TokenUsage = { input: 1000, cacheRead: 2000, cacheWrite: 300, output: 400 };
-
-class FakeRunnerSession implements RunnerSession {
-  private readonly queue = new AsyncQueue<RunnerEvent>();
-  readonly events: AsyncIterable<RunnerEvent> = this.queue;
-  readonly sent: UserInput[] = [];
-  readonly interrupt = vi.fn(async () => {});
-  readonly permissionModeChanged = vi.fn(() => {});
-  readonly compact = vi.fn(async (_instruction?: string) => {});
-  readonly setModel = vi.fn(async (_model: string) => {});
-  readonly listModels = vi.fn(async (): Promise<ModelOption[]> => [{ id: "opus", label: "Opus" }]);
-  readonly close = vi.fn(async () => {
-    this.queue.close();
-  });
-  stateValue: RunnerState | undefined;
-  transcriptPathValue: string | undefined = "/sdk/h.jsonl";
-
-  constructor(readonly params: RunnerOpenParams) {}
-
-  transcriptPath(): string | undefined {
-    return this.transcriptPathValue;
-  }
-
-  send(input: UserInput): void {
-    this.sent.push(input);
-  }
-
-  state(): RunnerState | undefined {
-    return this.stateValue;
-  }
-
-  emit(...events: RunnerEvent[]): void {
-    for (const event of events) this.queue.push(event);
-  }
-
-  /** 실행기가 연결을 포기해 이벤트를 끝낸다 */
-  end(): void {
-    this.queue.close();
-  }
-}
-
-class FakeRunner implements Runner {
-  readonly id = RUNNER_ID;
-  readonly limits = [];
-  readonly sessions: FakeRunnerSession[] = [];
-
-  open(params: RunnerOpenParams): RunnerSession {
-    const session = new FakeRunnerSession(params);
-    this.sessions.push(session);
-    return session;
-  }
-
-  get last(): FakeRunnerSession {
-    const session = this.sessions.at(-1);
-    if (!session) throw new Error("실행기가 열리지 않았습니다");
-    return session;
-  }
-}
 
 interface WrittenRecord {
   header: RecordHeader;
@@ -107,8 +60,8 @@ class FakeRecordStore implements RecordStore {
   readonly written: WrittenRecord[] = [];
   readonly saved = new Map<string, SessionRecord>();
   failAppend = false;
-  /** writer.flush가 불릴 때 */
-  onFlush: () => void = () => {};
+  /** writer.flush가 불릴 때. 약속을 돌려주면 flush가 그것을 기다린다 */
+  onFlush: () => void | Promise<void> = () => {};
 
   create(header: RecordHeader): RecordWriter {
     return this.writer(header, false);
@@ -161,7 +114,7 @@ class FakeRecordStore implements RecordStore {
         record.entries.push(entry);
       },
       flush: async () => {
-        this.onFlush();
+        await this.onFlush();
       },
     };
   }
@@ -480,6 +433,47 @@ describe("입력과 턴", () => {
     await tick();
     expect(entriesOf(records.last.entries, "tool_result")[0]?.text).toBe("a.ts\nb.ts\nc.ts");
     expect(ofType(events, "tool_end")[0]?.summary).toBe("a.ts");
+  });
+
+  it("글 없이 그림만 보내면 실행기·기록·input 이벤트에 그림을 싣고, title은 첫 글 있는 입력에서 쓴다", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("", [IMAGE]);
+
+    expect(runner.last.sent).toEqual([{ text: "", source: "human", images: [IMAGE] }]);
+    const [user] = entriesOf(records.last.entries, "user");
+    expect(user?.images).toEqual(["/a.png"]);
+    expect(ofType(events, "input")).toEqual([
+      { type: "input", entryId: user?.id, text: "", source: "human", images: ["/a.png"] },
+    ]);
+    expect(entriesOf(records.last.entries, "title")).toEqual([]);
+
+    runner.last.emit(turnEnd());
+    await tick();
+    session.send("이 그림 뭐야");
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "이 그림 뭐야" }]);
+  });
+
+  it("그림 목록이 비면 images 필드를 넣지 않고, 글도 없으면 보내지 않는다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    session.send("  ", []);
+    expect(runner.last.sent).toEqual([]);
+
+    session.send("안녕", []);
+    expect(runner.last.sent).toEqual([{ text: "안녕", source: "human" }]);
+    expect(entriesOf(records.last.entries, "user")[0]).not.toHaveProperty("images");
+  });
+
+  it("턴 중 보낸 그림 입력은 보관했다가 그림을 실은 채 보낸다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    session.send("하나");
+    session.send("둘째", [IMAGE]);
+    runner.last.emit(turnEnd());
+    await tick();
+
+    expect(runner.last.sent[1]).toEqual({ text: "둘째", source: "human", images: [IMAGE] });
   });
 
   it("턴 중 send는 보관했다가 turn_end 뒤 보낸다", async () => {
@@ -910,6 +904,145 @@ describe("교체와 닫기", () => {
     if (state !== undefined) record.runnerState = state;
     return record;
   }
+
+  /** records.open을 release할 때까지 붙잡는다 */
+  function holdOpen(records: FakeRecordStore): () => void {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const open = records.open.bind(records);
+    records.open = async (sessionId: string) => {
+      await gate;
+      return open(sessionId);
+    };
+    return release;
+  }
+
+  it("replace가 기록을 읽는 동안 보낸 입력은 옛 연결이 아니라 새 연결에 보낸다", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s2", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.start();
+    const first = runner.last;
+    const release = holdOpen(records);
+    const replacing = session.replace("s2");
+    session.send("중간");
+    expect(first.sent).toEqual([]);
+
+    release();
+    await replacing;
+    expect(first.sent).toEqual([]);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["중간"]);
+  });
+
+  it("기록을 읽지 못해 지금 세션을 두면 읽는 동안 보낸 입력을 지금 연결에 보낸다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    const release = holdOpen(records);
+    const replacing = session.replace("none");
+    session.send("중간");
+    expect(runner.last.sent).toEqual([]);
+
+    release();
+    expect(await replacing).toBe(false);
+    expect(runner.sessions).toHaveLength(1);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["중간"]);
+  });
+
+  it("기록을 읽는 동안 옛 연결의 turn_end가 와도 보관한 입력을 옛 연결에 보내지 않는다", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s2", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.start();
+    const first = runner.last;
+    const release = holdOpen(records);
+    const replacing = session.replace("s2");
+    session.send("중간");
+    first.emit(turnEnd());
+    await tick();
+    expect(first.sent).toEqual([]);
+
+    release();
+    await replacing;
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["중간"]);
+  });
+
+  it("글 없는 그림 입력만 있는 기록을 이어가면 첫 글 있는 입력에서 title을 쓴다", async () => {
+    const { records, session } = setup();
+    records.saved.set("s1", {
+      header: { type: "header", version: 1, sessionId: "s1", cwd: CWD, createdAt: "c", runner: { id: RUNNER_ID } },
+      entries: [{ type: "user", id: "e1", at: "t", text: "", source: "human", images: ["/a.png"] }],
+      runnerState: { sdk: "x" },
+    });
+    await session.start("s1");
+    session.send("이제 설명해 줘");
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "이제 설명해 줘" }]);
+  });
+
+  it("recordHandoffOut은 기록 끝에 handoff_out을 쓰고 쓰기가 끝나길 기다린다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    session.send("하나");
+    runner.last.emit(turnEnd());
+    await tick();
+    let releaseFlush: () => void = () => {};
+    records.onFlush = () =>
+      new Promise<void>((resolve) => {
+        releaseFlush = resolve;
+      });
+    let done = false;
+
+    const recording = session.recordHandoffOut({ toPersona: "yuri", toDisplayName: "유리", toSessionId: "n1" }).then(() => {
+      done = true;
+    });
+    await tick();
+    // 쓰기가 끝나기 전에는 끝나지 않는다
+    expect(done).toBe(false);
+    releaseFlush();
+    await recording;
+
+    expect(records.last.entries.at(-1)).toMatchObject({
+      type: "handoff_out",
+      toPersona: "yuri",
+      toDisplayName: "유리",
+      toSessionId: "n1",
+    });
+  });
+
+  it("교체가 기록을 읽는 동안의 recordHandoffOut은 쓰지 않는다(옛 기록 파일을 다시 열지 않음)", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s2", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.start();
+    session.send("하나");
+    runner.last.emit(turnEnd());
+    await tick();
+    const release = holdOpen(records);
+    const replacing = session.replace("s2");
+    await session.recordHandoffOut({ toPersona: "yuri" });
+    release();
+    await replacing;
+    const handoffs = records.written.flatMap((record) => record.entries).filter((entry) => entry.type === "handoff_out");
+    expect(handoffs).toEqual([]);
+  });
+
+  it("교체가 기록을 읽는 동안 compact·setModel은 바쁨으로 거절한다", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s2", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.start();
+    const release = holdOpen(records);
+    const replacing = session.replace("s2");
+    await expect(session.compact()).rejects.toThrow(BUSY_MESSAGE);
+    await expect(session.setModel("m2")).rejects.toThrow(BUSY_MESSAGE);
+    release();
+    await replacing;
+    expect(runner.sessions[0]?.compact).not.toHaveBeenCalled();
+  });
+
+  it("기록 파일이 없는 세션의 recordHandoffOut은 아무것도 쓰지 않는다", async () => {
+    const { records, session } = setup();
+    await session.start();
+    await session.recordHandoffOut({ toPersona: "yuri" });
+    expect(records.written).toEqual([]);
+  });
 
   it("replace() → 새 세션 id, 옛 실행기 세션 닫기, 누적 비용 0부터", async () => {
     const { runner, events, session } = setup({ initialTotalUsd: 1 });
@@ -1927,5 +2060,338 @@ describe("하네스 구성 연결", () => {
       expect((await hook("PostToolUse", postToolUse(root))).additionalContext).toContain("하위 지침");
       await rm(root, { recursive: true, force: true });
     });
+  });
+});
+
+describe("앱이 넣는 턴", () => {
+  const OPTIONS = { tag: "carrySummary", blockTools: false } as const;
+
+  async function started(overrides: Partial<HarnessSessionDeps> = {}) {
+    const context = setup(overrides);
+    await context.session.start();
+    return context;
+  }
+
+  it("injected 입력으로 보내고 본 대화 응답 글을 이어 돌려준다", async () => {
+    const { runner, records, events, session } = await started();
+    const result = session.runInjectedTurn("요약해 주세요", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "가" }, { type: "text_delta", text: "나" }, turnEnd());
+
+    await expect(result).resolves.toBe("가나");
+    expect(runner.last.sent).toEqual([{ text: "요약해 주세요", source: "injected", tag: "carrySummary" }]);
+    const [user] = entriesOf(records.last.entries, "user");
+    expect(user).toMatchObject({ text: "요약해 주세요", source: "injected", tag: "carrySummary" });
+    expect(ofType(events, "input")).toEqual([
+      { type: "input", entryId: user?.id, text: "요약해 주세요", source: "injected" },
+    ]);
+  });
+
+  it("주입 글은 제목으로 쓰지 않고, 다음 사람 입력이 제목이 된다", async () => {
+    const { runner, records, session } = await started();
+    const result = session.runInjectedTurn("요약해 주세요", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "요약" }, turnEnd());
+    await result;
+    expect(entriesOf(records.last.entries, "title")).toEqual([]);
+
+    session.send("사람 질문");
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "사람 질문" }]);
+  });
+
+  it("주입 입력만 있는 기록을 이어가도 다음 사람 입력이 제목이 된다", async () => {
+    const { records, session } = setup();
+    records.saved.set("s1", {
+      header: { type: "header", version: 1, sessionId: "s1", cwd: CWD, createdAt: "c", runner: { id: RUNNER_ID } },
+      entries: [{ type: "user", id: "e1", at: "t", text: "요약해 주세요", source: "injected" }],
+      runnerState: { sdk: "x" },
+    });
+    await session.start("s1");
+    session.send("사람 질문");
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "사람 질문" }]);
+  });
+
+  it("서브에이전트 글은 결과에 넣지 않는다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit(
+      { type: "text_delta", text: "본" },
+      { type: "text_delta", text: "서브", agentId: "a1" },
+      { type: "text_delta", text: "문" },
+      turnEnd(),
+    );
+    await expect(result).resolves.toBe("본문");
+  });
+
+  it("isError turn_end면 실패하고, 다음 주입 턴의 글에 앞 글이 섞이지 않는다", async () => {
+    const { runner, session } = await started();
+    const failed = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "앞" }, { ...turnEnd(), isError: true } as RunnerEvent);
+    await expect(failed).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+
+    const next = session.runInjectedTurn("다시", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "뒤" }, turnEnd());
+    await expect(next).resolves.toBe("뒤");
+  });
+
+  it("중단하면 turn_end가 오류가 아니어도 실패한다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    await session.interrupt();
+    runner.last.emit({ type: "text_delta", text: "부분" }, turnEnd());
+
+    expect(runner.last.interrupt).toHaveBeenCalledTimes(1);
+    await expect(result).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+  });
+
+  it("연결이 끊기면 실패한다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit(
+      { type: "text_delta", text: "부분" },
+      { type: "turn_end", usage: ZERO, model: "m", isError: true, disconnected: true },
+    );
+    await expect(result).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+  });
+
+  it("실행기가 turn_end 없이 이벤트를 끝내면 실패한다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.end();
+    await expect(result).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+  });
+
+  it("세션을 닫으면 실패한다", async () => {
+    const { session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    const rejected = expect(result).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+    await session.close();
+    await rejected;
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(CLOSED_MESSAGE);
+  });
+
+  it("응답 글이 공백뿐이면 실패한다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "  \n" }, turnEnd());
+    await expect(result).rejects.toThrow(INJECTED_TURN_EMPTY_MESSAGE);
+  });
+
+  it("턴 중이면 보내지 않고 실패한다", async () => {
+    const { runner, session } = await started();
+    session.send("질문");
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(BUSY_MESSAGE);
+    expect(runner.last.sent).toHaveLength(1);
+  });
+
+  it("연결 전이면 보관하지 않고 실패한다", async () => {
+    const { runner, session } = setup();
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(NOT_CONNECTED_MESSAGE);
+    await session.start();
+    expect(runner.last.sent).toEqual([]);
+  });
+
+  it("교체 중이면 옛 연결에 보내지 않고 실패한다", async () => {
+    const { runner, session } = await started();
+    const replacing = session.replace("none");
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(NOT_CONNECTED_MESSAGE);
+    await replacing;
+    expect(runner.last.sent).toEqual([]);
+    // 새 대화로 바꾸는 중(옛 연결을 닫는 중)에도 같다
+    const first = runner.last;
+    const fresh = session.replace();
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(NOT_CONNECTED_MESSAGE);
+    await fresh;
+    expect(first.sent).toEqual([]);
+    expect(runner.last.sent).toEqual([]);
+  });
+
+  it("isError turn_end에 오류 문구가 있으면 실패 사유에 붙인다", async () => {
+    const { runner, session } = await started();
+    const failed = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit({ ...turnEnd(), isError: true, errorMessage: "요금 한도" } as RunnerEvent);
+    await expect(failed).rejects.toThrow(`${INJECTED_TURN_FAILED_MESSAGE}: 요금 한도`);
+  });
+
+  it("턴 중에 보낸 사람 입력은 주입 턴이 끝난 뒤 보낸다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    session.send("사람 질문");
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["요약"]);
+
+    runner.last.emit({ type: "text_delta", text: "요약 글" }, turnEnd());
+    await expect(result).resolves.toBe("요약 글");
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["요약", "사람 질문"]);
+  });
+
+  const toolCall = hookInput({ point: "PreToolUse", toolName: "Read", toolInput: {}, toolUseId: "t1" });
+
+  it("blockTools면 그 턴 동안 모든 도구를 막고, 다음 턴에는 막지 않는다", async () => {
+    const userHook: HookHandlers = { PreToolUse: { run: async () => ({ permissionDecision: "allow" }) } };
+    const { runner, session } = await started({ hookHandlers: [userHook] });
+    const { callbacks } = runner.last.params;
+    const result = session.runInjectedTurn("요약", { tag: "carrySummary", blockTools: true });
+    session.send("사람 질문");
+
+    expect(await callbacks.hook("PreToolUse", toolCall)).toEqual({
+      block: { reason: INJECTED_TOOLS_BLOCKED_MESSAGE },
+      permissionDecision: "deny",
+    });
+
+    runner.last.emit({ type: "text_delta", text: "요약 글" }, turnEnd());
+    await result;
+    expect(await callbacks.hook("PreToolUse", toolCall)).toEqual({ permissionDecision: "allow" });
+  });
+
+  it("blockTools가 아니면 도구를 막지 않는다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("인사", { tag: "greeting", blockTools: false });
+    expect(await runner.last.params.callbacks.hook("PreToolUse", toolCall)).toEqual({});
+    runner.last.emit({ type: "text_delta", text: "안녕" }, turnEnd());
+    await result;
+  });
+});
+
+describe("이어받은 글", () => {
+  const carryOver: CarryOver = { kind: "summary", fromSessionId: "s0", text: "지난 요약" };
+  const skills = [{ name: "deploy", description: "배포한다", dir: "/skills/deploy", origin: "app" }];
+
+  function withRulebook() {
+    return setup({
+      personaAppend: "인격 소개",
+      resolveConfig: async () => ({ ...emptyHarnessConfig(CWD), rulebook: { text: "룰북", files: [] }, skills }),
+    });
+  }
+
+  const EXPECTED_APPEND = `룰북\n\n${skillsSection(skills)}\n\n인격 소개\n\n${carryOverSection(carryOver)}`;
+
+  function savedWithCarryOver(): SessionRecord {
+    return {
+      header: {
+        type: "header",
+        version: 1,
+        sessionId: "s1",
+        cwd: CWD,
+        createdAt: "c",
+        runner: { id: RUNNER_ID },
+        carryOver,
+      },
+      entries: [{ type: "user", id: "e1", at: "t", text: "예전 질문", source: "human" }],
+      runnerState: { sdk: "x" },
+    };
+  }
+
+  function eventTypes(events: HarnessEvent[]): string[] {
+    return events.map((event) => event.type);
+  }
+
+  it("start에 주면 시스템 append 끝에 붙이고, 첫 입력 때 머리에 남기고, carry_over를 session_start 뒤에 한 번 낸다", async () => {
+    const { runner, records, events, session } = withRulebook();
+    await session.start(undefined, { carryOver });
+
+    expect(runner.last.params.config.systemAppend).toBe(EXPECTED_APPEND);
+    expect(eventTypes(events)).toEqual(["session_start", "carry_over"]);
+    expect(ofType(events, "carry_over")).toEqual([{ type: "carry_over", carryOver }]);
+    expect(records.written).toHaveLength(0);
+
+    session.send("이어서");
+    expect(records.last.header.carryOver).toEqual(carryOver);
+  });
+
+  it("replace에 주면 새 세션에 같은 문단·머리·이벤트를 둔다", async () => {
+    const { runner, records, events, session } = withRulebook();
+    await session.start();
+    events.length = 0;
+
+    expect(await session.replace(undefined, { carryOver })).toBe(true);
+    expect(session.sessionId).toBe("h2");
+    expect(runner.last.params.config.systemAppend).toBe(EXPECTED_APPEND);
+    expect(eventTypes(events)).toEqual(["session_start", "carry_over"]);
+
+    session.send("이어서");
+    expect(records.last.header).toMatchObject({ sessionId: "h2", carryOver });
+  });
+
+  it.each(["start", "replace"] as const)("%s를 기다리는 동안 보낸 말은 carry_over 뒤에 전달한다", async (method) => {
+    const { runner, events, session } = withRulebook();
+    if (method === "replace") {
+      await session.start();
+      events.length = 0;
+    }
+    const opening = session[method](undefined, { carryOver });
+    session.send("이어서");
+    await opening;
+
+    const ordered = eventTypes(events).filter((type) => ["session_start", "carry_over", "input"].includes(type));
+    expect(ordered).toEqual(["session_start", "carry_over", "input"]);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["이어서"]);
+  });
+
+  it.each(["start", "replace"] as const)("머리에 carryOver가 있는 기록을 %s로 열면 history 바로 뒤에 carry_over를 내고 같은 문단을 넣는다", async (method) => {
+    const { runner, records, events, session } = withRulebook();
+    records.saved.set("s1", savedWithCarryOver());
+    if (method === "replace") {
+      await session.start();
+      events.length = 0;
+    }
+    await session[method]("s1");
+
+    expect(eventTypes(events)).toEqual(["history", "carry_over", "session_start"]);
+    expect(ofType(events, "carry_over")).toEqual([{ type: "carry_over", carryOver }]);
+    expect(runner.last.params.config.systemAppend).toBe(EXPECTED_APPEND);
+  });
+
+  it("실행기 재연결에도 문단이 남고 carry_over는 다시 내지 않는다", async () => {
+    const { runner, events, session } = withRulebook();
+    await session.start(undefined, { carryOver });
+
+    const config = await runner.last.params.callbacks.reconnectConfig?.();
+    expect(config?.systemAppend).toBe(EXPECTED_APPEND);
+    expect(ofType(events, "carry_over")).toHaveLength(1);
+  });
+
+  it("carryOver 없이 replace하면 앞 세션의 문단·머리·이벤트가 남지 않는다", async () => {
+    const { runner, records, events, session } = withRulebook();
+    await session.start(undefined, { carryOver });
+    events.length = 0;
+
+    await session.replace();
+    expect(runner.last.params.config.systemAppend).not.toContain("이어받은 대화");
+    expect(ofType(events, "carry_over")).toEqual([]);
+    session.send("새 대화");
+    expect(records.last.header).not.toHaveProperty("carryOver");
+  });
+
+  it("머리에 carryOver가 없는 기록을 열면 지금 세션의 것을 지운다", async () => {
+    const { runner, records, events, session } = withRulebook();
+    const { carryOver: _removed, ...header } = savedWithCarryOver().header;
+    records.saved.set("s1", { ...savedWithCarryOver(), header });
+    await session.start(undefined, { carryOver });
+    events.length = 0;
+
+    await session.replace("s1");
+    expect(runner.last.params.config.systemAppend).not.toContain("이어받은 대화");
+    expect(ofType(events, "carry_over")).toEqual([]);
+  });
+
+  it("없는 기록으로 replace하지 못하면 지금 세션의 문단을 유지한다", async () => {
+    const { runner, events, session } = withRulebook();
+    await session.start(undefined, { carryOver });
+
+    expect(await session.replace("없는 id")).toBe(false);
+    const config = await runner.last.params.callbacks.reconnectConfig?.();
+    expect(config?.systemAppend).toBe(EXPECTED_APPEND);
+    expect(ofType(events, "carry_over")).toHaveLength(1);
+  });
+
+  it("resume과 함께 주면 start·replace 모두 던지고 아무것도 바꾸지 않는다", async () => {
+    const { runner, records, session } = withRulebook();
+    records.saved.set("s1", savedWithCarryOver());
+
+    await expect(session.start("s1", { carryOver })).rejects.toThrow(CARRY_WITH_RESUME_MESSAGE);
+    expect(runner.sessions).toHaveLength(0);
+
+    await session.start();
+    await expect(session.replace("s1", { carryOver })).rejects.toThrow(CARRY_WITH_RESUME_MESSAGE);
+    expect(runner.sessions).toHaveLength(1);
+    expect(runner.last.close).not.toHaveBeenCalled();
   });
 });
