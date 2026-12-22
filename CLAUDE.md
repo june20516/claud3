@@ -6,6 +6,7 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 - 0단계 확인 결과: `docs/suberpowers/notes/probe-results.md`
 - GUI(spec 3a 뼈대와 대화 창): `docs/suberpowers/specs/2026-12-17-gui-shell-chat-design.md`, 계획 `docs/suberpowers/plans/2026-12-17-gui-shell-chat.md`, 실제 실행 확인 목록은 `probe-results.md`의 "spec 3a 사용자 확인"
 - GUI(spec 3b-2 이어가기·인수인계·이미지 입력): `docs/suberpowers/specs/2026-12-22-gui-handoff-image-design.md`, 계획 `docs/suberpowers/plans/2026-12-22-gui-handoff-image.md`, 실제 실행 확인 목록은 `probe-results.md`의 "spec 3b-2 사용자 확인"
+- GUI(spec 3c-1 관리 창 뼈대와 설정): `docs/suberpowers/specs/2026-12-22-gui-manage-settings-design.md`, 계획 `docs/suberpowers/plans/2026-12-22-gui-manage-settings.md`, 실제 실행 확인 목록은 `probe-results.md`의 "spec 3c-1 사용자 확인"
 - 구현 계획: `docs/suberpowers/plans/` (다음 작업은 여기서 이어서 진행)
 
 ## 구조
@@ -153,7 +154,7 @@ Max 요금제로 받은 월 API 크레딧(연결된 Console 조직의 Claude API
 - 전역 `claud3` 명령은 안정판 worktree(`~/.local/share/claud3/stable`)를 가리킵니다. 이 저장소에서 고친 내용은 `npm run dev`로 확인합니다.
 - 승격(`npm run promote`)과 되돌리기는 사용자가 요청할 때만 실행합니다.
 - 자동 테스트에서 실제 API를 호출하지 않습니다. SDK는 `Session`의 `queryFn` 주입으로, 인격의 구조화 호출은 가짜 `ModelClient`(`test/fakeModelClient.ts`)로 대신합니다.
-- API 키를 출력하거나 파일·로그에 남기지 않습니다. 키는 SDK 하위 프로세스의 `env`와 Anthropic 클라이언트 생성자로만 넘깁니다.
+- API 키를 출력하거나 파일·로그에 남기지 않습니다. 키는 SDK 하위 프로세스의 `env`, Anthropic 클라이언트 생성자, 키체인에 저장할 때의 `security -i` stdin(명령 인자에는 넣지 않음), 연결 확인·비용 API·Admin API 요청의 `x-api-key` 헤더로만 넘깁니다. 화면에서 입력한 키는 `saveKey` 호출로 main에만 보내고, main은 키 값을 화면에 돌려보내지 않습니다.
 - 테스트를 먼저 쓰고 실패를 확인한 뒤 구현합니다(TDD). `any` 타입은 쓰지 않습니다.
 - 사용자에게 보이는 문구는 한국어로 씁니다. GUI 화면 문구는 `src/gui/renderer/messages.ts` 한 곳에 키로 둡니다.
 - GUI 색은 팔레트 파일(`src/gui/renderer/theme/yuzu.css`)의 `--c-*` 변수로만 씁니다. `styles.css`와 컴포넌트 `style={{…}}`에 색 리터럴(hex·`rgb(`·`hsl(`·`Canvas`·`Highlight`)을 쓰지 않습니다(예외는 `highlight.js` 테마 import). `test/gui/renderer/styleColors.test.ts`가 지킵니다.
