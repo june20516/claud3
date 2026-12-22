@@ -41,6 +41,15 @@ describe("PersonaSheet", () => {
   });
 });
 
+describe("PersonaSheet 이 창의 인격", () => {
+  it("here 모드에서 이 창이 쓰는 인격에는 다른 창 배지를 붙이지 않는다", () => {
+    render(<PersonaSheet mode="here" current="a" windowId={1} personas={[persona("a", 1), persona("b", 2)]} onPick={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} />);
+    const own = screen.getByText("a").closest("button") as HTMLButtonElement;
+    expect(own.textContent).not.toContain("다른 창에서 대화 중");
+    expect(screen.getAllByText("다른 창에서 대화 중")).toHaveLength(1);
+  });
+});
+
 describe("PersonaSheet 이어받기 토글", () => {
   const sheet = (mode: "here" | "newWindow", enabled: boolean) => {
     const onPick = vi.fn();
@@ -79,6 +88,11 @@ describe("PersonaSheet continueWith", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByText("새 인격 만들기")).toBeNull();
   });
+  it("고를 인격이 없으면 모두 바쁨 문구 대신 빈 목록 문구", () => {
+    sheet([persona("a", 1)]);
+    expect(screen.queryByText("모든 인격이 다른 창에서 대화 중이에요")).toBeNull();
+    expect(screen.getByText("이어갈 다른 인격이 없어요")).toBeTruthy();
+  });
   it("다른 창 인격은 비활성, 이 창 인격은 고를 수 있다", () => {
     const onPick = sheet([persona("b", 2), persona("c", 1)]);
     const busy = screen.getByText("b").closest("button") as HTMLButtonElement;
@@ -101,6 +115,18 @@ describe("CarryFailedSheet", () => {
     fireEvent.click(screen.getByText(fresh));
     fireEvent.click(screen.getByText("취소"));
     expect(onChoose.mock.calls).toEqual([["retry"], ["fresh"], ["cancel"]]);
+  });
+  it("입력창에 쓰는 중이면 포커스를 가져오지 않는다", () => {
+    const typing = document.createElement("textarea");
+    document.body.append(typing);
+    typing.focus();
+    render(<CarryFailedSheet kind="summary" onChoose={vi.fn()} />);
+    expect(document.activeElement).toBe(typing);
+    typing.remove();
+  });
+  it("쓰는 중이 아니면 취소에 포커스를 둔다", () => {
+    render(<CarryFailedSheet kind="summary" onChoose={vi.fn()} />);
+    expect(document.activeElement).toBe(screen.getByText("취소"));
   });
   it("Esc는 취소", () => {
     const onChoose = vi.fn();

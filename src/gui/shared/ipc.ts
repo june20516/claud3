@@ -28,6 +28,8 @@ export interface WindowState {
   errorKind?: ScreenErrorKind;
   migrating: boolean;
   busy: boolean;
+  /** 지금 세션에 기록 파일이 있다(이어받을 것이 있다). 대화 창만 보낸다 */
+  hasRecord?: boolean;
 }
 
 export interface SessionCard {

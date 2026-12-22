@@ -463,7 +463,7 @@ function makeCarryFlow(window: BrowserWindow): CarryFlow {
     },
     reserve: (persona) => {
       const claim = windowManager.reservePersona(id, persona);
-      return claim.ok ? claim : { ok: false, focusHolder: () => claim.holder.focus() };
+      return claim.ok ? claim : { ok: false, focusHolder: () => void focusPersonaHolder(persona, id) };
     },
     release: () => windowManager.releaseReservation(id),
     switchPersona: async (persona, carryOver) => {
@@ -562,8 +562,11 @@ async function newConversation(windowId: number, persona: string, inNewWindow: b
     await openChatWindow({ cwd: entry.cwd, persona });
     return;
   }
+  // 이어가기가 도는 동안은 창의 대화를 바꾸지 않는다
+  if (entry.carry.active) return;
   const samePersona = persona === entry.host.persona;
-  if (carry) {
+  // 기록이 없는 대화는 이어받을 것이 없어 이어받지 않는 새 대화로 연다
+  if (carry && entry.host.hasRecord) {
     await (samePersona ? entry.carry.summarize() : entry.carry.handOff(persona));
     return;
   }
@@ -578,15 +581,21 @@ async function newConversation(windowId: number, persona: string, inNewWindow: b
 async function continueWithPersona(windowId: number, sessionId: string, persona: string): Promise<void> {
   const entry = chatEntry(windowId);
   if (entry === undefined || entry.carry.active) return;
+  // 넘길 인격이 다른 창에 있으면 세션을 열기 전에 그 창으로 옮긴다(spec 6.1)
+  if (focusPersonaHolder(persona, windowId)) return;
   await openSession(windowId, sessionId, false);
   // 그 세션을 열지 못했으면(다른 창에서 열림·턴 중·읽기 실패) 지금 대화를 넘기지 않는다
   if (!entry.host.hasRecord || entry.host.sessionId !== sessionId) return;
+  // 연 세션이 이미 그 인격의 대화면 넘길 것이 없다
+  if (persona === entry.host.persona) return;
   await entry.carry.handOff(persona);
 }
 
 /** 같은 세션을 여는 중이면 무시한다(두 번째 열기가 창 관리자 확인을 함께 통과하지 않게) */
 async function openSession(windowId: number, sessionId: string, inNewWindow: boolean): Promise<void> {
   if (quitting || openingSessions.has(sessionId)) return;
+  // 이어가기가 도는 동안은 이 창의 대화를 바꾸지 않는다(새 창으로 여는 것은 된다)
+  if (!inNewWindow && chatEntry(windowId)?.carry.active === true) return;
   openingSessions.add(sessionId);
   try {
     await openSessionNow(windowId, sessionId, inNewWindow);

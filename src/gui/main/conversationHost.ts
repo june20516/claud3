@@ -207,6 +207,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       phase,
       migrating: services.migration.inProgress(),
       busy: session?.isBusy ?? false,
+      hasRecord: session?.hasRecord ?? false,
     };
     if (workspace?.branch !== undefined) state.branch = workspace.branch;
     const model = session?.currentModel;

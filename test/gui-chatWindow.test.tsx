@@ -657,18 +657,48 @@ describe("ChatWindow 이어가기", () => {
   });
 
   it("지금 세션이 있으면 이어받기를 켜고 새 대화를 연다", async () => {
-    const api = setup();
+    const api = setup({ hasRecord: true });
     fireEvent.click(menu("새 대화…"));
     fireEvent.click(await screen.findByRole("checkbox", { name: "지금 대화 이어받기" }));
     fireEvent.click(screen.getByTestId("persona-sheet").querySelector(".sheet-item") as HTMLElement);
     expect(api.newConversation).toHaveBeenCalledWith("a", false, true);
   });
 
-  it("세션 기록이 없는 빈 대화면 이어받기는 비활성", async () => {
-    setup({ phase: "empty" });
-    fireEvent.click(menu("새 대화…"));
-    const toggle = (await screen.findByRole("checkbox", { name: "지금 대화 이어받기" })) as HTMLInputElement;
-    expect(toggle.disabled).toBe(true);
+  it.each<Partial<WindowState>>([{ phase: "empty" }, { phase: "chat" }, { phase: "chat", hasRecord: false }])(
+    "세션 기록이 없으면(%j) 이어받기는 비활성",
+    async (state) => {
+      setup(state);
+      fireEvent.click(menu("새 대화…"));
+      const toggle = (await screen.findByRole("checkbox", { name: "지금 대화 이어받기" })) as HTMLInputElement;
+      expect(toggle.disabled).toBe(true);
+    },
+  );
+
+  it("이어가는 중에도 질문 카드에는 입력창으로 답할 수 있다", async () => {
+    const api = setup({ busy: true });
+    carry(api, { phase: "summarizing" });
+    api.emit({
+      channel: "question:request",
+      id: 41,
+      request: {
+        source: "ask_user",
+        questions: [{ question: "질문", header: "", options: [{ label: "A", description: "" }], multiSelect: false }],
+      },
+    });
+    type("직접 답");
+    await waitFor(() => expect(api.answerQuestion).toHaveBeenCalledWith(41, { 질문: "직접 답" }));
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("이어가는 중의 권한 카드에서는 입력창 글로 거절·전송하지 않는다", async () => {
+    const api = setup({ busy: true });
+    carry(api, { phase: "handoff", toDisplayName: "비" });
+    api.emit({ channel: "permission:request", id: 42, request: { toolName: "Bash", summary: "ls" } });
+    type("이 말");
+    await act(async () => {});
+    expect(api.answerPermission).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+    expect(screen.getByTestId("card")).toBeTruthy();
   });
 
   it("세션 항목에서 다른 인격과 이어가기", async () => {

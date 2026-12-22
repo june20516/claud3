@@ -1138,6 +1138,15 @@ describe("이어받기·숨은 턴·그림", () => {
     expect(ctx.fake.session.start).toHaveBeenLastCalledWith(undefined, { carryOver });
   });
 
+  it("window:state에 지금 세션의 기록 여부(hasRecord)를 싣는다(이어받기 토글)", async () => {
+    const ctx = await setup();
+    await ctx.host.start();
+    expect(ctx.of("window:state").at(-1)?.state.hasRecord).toBe(false);
+    ctx.fake.state.hasRecord = true;
+    ctx.fake.emit(turnResult);
+    expect(ctx.of("window:state").at(-1)?.state.hasRecord).toBe(true);
+  });
+
   it("ready()는 창의 이어가기 상태를 carry:state로 다시 보낸다", async () => {
     const ctx = await setup();
     ctx.deps.carryState = () => ({ phase: "failed", kind: "handoff" });

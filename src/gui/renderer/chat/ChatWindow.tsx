@@ -711,7 +711,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
           )}
           {overlay.kind === "persona" && (
             <PersonaSheet mode={overlay.mode} current={persona?.name ?? ""} personas={overlay.personas}
-              carry={{ enabled: phase === "chat" }}
+              carry={{ enabled: windowState?.hasRecord === true }}
+              {...(windowState === undefined ? {} : { windowId: windowState.windowId })}
               onPick={(name, withCarry) => {
                 setOverlay(undefined);
                 api.newConversation(name, overlay.mode === "newWindow", withCarry).catch(warn);

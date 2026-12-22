@@ -106,6 +106,7 @@ export const M = {
   answerToPlan: "거절하고 계획 수정 요청으로 보내집니다",
   busyElsewhere: "다른 창에서 대화 중",
   allPersonasBusy: "모든 인격이 다른 창에서 대화 중이에요",
+  continueWithEmpty: "이어갈 다른 인격이 없어요",
   createPersona: "새 인격 만들기",
   sheetClose: "닫기",
   personaSheetTitle: "인격 고르기",
