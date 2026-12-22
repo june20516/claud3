@@ -25,6 +25,9 @@ export class CostApiError extends Error {
   }
 }
 
+/** 키가 바뀌거나 멈춰 이 동기화의 결과를 더는 쓰지 않는다 */
+class StaleRunError extends Error {}
+
 /** 쪽 커서가 만료됐다(410). 그 구간을 첫 쪽부터 다시 받는다 */
 class PageGoneError extends Error {}
 
@@ -179,7 +182,11 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
 
   function setStatus(next: CostSyncStatus): void {
     current = next;
-    deps.onChange(next);
+    try {
+      deps.onChange(next);
+    } catch {
+      // 알림을 받는 쪽의 실패가 동기화를 멈추거나 처리되지 않은 거절이 되지 않게 한다
+    }
   }
 
   async function getJson(url: string, adminKey: string): Promise<unknown> {
@@ -261,13 +268,23 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
     return { cents, refreshedAt };
   }
 
-  async function resolveKeyId(adminKey: string): Promise<string | undefined> {
+  function assertCurrent(myEpoch: number): void {
+    if (myEpoch !== epoch) throw new StaleRunError();
+  }
+
+  async function resolveKeyId(adminKey: string, myEpoch: number): Promise<string | undefined> {
     const saved = deps.readKeyId();
     if (saved) return saved;
     const appKey = await deps.appKey();
     const matches = (await fetchKeys(adminKey)).filter((key) => matchKeyHint(appKey, key.hint));
     if (matches.length !== 1) return undefined;
-    await deps.writeKeyId(matches[0].id);
+    // 기다리는 사이 키가 바뀌었으면 옛 키로 찾은 id를 남기지 않는다
+    assertCurrent(myEpoch);
+    try {
+      await deps.writeKeyId(matches[0].id);
+    } catch {
+      throw new CostApiError("write");
+    }
     return matches[0].id;
   }
 
@@ -278,15 +295,16 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
   async function run(myEpoch: number): Promise<CostSyncStatus> {
     const adminKey = await deps.adminKey().catch(() => undefined);
     if (!adminKey) return { state: "disabled" };
-    const previous = await readConfirmed(deps.dir, (text) => {
-      if (warnedBrokenFile) return;
-      warnedBrokenFile = true;
-      deps.onWarning(text);
-    });
-    const meta = metaOf(previous);
-    if (myEpoch === epoch) setStatus({ state: "running", ...meta });
+    let meta: { syncedAt?: string; refreshedAt?: string } = {};
     try {
-      const keyId = await resolveKeyId(adminKey);
+      const previous = await readConfirmed(deps.dir, (text) => {
+        if (warnedBrokenFile) return;
+        warnedBrokenFile = true;
+        deps.onWarning(text);
+      });
+      meta = metaOf(previous);
+      if (myEpoch === epoch) setStatus({ state: "running", ...meta });
+      const keyId = await resolveKeyId(adminKey, myEpoch);
       if (!keyId) return { state: "needsKeyChoice" };
       const now = deps.now().getTime();
       const keepFrom = now - KEEP_MS;
@@ -312,10 +330,13 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
       for (const [hour, cents] of fetched) hours.set(hour, cents / 100);
       const file: ConfirmedFile = {
         apiKeyId: keyId,
+        // 응답에 기준 시각이 없으면(아직 내보낸 데이터 없음) 같은 키는 앞 기준을 잇고,
+        // 새 키는 범위 시작으로 둔다 — 기준 시각 앞의 확정이 없으니 모두 추정으로 보게 된다
         refreshedAt: refreshedAt ?? (sameKey ? previous.refreshedAt : new Date(start).toISOString()),
         syncedAt: new Date(now).toISOString(),
         hours: sortedHours(hours),
       };
+      assertCurrent(myEpoch);
       try {
         await writeFileAtomic(confirmedPath(deps.dir), `${JSON.stringify(file, null, 2)}\n`);
       } catch (error) {
@@ -324,6 +345,8 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
       }
       return { state: "idle", syncedAt: file.syncedAt, refreshedAt: file.refreshedAt };
     } catch (error) {
+      // 옛 시대의 결과는 상태에 반영하지 않으므로 지금 상태를 그대로 돌려준다
+      if (error instanceof StaleRunError) return current;
       const code: CostSyncErrorCode = error instanceof CostApiError ? error.code : "network";
       return { state: "idle", ...meta, lastError: code };
     }
@@ -333,7 +356,8 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
     if (running) {
       // 키가 바뀐 뒤의 요청이면 앞 동기화가 끝난 다음 새로 한다
       if (running.epoch === epoch) return running.promise;
-      return running.promise.then(() => syncNow());
+      const again = () => syncNow();
+      return running.promise.then(again, again);
     }
     const myEpoch = epoch;
     const promise = run(myEpoch)
@@ -364,9 +388,9 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
         setStatus({ state: "disabled" });
         return;
       }
-      cancelTimer = setTimer(() => void syncNow(), SYNC_INTERVAL_MS);
+      cancelTimer = setTimer(() => void syncNow().catch(() => undefined), SYNC_INTERVAL_MS);
       await syncNow();
-    })();
+    })().catch(() => undefined);
   }
 
   async function listAppKeys(): Promise<AppKeyChoice[]> {

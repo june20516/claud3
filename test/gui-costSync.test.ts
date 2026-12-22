@@ -423,6 +423,126 @@ describe("createCostSync", () => {
     }
   });
 
+  it("키 목록을 기다리는 사이 keysChanged가 오면 옛 키 id를 쓰지 않고 confirmed.json도 쓰지 않는다", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let appKey = APP_KEY;
+    let keyId: string | undefined;
+    const writeKeyId = vi.fn(async (id: string | undefined) => {
+      keyId = id;
+    });
+    const fetch = fakeFetch(async (url) => {
+      if (url.pathname.endsWith("api_keys")) {
+        await gate;
+        return MATCHING_KEYS;
+      }
+      return costPage([{ start: "2026-12-10T01:00:00Z", amount: "100" }]);
+    });
+    const sync = createCostSync({
+      adminKey: async () => ADMIN_KEY,
+      appKey: async () => appKey,
+      fetch,
+      dir,
+      now: () => NOW,
+      startedOn: async () => "2026-12-01",
+      readKeyId: () => keyId,
+      writeKeyId,
+      onChange: () => {},
+      onWarning: () => {},
+      setTimer: () => () => {},
+    });
+    const first = sync.syncNow();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    // API 키를 바꿨다: 새 키는 apikey_02의 hint와 맞는다
+    appKey = "sk-ant-api03-ZZZxxxxxxxxxxxxxxxxxxxxx-abcd";
+    sync.keysChanged();
+    release();
+    await first;
+    await vi.waitFor(() => expect(sync.status()).toMatchObject({ state: "idle" }));
+    expect(writeKeyId.mock.calls).toEqual([["apikey_02"]]);
+    expect(costUrls(fetch).every((u) => u.searchParams.getAll("api_key_ids[]")[0] === "apikey_02")).toBe(true);
+    expect((await confirmedJson()).apiKeyId).toBe("apikey_02");
+  });
+
+  it("비용을 받는 사이 stop되면 confirmed.json을 쓰지 않는다", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const { sync, fetch } = makeSync({
+      keyId: "apikey_01",
+      route: async () => {
+        await gate;
+        return costPage([{ start: "2026-12-10T01:00:00Z", amount: "100" }]);
+      },
+    });
+    const done = sync.syncNow();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    sync.stop();
+    release();
+    await done;
+    await expect(readFile(join(dir, "usage", "confirmed.json"), "utf8")).rejects.toThrow();
+  });
+
+  it("키 id를 저장하지 못하면 write", async () => {
+    const fetch = fakeFetch(route());
+    const sync = createCostSync({
+      adminKey: async () => ADMIN_KEY,
+      appKey: async () => APP_KEY,
+      fetch,
+      dir,
+      now: () => NOW,
+      startedOn: async () => "2026-12-01",
+      readKeyId: () => undefined,
+      writeKeyId: async () => {
+        throw new Error("config.json 깨짐");
+      },
+      onChange: () => {},
+      onWarning: () => {},
+    });
+    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "write" });
+    expect(costUrls(fetch)).toHaveLength(0);
+  });
+
+  it("onChange가 던져도 동기화는 끝나고 처리되지 않은 거절이 없다", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const timers: Array<() => void> = [];
+      const fetch = fakeFetch(() => costPage([]));
+      const sync = createCostSync({
+        adminKey: async () => ADMIN_KEY,
+        appKey: async () => APP_KEY,
+        fetch,
+        dir,
+        now: () => NOW,
+        startedOn: async () => "2026-12-01",
+        readKeyId: () => "apikey_01",
+        writeKeyId: async () => {},
+        onChange: () => {
+          throw new Error("listener broke");
+        },
+        onWarning: () => {},
+        setTimer: (fn) => {
+          timers.push(fn);
+          return () => {};
+        },
+      });
+      sync.start();
+      await vi.waitFor(() => expect(sync.status()).toMatchObject({ state: "idle" }));
+      timers[0]();
+      await vi.waitFor(() => expect(costUrls(fetch)).toHaveLength(2));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(sync.status()).toMatchObject({ state: "idle" });
+      expect(sync.status()).not.toHaveProperty("lastError");
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("동시에 두 번 부르면 한 번만 돈다", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => {
