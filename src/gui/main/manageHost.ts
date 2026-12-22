@@ -56,6 +56,8 @@ export interface ManageHostDeps {
   onSettingsChanged(): void;
   /** 관리 창에 보낼 상태 */
   onStateChanged(state: ManageState): void;
+  /** 관리 창이 열려 있는지. 거짓이면 상태를 계산하지 않는다(가져오기 훑기를 아낀다). 없으면 늘 열림으로 본다 */
+  isOpen?(): boolean;
   /** 키를 저장하거나 지웠다(시작 창 다시 시도 등) */
   onKeysChanged(kind: KeyKind): void;
   onWarning(text: string): void;
@@ -150,6 +152,7 @@ export function createManageHost(deps: ManageHostDeps): ManageHost {
   }
 
   async function refreshState(): Promise<void> {
+    if (deps.isOpen?.() === false) return;
     try {
       deps.onStateChanged(await manageState());
     } catch (error) {

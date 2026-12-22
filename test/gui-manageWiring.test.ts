@@ -4,12 +4,13 @@ import type { AppState } from "../src/gui/main/appState.js";
 import {
   createAppConfigAccess,
   createManageWiring,
+  createMenuSettings,
   syncStateOf,
   writeCostSyncKeyId,
   type ManageServices,
   type ManageWiringParams,
 } from "../src/gui/main/manageWiring.js";
-import { defaultPanels } from "../src/gui/shared/ipc.js";
+import { defaultPanels, type GeneralSettings, type SettingsResult } from "../src/gui/shared/ipc.js";
 import type { UserConfig, UserConfigResult } from "../src/userConfig.js";
 
 function fakeServices(config: UserConfig = {}): ManageServices & { current: { value: UserConfig } } {
@@ -139,6 +140,7 @@ describe("createManageWiring", () => {
       now: () => new Date("2026-12-22T00:00:00Z"),
       onSettingsChanged: vi.fn(),
       onStateChanged: vi.fn(),
+      isOpen: () => true,
       retryStartup: vi.fn(),
       onWarning: vi.fn(),
       ...over,
@@ -193,5 +195,76 @@ describe("createManageWiring", () => {
     const p = params({ services: () => services });
     expect((await createManageWiring(p).manageState()).importPending).toBe(3);
     expect(p.importPending).toHaveBeenCalledWith(services);
+  });
+
+  it("관리 창이 닫혀 있으면 상태를 계산하지도 보내지도 않는다", async () => {
+    const services = fakeServices();
+    const p = params({ services: () => services, isOpen: () => false });
+    const host = createManageWiring(p);
+    await host.saveKey("admin", "sk-ant-admin01-new");
+    await host.refreshState();
+    expect(p.onStateChanged).not.toHaveBeenCalled();
+    expect(p.importPending).not.toHaveBeenCalled();
+  });
+});
+
+describe("createMenuSettings", () => {
+  function menu(options: { saved?: UserConfig; results?: Array<SettingsResult | Error> } = {}) {
+    const saved = { value: options.saved ?? {} };
+    const results = [...(options.results ?? [])];
+    const applied: string[] = [];
+    const deps = {
+      config: { read: () => saved.value },
+      setGeneral: vi.fn(async (patch: Partial<GeneralSettings>): Promise<SettingsResult> => {
+        const next = results.shift() ?? { ok: true };
+        if (next instanceof Error) throw next;
+        if (next.ok && patch.theme !== undefined) saved.value = { ...saved.value, guiTheme: patch.theme };
+        return next;
+      }),
+      applyTheme: vi.fn((theme: string) => void applied.push(theme)),
+      rebuildMenu: vi.fn(),
+      onWarning: vi.fn(),
+    };
+    return { settings: createMenuSettings(deps), deps, applied };
+  }
+
+  it("밝기를 저장하지 못하면 이번 실행에는 고른 밝기를 쓴다", async () => {
+    const { settings, deps, applied } = menu({ saved: { guiTheme: "light" }, results: [{ ok: false, reason: "configBroken" }] });
+    await settings.setTheme("dark");
+    expect(settings.currentTheme()).toBe("dark");
+    expect(applied).toEqual(["dark"]);
+    expect(deps.rebuildMenu).toHaveBeenCalled();
+    expect(deps.onWarning).toHaveBeenCalledWith("설정을 저장하지 못했습니다: 설정 파일을 읽을 수 없습니다");
+  });
+
+  it("저장하지 못한 밝기가 있을 때 저장된 값과 같은 밝기를 고르면 그 밝기로 돌아온다", async () => {
+    const { settings, deps, applied } = menu({ saved: { guiTheme: "light" }, results: [{ ok: false, reason: "configBroken" }] });
+    await settings.setTheme("dark");
+    deps.rebuildMenu.mockClear();
+    await settings.setTheme("light");
+    expect(settings.currentTheme()).toBe("light");
+    expect(applied.at(-1)).toBe("light");
+    expect(deps.rebuildMenu).toHaveBeenCalled();
+  });
+
+  it("reset은 저장하지 못한 밝기를 지운다", async () => {
+    const { settings } = menu({ saved: { guiTheme: "light" }, results: [{ ok: false, reason: "configBroken" }] });
+    await settings.setTheme("dark");
+    settings.reset();
+    expect(settings.currentTheme()).toBe("light");
+  });
+
+  it("혼잣말 저장이 거절되면 영어 코드 없이 한국어 문구로 경고하고 메뉴를 되돌린다", async () => {
+    const { settings, deps } = menu({ saved: { showThinking: true }, results: [{ ok: false, reason: "invalid" }] });
+    await settings.toggleShowThinking();
+    expect(deps.setGeneral).toHaveBeenCalledWith({ showThinking: false });
+    expect(deps.onWarning).toHaveBeenCalledWith("설정을 저장하지 못했습니다");
+    expect(deps.rebuildMenu).toHaveBeenCalled();
+  });
+
+  it("처리기가 던지면 그 이유를 붙여 경고한다", async () => {
+    const { settings, deps } = menu({ results: [new Error("잠금을 얻지 못했습니다")] });
+    await settings.toggleShowThinking();
+    expect(deps.onWarning).toHaveBeenCalledWith("설정을 저장하지 못했습니다: 잠금을 얻지 못했습니다");
   });
 });
