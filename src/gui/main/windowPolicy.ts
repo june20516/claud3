@@ -1,4 +1,43 @@
-// 창 동작의 순수 규칙: 화면 다시 불러오기 횟수 상한, 새 창 위치 비키기. Electron을 모른다.
+// 창 동작의 순수 규칙: 창 크기, 화면 다시 불러오기 횟수 상한, 새 창 위치 비키기. Electron을 모른다.
+
+export type AppWindowKind = "start" | "chat" | "manage";
+
+interface SavedBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** BrowserWindow 생성 옵션 중 크기·위치 */
+export interface WindowSizeOptions {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  minWidth?: number;
+  minHeight?: number;
+}
+
+const START_SIZE = { width: 720, height: 560 };
+const DEFAULT_CHAT_SIZE = { width: 1100, height: 760 };
+/** 관리 창 기본·최소 크기(spec 4.1) */
+const DEFAULT_MANAGE_SIZE = { width: 1040, height: 720 };
+const MANAGE_MIN_SIZE = { width: 760, height: 520 };
+
+/** 창 종류별 크기. 시작 창은 고정, 대화·관리 창은 저장한 크기·위치(없으면 기본), 관리 창은 최소 크기를 넘게 */
+export function windowSize(kind: AppWindowKind, saved: SavedBounds | undefined): WindowSizeOptions {
+  if (kind === "start") return { ...START_SIZE };
+  if (kind === "chat") return { ...(saved ?? DEFAULT_CHAT_SIZE) };
+  const base = saved ?? DEFAULT_MANAGE_SIZE;
+  return {
+    ...base,
+    width: Math.max(base.width, MANAGE_MIN_SIZE.width),
+    height: Math.max(base.height, MANAGE_MIN_SIZE.height),
+    minWidth: MANAGE_MIN_SIZE.width,
+    minHeight: MANAGE_MIN_SIZE.height,
+  };
+}
 
 /** 최근 windowMs 안에 max번까지만 허용한다 */
 export function createReloadLimiter(params: { max: number; windowMs: number; now?: () => number }): { allow(): boolean } {

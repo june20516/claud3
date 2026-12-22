@@ -8,6 +8,7 @@ import {
   panelsStateMessage,
   parseAppState,
   touchRecentProject,
+  withManageBounds,
   type AppState,
 } from "../src/gui/main/appState.js";
 import { defaultPanels } from "../src/gui/shared/ipc.js";
@@ -64,6 +65,22 @@ describe("parseAppState 보조 패널 항목", () => {
     expect(parseAppState({ panels: { summaryBlocks: "x" } }, (m) => blocks.push(m)).panels.summaryBlocks).toEqual(defaultPanels().summaryBlocks);
     expect(blocks).toHaveLength(1);
     expect(parseAppState({ panels: { portrait: { x: Number.NaN, y: 0 } } }, () => undefined).panels.portrait).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("withManageBounds", () => {
+  const bounds = { x: 1, y: 2, width: 900, height: 600 };
+
+  it("관리 창 기록이 없으면 기본 화면과 함께 창 크기를 남긴다", () => {
+    const state = parseAppState({}, () => undefined);
+    expect(withManageBounds(state, bounds).manage).toEqual({ section: "settings:keys", bounds });
+  });
+
+  it("마지막 화면은 두고 창 크기만 바꾼다", () => {
+    const state = parseAppState({ manage: { section: "settings:cost" } }, () => undefined);
+    const next = withManageBounds(state, bounds);
+    expect(next.manage).toEqual({ section: "settings:cost", bounds });
+    expect(state.manage).toEqual({ section: "settings:cost" });
   });
 });
 

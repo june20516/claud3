@@ -234,7 +234,8 @@ async function setup(options: FakeOptions = {}) {
     readWorkspace: async () => ({ directory: "~/proj", branch: "main" }),
     // 파일 접근과 같은 findProjectRoot 결과(시험은 cwd 위 폴더)
     projectRoot: async () => "/work",
-    showThinking: () => true,
+    // main이 저장된 언어·단축키로 만든 설정(기본값과 다르게 두어 덮어쓰지 않는지 본다)
+    settings: () => ({ showThinking: false, language: "en", shortcuts: effectiveShortcuts({ find: "CmdOrCtrl+G" }) }),
     carryState: () => ({ phase: "idle" }),
     // 저장소가 아는 id는 id1 하나
     attachments: { resolve: (id) => (id === "id1" ? image : undefined) },
@@ -567,7 +568,7 @@ describe("createConversationHost", () => {
     expect(resent).toMatchObject({ id: 1, request: { toolName: "Bash" } });
     expect(after.find((message) => message.channel === "settings:changed")).toEqual({
       channel: "settings:changed",
-      settings: { showThinking: true, language: "ko", shortcuts: effectiveShortcuts() },
+      settings: { showThinking: false, language: "en", shortcuts: effectiveShortcuts({ find: "CmdOrCtrl+G" }) },
     });
     await vi.waitFor(() =>
       expect(ctx.of("session:event").some((message) => message.event.type === "history")).toBe(true),

@@ -184,4 +184,31 @@ describe("창 관리자", () => {
     m.releasePersona(1);
     expect(m.holderOfPersona("yuri")).toBeUndefined();
   });
+
+  it("관리 창 id는 따로 기억하고 지울 수 있다", () => {
+    const m = createWindowManager();
+    expect(m.manageWindowId()).toBeUndefined();
+    m.setManageWindow(7);
+    expect(m.manageWindowId()).toBe(7);
+    m.setManageWindow(undefined);
+    expect(m.manageWindowId()).toBeUndefined();
+  });
+
+  it("관리 창은 인격 잠금과 상관없고 대화 창 목록에 들지 않는다", () => {
+    const m = createWindowManager();
+    m.add(win(1));
+    m.setManageWindow(2);
+    expect(m.claimPersona(1, "yuri")).toEqual({ ok: true });
+    expect(m.chatWindows().map((window) => window.id)).toEqual([1]);
+    expect(m.holderOfPersona("yuri")?.id).toBe(1);
+    m.remove(1);
+    expect(m.manageWindowId()).toBe(2);
+  });
+
+  it("관리 창 id로 remove하면 관리 창도 잊는다", () => {
+    const m = createWindowManager();
+    m.setManageWindow(3);
+    m.remove(3);
+    expect(m.manageWindowId()).toBeUndefined();
+  });
 });

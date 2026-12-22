@@ -165,3 +165,8 @@ export function touchRecentProject(state: AppState, path: string, persona: strin
     lastPersona: persona,
   };
 }
+
+/** 관리 창 크기·위치를 남긴다. 처음이면 화면은 기본 화면 */
+export function withManageBounds(state: AppState, bounds: Bounds): AppState {
+  return { ...state, manage: { section: state.manage?.section ?? DEFAULT_MANAGE_SECTION, bounds } };
+}

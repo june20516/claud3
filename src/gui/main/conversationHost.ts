@@ -15,7 +15,6 @@ import { readMood } from "../../persona/mood.js";
 import { resolvePermissionMode } from "../../userConfig.js";
 import type { WorkspaceInfo } from "../../workspaceInfo.js";
 import type { MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
-import { effectiveShortcuts } from "../shared/shortcuts.js";
 import type { ConversationHost, ConversationHostDeps } from "./conversationHostTypes.js";
 import { createCostSummaryRelay } from "./costSummaryRelay.js";
 import { createHiddenTurns } from "./hiddenTurn.js";
@@ -365,11 +364,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     ready() {
       postState();
       postPersona();
-      // 언어와 저장된 단축키는 아직 잇지 않아 기본값을 보낸다
-      post({
-        channel: "settings:changed",
-        settings: { showThinking: deps.showThinking(), language: "ko", shortcuts: effectiveShortcuts() },
-      });
+      post({ channel: "settings:changed", settings: deps.settings() });
       post({ channel: "carry:state", state: deps.carryState() });
       // 기다리던 요청을 id 순서대로 다시 보낸다.
       requests.resend();

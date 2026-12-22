@@ -15,6 +15,7 @@ import { initialMood, readMood } from "../src/persona/mood.js";
 import type { PersonaProfile } from "../src/persona/profile.js";
 import { readUsage } from "../src/usageStore.js";
 import { fakeModelClient } from "./fakeModelClient.js";
+import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
 import { FakeRunner, type FakeRunnerSession } from "./fakeRunner.js";
 
 const CWD = "/work/proj";
@@ -115,7 +116,7 @@ function setup() {
       attachments: { resolve: () => undefined },
       readWorkspace: async () => ({ directory: "~/proj" }),
       projectRoot: async () => CWD,
-      showThinking: () => true,
+      settings: () => ({ showThinking: true, language: "ko", shortcuts: effectiveShortcuts() }),
       carryState: () => flow.state(),
       actions: {
         newConversation: async () => undefined,

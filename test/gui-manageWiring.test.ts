@@ -1,0 +1,197 @@
+import { describe, expect, it, vi } from "vitest";
+import type { KeyKind } from "../src/auth.js";
+import type { AppState } from "../src/gui/main/appState.js";
+import {
+  createAppConfigAccess,
+  createManageWiring,
+  syncStateOf,
+  writeCostSyncKeyId,
+  type ManageServices,
+  type ManageWiringParams,
+} from "../src/gui/main/manageWiring.js";
+import { defaultPanels } from "../src/gui/shared/ipc.js";
+import type { UserConfig, UserConfigResult } from "../src/userConfig.js";
+
+function fakeServices(config: UserConfig = {}): ManageServices & { current: { value: UserConfig } } {
+  const current = { value: config };
+  return {
+    current,
+    userConfig: () => current.value,
+    reloadUserConfig: vi.fn(async () => undefined),
+    keys: { api: async () => "unused", invalidate: vi.fn() },
+    configWarning: vi.fn(),
+  };
+}
+
+describe("createAppConfigAccess", () => {
+  it("공용 기능이 있으면 그 설정을 읽고 다시 읽기도 공용 기능에 맡긴다", async () => {
+    const services = fakeServices({ showThinking: false });
+    const readConfig = vi.fn(async (): Promise<UserConfigResult> => ({ config: {}, warnings: [] }));
+    const access = createAppConfigAccess({ services: () => services, readConfig, writeConfig: vi.fn(), onWarning: vi.fn() });
+    access.setFallback({ showThinking: true });
+    expect(access.read()).toEqual({ showThinking: false });
+    await access.reload();
+    expect(services.reloadUserConfig).toHaveBeenCalledOnce();
+    expect(readConfig).not.toHaveBeenCalled();
+  });
+
+  it("공용 기능이 없으면(시작 오류) 파일에서 직접 읽고, 같은 경고는 한 번만 낸다", async () => {
+    const onWarning = vi.fn();
+    const readConfig = vi.fn(async (): Promise<UserConfigResult> => ({ config: { uiLanguage: "en" }, warnings: ["잘못된 값"] }));
+    const access = createAppConfigAccess({ services: () => undefined, readConfig, writeConfig: vi.fn(), onWarning });
+    expect(access.read()).toEqual({});
+    await access.reload();
+    await access.reload();
+    expect(access.read()).toEqual({ uiLanguage: "en" });
+    expect(onWarning).toHaveBeenCalledTimes(1);
+    expect(onWarning).toHaveBeenCalledWith("잘못된 값");
+  });
+
+  it("setFallback은 경고 없이 공용 기능 전의 설정을 정한다", () => {
+    const access = createAppConfigAccess({ services: () => undefined, readConfig: vi.fn(), writeConfig: vi.fn(), onWarning: vi.fn() });
+    access.setFallback({ guiTheme: "dark" });
+    expect(access.read()).toEqual({ guiTheme: "dark" });
+  });
+});
+
+describe("writeCostSyncKeyId", () => {
+  function memoryConfig(initial: UserConfig) {
+    const disk = { value: initial };
+    let loaded = initial;
+    return {
+      disk,
+      access: {
+        read: () => loaded,
+        reload: vi.fn(async () => {
+          loaded = disk.value;
+        }),
+        write: vi.fn(async (patch: Partial<UserConfig>) => {
+          const next: Record<string, unknown> = { ...disk.value };
+          for (const [key, value] of Object.entries(patch)) {
+            if (value === undefined) delete next[key];
+            else next[key] = value;
+          }
+          disk.value = next as UserConfig;
+        }),
+      },
+    };
+  }
+
+  it("다시 읽은 costSync에 키 id를 합쳐 쓰고 다시 읽는다", async () => {
+    const { disk, access } = memoryConfig({ showThinking: false });
+    disk.value = { showThinking: false, costSync: {} };
+    await writeCostSyncKeyId(access, "key_1");
+    expect(disk.value).toEqual({ showThinking: false, costSync: { apiKeyId: "key_1" } });
+    expect(access.read()).toEqual(disk.value);
+  });
+
+  it("undefined면 키 id를 지우고 남는 것이 없으면 costSync 키도 지운다", async () => {
+    const { disk, access } = memoryConfig({ costSync: { apiKeyId: "old" } });
+    await writeCostSyncKeyId(access, undefined);
+    expect(disk.value).toEqual({});
+  });
+});
+
+describe("syncStateOf", () => {
+  it("동기화 상태를 비용 패널 상태로 줄인다", () => {
+    expect(syncStateOf({ state: "disabled" })).toBe("disabled");
+    expect(syncStateOf({ state: "needsKeyChoice" })).toBe("needsKeyChoice");
+    expect(syncStateOf({ state: "idle", syncedAt: "x" })).toBe("ok");
+    expect(syncStateOf({ state: "running" })).toBe("ok");
+    expect(syncStateOf({ state: "idle", lastError: "auth" })).toBe("failed");
+    expect(syncStateOf({ state: "running", lastError: "network" })).toBe("failed");
+  });
+});
+
+describe("createManageWiring", () => {
+  function params(over: Partial<ManageWiringParams> & { services?: () => ManageServices | undefined } = {}): ManageWiringParams {
+    const services = over.services ?? (() => undefined);
+    let appState: AppState = { recentProjects: [], panels: defaultPanels() };
+    const keychain = new Map<KeyKind, string>();
+    return {
+      services,
+      config: createAppConfigAccess({
+        services,
+        readConfig: async () => ({ config: {}, warnings: [] }),
+        writeConfig: async () => undefined,
+        onWarning: vi.fn(),
+      }),
+      keychain: {
+        read: async (kind) => keychain.get(kind),
+        write: async (kind, value) => void keychain.set(kind, value),
+        delete: async (kind) => void keychain.delete(kind),
+      },
+      checkKey: async () => "ok",
+      costSync: {
+        status: () => ({ state: "disabled" }),
+        syncNow: async () => ({ state: "disabled" }),
+        stop: vi.fn(),
+        keysChanged: vi.fn(),
+        listAppKeys: async () => [],
+      },
+      usage: { read: async () => ({ startingCreditUsd: 0, spentUsd: 0 }) },
+      importPending: vi.fn(async () => 3),
+      appState: {
+        read: async () => appState,
+        update: async (patch) => (appState = patch(appState)),
+      },
+      today: () => "2026-12-22",
+      now: () => new Date("2026-12-22T00:00:00Z"),
+      onSettingsChanged: vi.fn(),
+      onStateChanged: vi.fn(),
+      retryStartup: vi.fn(),
+      onWarning: vi.fn(),
+      ...over,
+    };
+  }
+
+  it("공용 기능이 없을 때 API 키를 저장하면 시작 단계를 다시 돈다", async () => {
+    const p = params();
+    const host = createManageWiring(p);
+    await host.saveKey("api", "sk-ant-api03-new");
+    expect(p.retryStartup).toHaveBeenCalledOnce();
+  });
+
+  it("공용 기능이 있으면 API 키를 바꿔도 시작 단계를 다시 돌지 않고 키 캐시를 지운다", async () => {
+    const services = fakeServices();
+    const p = params({ services: () => services });
+    const host = createManageWiring(p);
+    await host.saveKey("api", "sk-ant-api03-new");
+    expect(p.retryStartup).not.toHaveBeenCalled();
+    expect(services.keys.invalidate).toHaveBeenCalledWith("api");
+  });
+
+  it("Admin 키를 저장해도 시작 단계를 다시 돌지 않는다", async () => {
+    const p = params();
+    await createManageWiring(p).saveKey("admin", "sk-ant-admin01-new");
+    expect(p.retryStartup).not.toHaveBeenCalled();
+  });
+
+  it("공용 기능이 없으면 가져올 설정 수는 0이고 읽지 않는다", async () => {
+    const p = params();
+    const state = await createManageWiring(p).manageState();
+    expect(state.importPending).toBe(0);
+    expect(p.importPending).not.toHaveBeenCalled();
+  });
+
+  it("가져올 설정 수를 읽지 못하면 구성 경고 거르기로 알리고 0으로 둔다", async () => {
+    const services = fakeServices();
+    const p = params({
+      services: () => services,
+      importPending: vi.fn(async () => {
+        throw new Error("읽기 실패");
+      }),
+    });
+    const state = await createManageWiring(p).manageState();
+    expect(state.importPending).toBe(0);
+    expect(services.configWarning).toHaveBeenCalledWith("가져올 설정 수를 읽지 못했습니다: 읽기 실패");
+    expect(p.onWarning).not.toHaveBeenCalled();
+  });
+
+  it("공용 기능이 있으면 가져올 설정 수를 그 공용 기능으로 읽는다", async () => {
+    const services = fakeServices();
+    const p = params({ services: () => services });
+    expect((await createManageWiring(p).manageState()).importPending).toBe(3);
+    expect(p.importPending).toHaveBeenCalledWith(services);
+  });
+});

@@ -18,9 +18,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { openConversation } from "../../app/conversation.js";
 import { createAppServices, waitForMigrationBeforeExit, type AppServices } from "../../app/services.js";
-import { readApiKey } from "../../auth.js";
+import { deleteKey, readApiKey, readKey, writeKey } from "../../auth.js";
 import type { CarryOver } from "../../harness/carryOver.js";
 import { findProjectRoot } from "../../harness/config/rulebook.js";
+import { pendingCount, scanSources } from "../../harness/import/status.js";
+import { allSources } from "../../harness/import/sources/index.js";
+import { createOnceWarning } from "../../harness/session.js";
 import { resolvePriceTable } from "../../harness/pricing.js";
 import { createHistorySaver, HISTORY_SIZE, loadHistory } from "../../inputHistory.js";
 import { personaColor, type PersonaDisplay } from "../../persona/display.js";
@@ -30,34 +33,45 @@ import { listPersonas, loadProfile } from "../../persona/store.js";
 import { CLAUDE_SDK_RUNNER_ID } from "../../runner/claudeSdk/runner.js";
 import { SESSION_LIST_LIMIT } from "../../sessionList.js";
 import { onUsageCall } from "../../usageLog.js";
-import { configDir, resetStartingCredit } from "../../usageStore.js";
-import { readUserConfig, writeUserConfig, type GuiTheme } from "../../userConfig.js";
+import { configDir, readUsage, resetStartingCredit } from "../../usageStore.js";
+import { readUserConfig, userConfigAppSettings, writeUserConfig, type GuiTheme } from "../../userConfig.js";
 import { readWorkspaceInfo } from "../../workspaceInfo.js";
 import {
   INVOKE_CHANNELS,
   invokeChannel,
   MAIN_CHANNEL,
   type MainToRenderer,
+  type ManageSection,
   type PersonaCard,
+  type SettingsResult,
   type ScreenErrorKind,
   type ScreenPhase,
   type WindowState,
 } from "../shared/ipc.js";
 import { productName } from "../shared/product.js";
-import { createAppStateStore, panelsStateMessage, touchRecentProject, type AppState } from "./appState.js";
+import { createAppStateStore, panelsStateMessage, touchRecentProject, withManageBounds, type AppState } from "./appState.js";
 import { createAttachmentStore, type DecodedImage, type ImageCodec } from "./attachments.js";
 import { createCarryFlow, type CarryFlow } from "./carryFlow.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";
 import { createCostReader, dayKey } from "./costSummary.js";
+import { createCostSync, readConfirmed } from "./costSync.js";
+import { checkKey, type FetchLike } from "./keyCheck.js";
+import { createAppConfigAccess, createManageWiring, syncStateOf, writeCostSyncKeyId } from "./manageWiring.js";
+import { uiSettings, type UiSettings } from "./uiSettings.js";
 import { createFileAccess, type FileAccess } from "./fileAccess.js";
 import { CONTENT_SECURITY_POLICY } from "./csp.js";
 import {
   parseAnswerPermissionArgs,
   parseAnswerQuestionArgs,
+  parseAppKeyIdArg,
   parseCarryChoice,
   parseCompactArgs,
   parseContinueWithPersonaArgs,
   parseFindArgs,
+  parseGeneralPatch,
+  parseKeyKind,
+  parseKeyValue,
+  parseManageSection,
   parseModeArgs,
   parseNewConversationArgs,
   parseOpenProjectArgs,
@@ -66,11 +80,13 @@ import {
   parsePathArg,
   parsePathsArg,
   parsePrepareAttachmentArgs,
+  parsePriceArgs,
+  parseRecordingArg,
   parseSendArgs,
+  parseShortcutArgs,
   parseStringArg,
   parseUsdArg,
 } from "./ipcArgs.js";
-import { effectiveShortcuts } from "../shared/shortcuts.js";
 import { buildMenuTemplate, menuActionToMessage, type UiMenuAction } from "./menu.js";
 import { createStartCommands, START_NOT_READY_MESSAGE, type StartCommands } from "./personaCreate.js";
 import { choosePersona, orderPersonaNames, recentProjectCards, sessionCards } from "./projectOpen.js";
@@ -92,6 +108,7 @@ const ZOOM_STEP = 0.5;
 const ALL_PERSONAS_BUSY_MESSAGE = "모든 인격이 다른 창에서 대화 중이에요";
 const FOLDER_NOT_FOUND_MESSAGE = "폴더를 찾을 수 없어요";
 const SETTINGS_WRITE_FAILED_MESSAGE = "설정을 저장하지 못했습니다";
+const CONFIG_BROKEN_MESSAGE = "설정 파일을 읽을 수 없습니다";
 const APP_STATE_WRITE_FAILED_MESSAGE = "앱 상태를 저장하지 못했습니다";
 const CARRY_CANCEL_FAILED_MESSAGE = "이어가기를 멈추지 못했습니다";
 const RELOAD_GAVE_UP_MESSAGE = "화면이 계속 멈춰 다시 불러오지 않았어요. 창을 닫았다가 다시 열어 주세요";
@@ -126,7 +143,12 @@ interface StartEntry extends EntryBase {
   commands: StartCommands;
 }
 
-type Entry = ChatEntry | StartEntry;
+/** 관리 창(앱에 하나). 대화 없이 관리 처리기만 쓴다 */
+interface ManageEntry extends EntryBase {
+  kind: "manage";
+}
+
+type Entry = ChatEntry | StartEntry | ManageEntry;
 
 const configRoot = configDir();
 const personasDir = join(configRoot, "personas");
@@ -137,8 +159,8 @@ const windowManager = createWindowManager();
 const entries = new Map<number, Entry>();
 
 let services: AppServices | undefined;
-let showThinking = true;
-let guiTheme: GuiTheme = "system";
+/** 저장하지 못한 화면 밝기. 이번 실행에는 이 값을 쓴다(저장된 설정을 다시 알리면 지운다) */
+let themeOverride: GuiTheme | undefined;
 /** 종료를 시작함(대화를 닫는 중) */
 let quitting = false;
 /** 대화를 다 닫고 옮기기를 기다렸음 — 이제 정말 끝낸다 */
@@ -156,16 +178,75 @@ let noticesSubscribed = false;
 /** 대화 호스트의 권한·질문 요청 id. 같은 창에서 호스트를 바꿔도 겹치지 않게 프로세스 단위로 센다 */
 let lastRequestId = 0;
 
+/** 앱 설정. 공용 기능이 있으면 그 값, 없으면(시작 전·시작 오류) 파일에서 읽은 값 */
+const appConfig = createAppConfigAccess({
+  services: () => services,
+  readConfig: () => readUserConfig(configRoot),
+  writeConfig: (patch) => writeUserConfig(patch, configRoot),
+  onWarning: warn,
+});
+
+const appStateStore = createAppStateStore({ file: join(configRoot, "gui", "state.json"), onWarning: warn });
+
+/** 비용 동기화·연결 확인이 쓰는 fetch(키 값은 헤더로만 간다) */
+const fetchApi: FetchLike = (url, init) => fetch(url, init);
+
+/** 확정 금액 동기화. 공용 기능을 만든 뒤 start, 종료 때 stop */
+const costSync = createCostSync({
+  adminKey: () => readKey("admin"),
+  appKey: () => services?.keys.api() ?? readApiKey(),
+  fetch: fetchApi,
+  dir: configRoot,
+  now: () => new Date(),
+  startedOn: async () => (await readUsage(configRoot)).startedOn,
+  readKeyId: () => appConfig.read().costSync?.apiKeyId,
+  writeKeyId: (id) => writeCostSyncKeyId(appConfig, id),
+  onChange: (status) => {
+    // 확정 금액이 바뀌었을 수 있으니 열린 창의 비용 요약을 다시 보낸다
+    if (status.state !== "running") void refreshCostSummaries();
+    void refreshManage();
+  },
+  onWarning: warn,
+});
+
+const confirmedWarning = createOnceWarning(warn);
+
 /** 비용 기록 읽기. 파일 캐시를 창끼리 나눠 쓰게 프로세스에 하나 */
 const costReader = createCostReader({
   dir: configRoot,
   now: () => new Date(),
   onWarning: warn,
-  // 공용 기능을 만들기 전에는 기본 가격표
-  priceTable: () => services?.priceTable() ?? resolvePriceTable(),
+  priceTable: () => resolvePriceTable(appConfig.read().prices),
+  // 깨진 confirmed.json 경고는 읽을 때마다가 아니라 한 번
+  readConfirmed: () => readConfirmed(configRoot, confirmedWarning),
+  syncState: () => syncStateOf(costSync.status()),
 });
 
-const appStateStore = createAppStateStore({ file: join(configRoot, "gui", "state.json"), onWarning: warn });
+/** 관리 창 처리기. 공용 기능이 없어도(시작 오류 화면) 키 저장과 설정 읽기가 된다 */
+const manageHost = createManageWiring({
+  services: () => services,
+  config: appConfig,
+  keychain: { read: (kind) => readKey(kind), write: (kind, value) => writeKey(kind, value), delete: (kind) => deleteKey(kind) },
+  checkKey: (kind, key) => checkKey(kind, key, fetchApi),
+  costSync,
+  usage: { read: () => readUsage(configRoot) },
+  importPending: async (appServices) =>
+    pendingCount(
+      await scanSources({
+        // 관리 창 상태를 읽을 때마다 훑으므로 어댑터 경고도 같은 문구 한 번
+        sources: allSources({ homeDir: appServices.homeDir, env: process.env, onWarning: appServices.configWarning }),
+        store: appServices.harnessStore,
+        appSettings: userConfigAppSettings(appServices.configDir),
+      }),
+    ),
+  appState: appStateStore,
+  today: () => dayKey(new Date()),
+  now: () => new Date(),
+  onSettingsChanged: applySettings,
+  onStateChanged: (state) => postToManage({ channel: "manage:state", state }),
+  retryStartup: () => void retryStartup(),
+  onWarning: warn,
+});
 const saveHistory = createHistorySaver(historyFile, (error) => warn(`입력 기록을 저장하지 못했습니다: ${errorText(error)}`));
 
 function decodedImage(image: NativeImage): DecodedImage {
@@ -338,12 +419,30 @@ function showStartWindow(): void {
   void refreshStartPhase();
 }
 
-// 언어와 저장된 단축키는 아직 잇지 않아 기본값을 보낸다
+/** 운영체제 언어 목록(UI 언어 system용) */
+function systemLanguages(): string[] {
+  const preferred = app.getPreferredSystemLanguages();
+  return preferred.length > 0 ? preferred : [app.getLocale()];
+}
+
+function currentUiSettings(): UiSettings {
+  return uiSettings(appConfig.read(), systemLanguages());
+}
+
 function settingsMessage(): MainToRenderer {
-  return {
-    channel: "settings:changed",
-    settings: { showThinking, language: "ko", shortcuts: effectiveShortcuts() },
-  };
+  return { channel: "settings:changed", settings: currentUiSettings() };
+}
+
+function currentTheme(): GuiTheme {
+  return themeOverride ?? appConfig.read().guiTheme ?? "system";
+}
+
+/** 혼잣말·밝기·언어·단축키가 바뀌었다: 밝기 적용, 모든 창에 settings:changed, 메뉴 다시 만들기(spec D15) */
+function applySettings(): void {
+  themeOverride = undefined;
+  nativeTheme.themeSource = currentTheme();
+  broadcast(settingsMessage());
+  rebuildMenu();
 }
 
 function closeStartWindows(): void {
@@ -356,6 +455,68 @@ function startReady(entry: StartEntry): void {
   markReady(entry);
   // 화면을 다시 불러왔으면 인격 만들기 중 기다리던 질문을 다시 보낸다
   entry.commands.ready();
+}
+
+// ---- 관리 창 ----
+
+/** 여는 중인 관리 창. 거의 동시에 두 번 열어도 하나만 만든다 */
+let openingManage: Promise<void> | undefined;
+
+function manageEntry(): ManageEntry | undefined {
+  const id = windowManager.manageWindowId();
+  const entry = id === undefined ? undefined : entries.get(id);
+  return entry?.kind === "manage" ? entry : undefined;
+}
+
+function postToManage(message: MainToRenderer): void {
+  const entry = manageEntry();
+  if (entry !== undefined) post(entry.window, message);
+}
+
+/** 관리 창이 열려 있을 때만 상태를 다시 보낸다 */
+async function refreshManage(): Promise<void> {
+  if (manageEntry() !== undefined) await manageHost.refreshState();
+}
+
+/** 관리 창을 연다. 이미 있으면 앞으로 가져오고, section이 있으면 그 화면으로(spec D1) */
+async function openManage(section?: ManageSection): Promise<void> {
+  if (quitting) return;
+  if (section !== undefined) {
+    // 열려 있으면 처리기가 manage:state로 화면을 바꾸고, 새로 열면 저장한 화면으로 연다
+    await manageHost.setManageSection(section).catch((error: unknown) => warn(`${APP_STATE_WRITE_FAILED_MESSAGE}: ${errorText(error)}`));
+  }
+  const existing = manageEntry();
+  if (existing !== undefined) {
+    focusWindow(existing.window);
+    return;
+  }
+  openingManage ??= createManageWindow().finally(() => {
+    openingManage = undefined;
+  });
+  await openingManage;
+}
+
+async function createManageWindow(): Promise<void> {
+  const { manage } = await appStateStore.read();
+  if (quitting) return;
+  const window = createAppWindow({
+    kind: "manage",
+    title: productName(app),
+    bounds: manage?.bounds,
+    onBoundsChanged: (bounds) => void updateAppState((state) => withManageBounds(state, bounds)),
+    onReloadGaveUp: showReloadGaveUp,
+  });
+  const id = window.id;
+  const entry: ManageEntry = { kind: "manage", ...entryBase(window) };
+  entries.set(id, entry);
+  windowManager.setManageWindow(id);
+  watchFind(entry);
+  // 단축키 기록 중에 화면을 다시 불러오면 기록이 끝나지 않으므로 메뉴 단축키를 되살린다
+  window.webContents.on("did-start-loading", () => window.webContents.setIgnoreMenuShortcuts(false));
+  window.on("closed", () => {
+    entries.delete(id);
+    windowManager.remove(id);
+  });
 }
 
 // ---- 대화 창 ----
@@ -385,7 +546,7 @@ function makeHost(window: BrowserWindow, cwd: string, persona: string, appServic
     open: openConversation,
     readWorkspace: () => readWorkspaceInfo({ cwd }),
     projectRoot: () => projectRootOf(cwd),
-    showThinking: () => showThinking,
+    settings: currentUiSettings,
     carryState: () => chatEntry(windowId)?.carry.state() ?? { phase: "idle" },
     nextRequestId: () => ++lastRequestId,
     cost: { brief: (sessionId) => costReader.brief(sessionId), subscribe: onUsageCall },
@@ -763,14 +924,22 @@ async function setStartingCredit(usd: number): Promise<{ ok: true } | { ok: fals
   } catch (error) {
     return { ok: false, message: `시작 잔액을 바꾸지 못했습니다: ${errorText(error)}` };
   }
-  // 잔액은 모든 창의 상태 줄에 보인다
-  await Promise.all(chatEntries().flatMap((entry) => (entry.closing ? [] : [entry.host.postCostSummary()])));
+  // 잔액은 모든 창의 상태 줄과 관리 창에 보인다
+  await refreshCostSummaries();
+  void refreshManage();
   return { ok: true };
 }
 
-/** 관리 창 처리기를 아직 잇지 않았다 */
-function manageNotReady(): never {
-  throw new Error("관리 창이 아직 준비되지 않았습니다");
+/** 열린 대화 창마다 비용 요약을 다시 보낸다(가격표·확정 금액·잔액이 바뀌었을 때) */
+async function refreshCostSummaries(): Promise<void> {
+  await Promise.all(chatEntries().flatMap((entry) => (entry.closing ? [] : [entry.host.postCostSummary()])));
+}
+
+/** 가격표를 바꿨으면 금액이 바로 바뀌게 비용 요약을 다시 보낸다(spec D21) */
+async function afterPriceChange(result: Promise<SettingsResult>): Promise<SettingsResult> {
+  const settled = await result;
+  if (settled.ok) void refreshCostSummaries();
+  return settled;
 }
 
 /**
@@ -782,6 +951,11 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     if (entry.kind === "start") {
       startReady(entry);
       return;
+    }
+    if (entry.kind === "manage") {
+      post(entry.window, settingsMessage());
+      markReady(entry);
+      return manageHost.refreshState();
     }
     entry.host.ready();
     markReady(entry);
@@ -891,22 +1065,41 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   prepareAttachment: (_entry, args) =>
     attachmentStore.prepare(required(parsePrepareAttachmentArgs(args), "prepareAttachment")),
   attachmentThumb: (_entry, args) => attachmentStore.thumbnail(required(parsePathArg(args), "attachmentThumb")),
-  openManage: manageNotReady,
-  manageState: manageNotReady,
-  setManageSection: manageNotReady,
-  saveKey: manageNotReady,
-  deleteKey: manageNotReady,
-  checkKey: manageNotReady,
-  setGeneral: manageNotReady,
-  setPrice: manageNotReady,
-  resetPrices: manageNotReady,
-  syncCost: manageNotReady,
-  listAppKeys: manageNotReady,
-  setAppKeyId: manageNotReady,
-  setShortcut: manageNotReady,
-  forceShortcut: manageNotReady,
-  resetShortcuts: manageNotReady,
-  setRecordingShortcut: manageNotReady,
+  openManage: (_entry, args) => {
+    // 화면을 고르지 않으면 마지막 화면으로 연다
+    const section = args[0] === undefined ? undefined : required(parseManageSection(args), "openManage");
+    return openManage(section);
+  },
+  manageState: () => manageHost.manageState(),
+  setManageSection: (_entry, args) => manageHost.setManageSection(required(parseManageSection(args), "setManageSection")),
+  // 키 글이 틀려도 던지지 않고 처리기가 invalid 상태로 돌려준다(오류 문구에 키를 싣지 않게)
+  saveKey: (_entry, args) => manageHost.saveKey(required(parseKeyKind(args), "saveKey"), parseKeyValue(args) ?? ""),
+  deleteKey: (_entry, args) => manageHost.deleteKey(required(parseKeyKind(args), "deleteKey")),
+  checkKey: (_entry, args) => manageHost.checkKey(required(parseKeyKind(args), "checkKey")),
+  setGeneral: (_entry, args) => manageHost.setGeneral(required(parseGeneralPatch(args), "setGeneral")),
+  setPrice: (_entry, args) => {
+    const { model, price } = required(parsePriceArgs(args), "setPrice");
+    return afterPriceChange(manageHost.setPrice(model, price));
+  },
+  resetPrices: () => afterPriceChange(manageHost.resetPrices()),
+  syncCost: () => manageHost.syncCost(),
+  listAppKeys: () => manageHost.listAppKeys(),
+  setAppKeyId: (_entry, args) => manageHost.setAppKeyId(required(parseAppKeyIdArg(args), "setAppKeyId")),
+  setShortcut: (_entry, args) => {
+    const { action, key } = required(parseShortcutArgs(args), "setShortcut");
+    return manageHost.setShortcut(action, key);
+  },
+  // key가 null이면 처리기가 invalid로 거절한다
+  forceShortcut: (_entry, args) => {
+    const { action, key } = required(parseShortcutArgs(args), "forceShortcut");
+    return manageHost.forceShortcut(action, key);
+  },
+  resetShortcuts: () => manageHost.resetShortcuts(),
+  setRecordingShortcut: (entry, args) => {
+    const on = required(parseRecordingArg(args), "setRecordingShortcut");
+    // 관리 창에서 단축키를 기록하는 동안 메뉴 단축키가 먼저 먹지 않게 한다(spec 5.5)
+    if (entry.kind === "manage") entry.window.webContents.setIgnoreMenuShortcuts(on);
+  },
 };
 
 function registerIpc(): void {
@@ -930,43 +1123,48 @@ function sendToFocused(action: UiMenuAction): void {
   if (window !== undefined && entries.has(window.id)) post(window, menuActionToMessage(action));
 }
 
-async function toggleShowThinking(): Promise<void> {
-  const next = !showThinking;
+/**
+ * 메뉴의 혼잣말·밝기를 관리 창과 같은 처리기로 저장한다(바뀌면 처리기가 applySettings를 부름).
+ * 저장하지 못했으면 경고하고 false
+ */
+async function saveGeneralFromMenu(patch: Parameters<typeof manageHost.setGeneral>[0]): Promise<boolean> {
+  let reason: string;
   try {
-    await writeUserConfig({ showThinking: next }, configRoot);
+    const result = await manageHost.setGeneral(patch);
+    if (result.ok) return true;
+    reason = result.reason === "configBroken" ? CONFIG_BROKEN_MESSAGE : result.reason;
   } catch (error) {
-    warn(`${SETTINGS_WRITE_FAILED_MESSAGE}: ${errorText(error)}`);
-    rebuildMenu(); // 체크 표시를 원래 값으로 되돌린다
-    return;
+    reason = errorText(error);
   }
-  showThinking = next;
-  broadcast(settingsMessage());
-  rebuildMenu();
+  warn(`${SETTINGS_WRITE_FAILED_MESSAGE}: ${reason}`);
+  return false;
+}
+
+async function toggleShowThinking(): Promise<void> {
+  const next = !(appConfig.read().showThinking ?? true);
+  // 저장하지 못했으면 체크 표시를 원래 값으로 되돌린다
+  if (!(await saveGeneralFromMenu({ showThinking: next }))) rebuildMenu();
 }
 
 /** 화면 밝기를 바꾼다. nativeTheme이 렌더러의 prefers-color-scheme을 따라 바꾼다. 저장이 실패해도 이번 실행에는 적용한다 */
 async function setTheme(theme: GuiTheme): Promise<void> {
-  guiTheme = theme;
+  if (await saveGeneralFromMenu({ theme })) return;
+  themeOverride = theme;
   nativeTheme.themeSource = theme;
-  try {
-    await writeUserConfig({ guiTheme: theme }, configRoot);
-  } catch (error) {
-    warn(`${SETTINGS_WRITE_FAILED_MESSAGE}: ${errorText(error)}`);
-  }
   rebuildMenu();
 }
 
 /**
- * 저장된 화면 밝기를 읽어 적용한다. 설정을 읽지 못하면 경고 없이 system.
+ * 공용 기능 전에 저장된 설정(밝기·언어·단축키)을 읽어 적용한다. 설정을 읽지 못하면 경고 없이 기본값.
  * 잘못된 값의 경고는 여기서 내지 않고, API 키를 읽은 뒤 loadServices 경로(result.warnings)에서 나온다.
  */
-async function applySavedTheme(): Promise<void> {
+async function applySavedSettings(): Promise<void> {
   try {
-    guiTheme = (await readUserConfig(configRoot)).config.guiTheme ?? "system";
+    appConfig.setFallback((await readUserConfig(configRoot)).config);
   } catch {
-    guiTheme = "system";
+    appConfig.setFallback({});
   }
-  nativeTheme.themeSource = guiTheme;
+  nativeTheme.themeSource = currentTheme();
 }
 
 function zoom(dir: "in" | "out" | "reset"): void {
@@ -977,15 +1175,15 @@ function zoom(dir: "in" | "out" | "reset"): void {
 }
 
 function rebuildMenu(): void {
+  const settings = currentUiSettings();
   const template = buildMenuTemplate({
     productName: productName(app),
-    showThinking,
-    theme: guiTheme,
-    // 저장된 언어·단축키와 관리 창은 관리 창 연결에서 잇는다. 그때까지는 기본값
-    language: "ko",
-    shortcuts: effectiveShortcuts(),
+    showThinking: settings.showThinking,
+    theme: currentTheme(),
+    language: settings.language,
+    shortcuts: settings.shortcuts,
     actions: {
-      openManage: () => {},
+      openManage: () => void openManage(),
       newConversation: () => sendToFocused("newConversation"),
       newWindow: () => sendToFocused("newWindow"),
       openProject: () => void openProject(focusedWindow(), undefined),
@@ -1040,7 +1238,6 @@ function loadServices(): Promise<void> {
       return;
     }
     services = result.services;
-    showThinking = result.config.showThinking ?? true;
     for (const warning of result.warnings) warn(warning);
     void result.services.migration.done.then(postStartStates);
     await prepareServices(result.services);
@@ -1060,8 +1257,13 @@ async function prepareServices(appServices: AppServices): Promise<void> {
       appServices.notices.subscribe((text, kind) => notifyAll(text, kind === "info" ? "info" : "warn"));
       noticesSubscribed = true;
     }
+    nativeTheme.themeSource = currentTheme();
     broadcast(settingsMessage());
     rebuildMenu();
+    // Admin 키가 있으면 첫 동기화와 1시간 타이머(다시 확인으로 이 단계를 다시 돌면 처음부터)
+    costSync.start();
+    // 관리 창이 열려 있으면 공용 기능으로 읽는 값(가져올 설정 수 등)을 다시 보낸다
+    void refreshManage();
     startError = undefined;
     startErrorKind = undefined;
     await refreshStartPhase();
@@ -1093,6 +1295,7 @@ async function boot(): Promise<void> {
 
 /** 모든 대화를 닫고, 옮기기 중이면 알린 뒤 끝날 때까지 기다리고 끝낸다 */
 async function shutdown(): Promise<void> {
+  costSync.stop();
   await Promise.allSettled(
     chatEntries().map((entry) => {
       cancelCarry(entry);
@@ -1141,7 +1344,7 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(async () => {
     installContentSecurityPolicy();
     registerIpc();
-    await applySavedTheme(); // 서비스 로드와 무관하게, 창과 메뉴를 만들기 전에 적용한다
+    await applySavedSettings(); // 서비스 로드와 무관하게, 창과 메뉴를 만들기 전에 적용한다
     rebuildMenu();
     // 셸 환경·키를 읽는 동안 시작 창은 phase "loading"으로 보인다
     showStartWindow();
