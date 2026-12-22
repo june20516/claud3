@@ -2,7 +2,7 @@
 // Electron을 모른다. 창마다 하나를 만들고 한 번에 한 흐름만 돈다.
 import { GREETING_REQUEST, handoffRequest, SUMMARY_REQUEST } from "../../app/carryPrompts.js";
 import type { CarryOver } from "../../harness/carryOver.js";
-import type { CarryChoice, MainToRenderer } from "../shared/ipc.js";
+import type { CarryChoice, CarryState, MainToRenderer } from "../shared/ipc.js";
 import type { ConversationHost } from "./conversationHost.js";
 
 export type CarryHost = Pick<
@@ -38,6 +38,8 @@ export interface CarryFlow {
   retryGreeting(): Promise<void>;
   /** 창을 닫음·앱 종료: 진행 중 턴을 멈추고 예약을 푼다 */
   cancel(): Promise<void>;
+  /** 마지막으로 화면에 보낸 진행 상태. 흐름이 없으면 idle(화면을 다시 불러오면 다시 보낸다) */
+  state(): CarryState;
   readonly active: boolean;
 }
 
@@ -58,6 +60,8 @@ interface Run {
   /** 지금 앱의 턴을 돌리는 호스트. 그만둘 때 멈춘다 */
   turnHost?: CarryHost;
   failure?: Failure;
+  /** 마지막으로 화면에 보낸 진행 상태 */
+  shown: CarryState;
 }
 
 function errorText(error: unknown): string {
@@ -71,7 +75,7 @@ export function createCarryFlow(deps: CarryFlowDeps): CarryFlow {
 
   function begin(): Run {
     greetingRetryHost = undefined;
-    current = { cancelled: false };
+    current = { cancelled: false, shown: { phase: "idle" } };
     return current;
   }
 
@@ -79,14 +83,19 @@ export function createCarryFlow(deps: CarryFlowDeps): CarryFlow {
     if (current === run) current = undefined;
   }
 
+  function show(run: Run, state: CarryState): void {
+    run.shown = state;
+    deps.post({ channel: "carry:state", state });
+  }
+
   function finish(run: Run): void {
     end(run);
-    deps.post({ channel: "carry:state", state: { phase: "idle" } });
+    show(run, { phase: "idle" });
   }
 
   function fail(run: Run, failure: Failure): void {
     run.failure = failure;
-    deps.post({ channel: "carry:state", state: { phase: "failed", kind: failure.kind } });
+    show(run, { phase: "failed", kind: failure.kind });
   }
 
   async function runTurn(
@@ -110,7 +119,7 @@ export function createCarryFlow(deps: CarryFlowDeps): CarryFlow {
       finish(run);
       return;
     }
-    deps.post({ channel: "carry:state", state: { phase: "summarizing" } });
+    show(run, { phase: "summarizing" });
     let summary: string;
     try {
       summary = await runTurn(run, host, SUMMARY_REQUEST, { tag: "carrySummary", blockTools: true, hidden: true });
@@ -172,7 +181,7 @@ export function createCarryFlow(deps: CarryFlowDeps): CarryFlow {
     const toDisplayName = await displayNameOrPersona(persona);
     const fromDisplayName = host.displayName ?? (await displayNameOrPersona(host.persona));
     if (run.cancelled) return;
-    deps.post({ channel: "carry:state", state: { phase: "handoff", toDisplayName } });
+    show(run, { phase: "handoff", toDisplayName });
     let note: string;
     try {
       note = await runTurn(run, host, handoffRequest(toDisplayName), {
@@ -236,6 +245,10 @@ export function createCarryFlow(deps: CarryFlowDeps): CarryFlow {
   return {
     get active() {
       return current !== undefined;
+    },
+
+    state() {
+      return current?.shown ?? { phase: "idle" };
     },
 
     async summarize() {

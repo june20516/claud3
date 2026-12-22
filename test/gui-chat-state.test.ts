@@ -426,6 +426,18 @@ describe("reduceChat: 이어받은 글·넘김·그림", () => {
     expect(after.items.at(-1)).not.toHaveProperty("retryImageIds");
   });
 
+  it("앱이 넣은 입력(인수인계 턴) 뒤 실패하면 사용자의 이전 말을 다시 보내지 않는다", () => {
+    const state = run([
+      { type: "userSent", text: "앞 말", imageIds: ["a"] },
+      turnResult(false),
+      { type: "input", entryId: "e9", text: "인수인계 지시", source: "injected" },
+      turnResult(true),
+    ]);
+    expect(state.items.at(-1)).toMatchObject({ kind: "warning" });
+    expect(state.items.at(-1)).not.toHaveProperty("retryText");
+    expect(state.items.at(-1)).not.toHaveProperty("retryImageIds");
+  });
+
   it("greetingFailed는 다시 시도 경고를 붙인다", () => {
     const state = run([{ type: "greetingFailed" }]);
     expect(state.items).toMatchObject([{ kind: "warning", text: "첫 인사를 받지 못했어요", retryGreeting: true }]);

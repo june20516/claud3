@@ -92,7 +92,12 @@ interface FakeOptions {
 function fakeConversation(configDir: string, options: FakeOptions = {}) {
   const listeners: ((event: HarnessEvent) => void)[] = [];
   let failures = options.startFailures ?? 0;
-  const state = { hasRecord: options.hasRecord ?? false, busy: false, mode: "default" as PermissionMode };
+  const state = {
+    hasRecord: options.hasRecord ?? false,
+    busy: false,
+    mode: "default" as PermissionMode,
+    carryOver: undefined as CarryOver | undefined,
+  };
   const calls: string[] = [];
   const injected = {
     resolve: (_text: string): void => undefined,
@@ -119,6 +124,9 @@ function fakeConversation(configDir: string, options: FakeOptions = {}) {
     },
     get totalCostUsd() {
       return 0;
+    },
+    get currentCarryOver() {
+      return state.carryOver;
     },
     onEvent: (listener: (event: HarnessEvent) => void) => listeners.push(listener),
     start: vi.fn(async (_resume?: string) => {
@@ -226,6 +234,7 @@ async function setup(options: FakeOptions = {}) {
     // 파일 접근과 같은 findProjectRoot 결과(시험은 cwd 위 폴더)
     projectRoot: async () => "/work",
     showThinking: () => true,
+    carryState: () => ({ phase: "idle" }),
     // 저장소가 아는 id는 id1 하나
     attachments: { resolve: (id) => (id === "id1" ? image : undefined) },
     actions,
@@ -1058,6 +1067,34 @@ describe("이어받기·숨은 턴·그림", () => {
     await vi.waitFor(() => expect(ctx.fake.session.send).toHaveBeenCalled());
     expect(ctx.fake.session.start).toHaveBeenCalledTimes(2);
     expect(ctx.fake.session.start).toHaveBeenLastCalledWith(undefined, { carryOver });
+  });
+
+  it("ready()는 창의 이어가기 상태를 carry:state로 다시 보낸다", async () => {
+    const ctx = await setup();
+    ctx.deps.carryState = () => ({ phase: "failed", kind: "handoff" });
+    await ctx.host.start();
+    ctx.host.ready();
+    expect(ctx.of("carry:state")).toEqual([{ channel: "carry:state", state: { phase: "failed", kind: "handoff" } }]);
+  });
+
+  it("ready()는 지금 세션이 이어받은 글을 history 뒤에 carry_over로 다시 보낸다", async () => {
+    const ctx = await setup({ hasRecord: true });
+    const entries = [{ type: "user", id: "e1", at: "2026-12-17T00:00:00Z", text: "안녕" }];
+    ctx.deps.services.records.open = vi.fn(async () => ({ entries }) as unknown as Awaited<ReturnType<AppServices["records"]["open"]>>);
+    await ctx.host.start();
+    ctx.fake.state.carryOver = carryOver;
+    ctx.host.ready();
+    await vi.waitFor(() => expect(sentEvents(ctx)).toContain("carry_over"));
+    expect(sentEvents(ctx).slice(-2)).toEqual(["history", "carry_over"]);
+    expect(ctx.of("session:event").at(-1)).toEqual({ channel: "session:event", event: { type: "carry_over", carryOver } });
+  });
+
+  it("ready()는 기록이 아직 없는 세션도 이어받은 글을 다시 보낸다", async () => {
+    const ctx = await setup();
+    await ctx.host.start(undefined, { carryOver });
+    ctx.fake.state.carryOver = carryOver;
+    ctx.host.ready();
+    await vi.waitFor(() => expect(sentEvents(ctx)).toEqual(["carry_over"]));
   });
 
   it("recordHandoffOut은 세션에 넘기고, displayName은 인격 표시 이름이다", async () => {

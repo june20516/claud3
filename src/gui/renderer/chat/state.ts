@@ -398,11 +398,15 @@ function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatSt
       return historyItems(state, event.entries);
     case "session_closed":
       return withoutProgress(closeStreaming(state));
-    case "input":
+    case "input": {
+      if (event.source === "injected") {
+        // 앱이 넣은 턴(인수인계 등)이 실패하면 사용자의 이전 말을 다시 보내면 안 된다
+        const { lastInput: _input, lastImageIds: _images, ...rest } = state;
+        return rest;
+      }
       // 그림 없는 입력은 userSent가 이미 그렸다
-      return event.source === "human" && event.images !== undefined
-        ? attachImages(state, event.text, event.images)
-        : state;
+      return event.images !== undefined ? attachImages(state, event.text, event.images) : state;
+    }
     case "carry_over":
       return setCarryCard(state, event.carryOver);
     case "permission_mode":

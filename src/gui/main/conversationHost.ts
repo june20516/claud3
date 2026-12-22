@@ -17,7 +17,7 @@ import { readMood } from "../../persona/mood.js";
 import { resolvePermissionMode } from "../../userConfig.js";
 import type { WorkspaceInfo } from "../../workspaceInfo.js";
 import type { UsageCall } from "../../usageLog.js";
-import type { CostBrief, MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
+import type { CarryState, CostBrief, MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
 import type { AttachmentStore } from "./attachments.js";
 import { runPersonaCreate, standalonePersonaCreator, type PersonaCreator } from "./personaCreate.js";
 import { createRequestBridge } from "./requestBridge.js";
@@ -36,6 +36,8 @@ export interface ConversationHostDeps {
   /** 파일 접근의 루트와 같은 프로젝트 루트(findProjectRoot). 화면의 파일 트리·상대 경로 기준 */
   projectRoot(): Promise<string>;
   showThinking(): boolean;
+  /** 창의 이어가기 흐름 상태. 화면을 다시 불러오면 실패 시트·진행 표시를 다시 그리게 보낸다 */
+  carryState(): CarryState;
   /** 세션을 바꾸는 명령·시트 동작은 창 쪽이 처리한다 */
   actions: {
     newConversation(persona: string, inNewWindow: boolean): Promise<void>;
@@ -68,7 +70,10 @@ export interface InjectedTurnOptions {
 export interface ConversationHost {
   /** 열기 → 시작 질문(phase "startup") → 세션 미리 연결 → phase "empty"|"chat" */
   start(resume?: string, options?: NewConversationOptions): Promise<void>;
-  /** 화면이 다시 구독했다: 상태·인격·설정·기다리던 요청을 다시 보내고, 기록이 있으면 history를 다시 보낸다 */
+  /**
+   * 화면이 다시 구독했다: 상태·인격·설정·이어가기 상태·기다리던 요청을 다시 보내고,
+   * 기록이 있으면 history를, 이어받은 글이 있으면 그 뒤에 carry_over를 다시 보낸다
+   */
   ready(): void;
   send(text: string, files: string[], imageIds: string[]): void;
   /** 앱이 넣는 턴 하나를 돌려 응답 글을 받는다(세션의 `runInjectedTurn`) */
@@ -384,15 +389,23 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     else deliver(message, images);
   }
 
-  async function resendHistory(): Promise<void> {
-    const session = conversation?.session;
-    if (session === undefined || !session.hasRecord) return;
+  async function resendHistory(session: HarnessSession): Promise<void> {
+    if (!session.hasRecord) return;
     try {
       const record = await services.records.open(session.sessionId, cwd);
       if (record !== undefined && !closed) post({ channel: "session:event", event: { type: "history", entries: record.entries } });
     } catch (error) {
       warn(`${HISTORY_RELOAD_FAILED_MESSAGE}: ${errorText(error)}`);
     }
+  }
+
+  /** history가 대화를 갈아 끼우므로 이어받은 글 카드는 그 뒤에 보낸다 */
+  async function resendConversation(): Promise<void> {
+    const session = conversation?.session;
+    if (session === undefined) return;
+    await resendHistory(session);
+    const carryOver = session.currentCarryOver;
+    if (carryOver !== undefined && !closed) post({ channel: "session:event", event: { type: "carry_over", carryOver } });
   }
 
   async function runHostCommand(line: string): Promise<void> {
@@ -535,9 +548,10 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       postState();
       postPersona();
       post({ channel: "settings:changed", settings: { showThinking: deps.showThinking() } });
+      post({ channel: "carry:state", state: deps.carryState() });
       // 기다리던 요청을 id 순서대로 다시 보낸다.
       requests.resend();
-      void resendHistory();
+      void resendConversation();
       void postCostSummary();
     },
 

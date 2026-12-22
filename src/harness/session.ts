@@ -333,6 +333,11 @@ export class HarnessSession {
     return this.busy;
   }
 
+  /** 지금 세션이 이어받은 글(새 세션이면 받은 값, 다시 연 세션이면 기록 머리 값) */
+  get currentCarryOver(): CarryOver | undefined {
+    return this.carryOver;
+  }
+
   onEvent(listener: (event: HarnessEvent) => void): void {
     this.listeners.push(listener);
   }

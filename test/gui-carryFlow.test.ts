@@ -396,3 +396,29 @@ describe("흐름 중 다시 부름", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("state()", () => {
+  it("화면이 다시 그릴 지금 상태: 없으면 idle, 진행 중이면 그 단계, 실패면 실패 종류", async () => {
+    const turn = deferred();
+    const { flow } = setup({ answers: [turn.promise] });
+    expect(flow.state()).toEqual({ phase: "idle" });
+    const running = flow.handOff("yuri");
+    await settle();
+    expect(flow.state()).toEqual({ phase: "handoff", toDisplayName: "유리" });
+    turn.reject(new Error("x"));
+    await running;
+    expect(flow.state()).toEqual({ phase: "failed", kind: "handoff" });
+    await flow.cancel();
+    expect(flow.state()).toEqual({ phase: "idle" });
+  });
+
+  it("요약 중이면 summarizing, 끝나면 idle", async () => {
+    const turn = deferred();
+    const { flow } = setup({ answers: [turn.promise] });
+    const running = flow.summarize();
+    expect(flow.state()).toEqual({ phase: "summarizing" });
+    turn.resolve("요약");
+    await running;
+    expect(flow.state()).toEqual({ phase: "idle" });
+  });
+});

@@ -370,6 +370,7 @@ function makeHost(window: BrowserWindow, cwd: string, persona: string, appServic
     readWorkspace: () => readWorkspaceInfo({ cwd }),
     projectRoot: () => projectRootOf(cwd),
     showThinking: () => showThinking,
+    carryState: () => chatEntry(windowId)?.carry.state() ?? { phase: "idle" },
     nextRequestId: () => ++lastRequestId,
     cost: { brief: (sessionId) => costReader.brief(sessionId), subscribe: onUsageCall },
     actions: {
