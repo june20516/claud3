@@ -54,17 +54,33 @@ export const SHORTCUT_ACTIONS: readonly ShortcutSpec[] = [
 /** 편집 메뉴 역할이 쓰는 키 */
 const EDIT_KEYS = ["CmdOrCtrl+C", "CmdOrCtrl+V", "CmdOrCtrl+X", "CmdOrCtrl+A", "CmdOrCtrl+Z", "Shift+CmdOrCtrl+Z"];
 
+/** 앱 메뉴 역할이 쓰는 키: 숨기기(⌘H)·다른 앱 숨기기(⌥⌘H)·최소화(⌘M) */
+const MENU_ROLE_KEYS = ["CmdOrCtrl+H", "Alt+CmdOrCtrl+H", "CmdOrCtrl+M"];
+
 /** 어떤 동작에도 새로 줄 수 없는 키 */
 export const RESERVED_KEYS: readonly string[] = [
   ...SHORTCUT_ACTIONS.filter((spec) => spec.fixed).map((spec) => spec.defaultKey),
   ...EDIT_KEYS,
+  ...MENU_ROLE_KEYS,
 ];
 
 /**
- * 입력창(InputBox)이 먼저 처리하는 키: 전송·줄바꿈(Enter), 입력 기록(위·아래), 중단(Escape).
+ * 입력창(InputBox)이 먼저 처리하는 키: 전송·줄바꿈(Enter), 입력 기록(위·아래), 중단(Escape),
+ * 커서 이동·지우기(← → Home End Backspace Delete, ⌘←·⌥⌫ 같은 조합 포함).
  * 수정키를 붙여도 입력창이 먹어 단축키가 동작하지 않으므로 어떤 조합도 주지 않는다
  */
-const INPUT_KEY_NAMES: readonly string[] = ["Enter", "Up", "Down", "Escape"];
+const INPUT_KEY_NAMES: readonly string[] = [
+  "Enter",
+  "Up",
+  "Down",
+  "Escape",
+  "Left",
+  "Right",
+  "Home",
+  "End",
+  "Backspace",
+  "Delete",
+];
 
 /** ⇧만 붙어도 받는 키. 그 밖의 ⇧ 조합은 입력창의 글자 입력·줄바꿈을 막는다 */
 const SHIFT_ONLY_KEYS: readonly string[] = ["Shift+Tab"];
@@ -201,6 +217,13 @@ export function effectiveShortcuts(overrides: Record<string, string> = {}): Reco
   return table;
 }
 
+/** 겹침을 볼 때의 키. `=`와 `Plus`는 같은 자판 키라 같은 키로 본다 */
+function conflictKey(key: string): string {
+  const parts = key.split("+");
+  if (parts.at(-1) === "=") parts[parts.length - 1] = "Plus";
+  return parts.join("+");
+}
+
 /** `key`를 이미 쓰는 다른 동작 */
 export function findConflict(
   table: Record<ShortcutAction, string>,
@@ -208,7 +231,8 @@ export function findConflict(
   key: string,
 ): ShortcutAction | undefined {
   if (key === "") return undefined;
-  return SHORTCUT_ACTIONS.find((spec) => spec.action !== action && table[spec.action] === key)?.action;
+  const wanted = conflictKey(key);
+  return SHORTCUT_ACTIONS.find((spec) => spec.action !== action && conflictKey(table[spec.action]) === wanted)?.action;
 }
 
 /** macOS 메뉴가 보이는 수정키 순서 */

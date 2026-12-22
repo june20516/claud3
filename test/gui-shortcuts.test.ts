@@ -42,7 +42,7 @@ describe("단축키 표", () => {
     ]);
   });
 
-  it("고정 동작 키와 편집 키는 금지 키다", () => {
+  it("고정 동작 키와 편집 키, 메뉴 역할 키는 금지 키다", () => {
     expect([...RESERVED_KEYS].sort()).toEqual(
       [
         "CmdOrCtrl+W",
@@ -54,6 +54,9 @@ describe("단축키 표", () => {
         "CmdOrCtrl+A",
         "CmdOrCtrl+Z",
         "Shift+CmdOrCtrl+Z",
+        "CmdOrCtrl+H",
+        "Alt+CmdOrCtrl+H",
+        "CmdOrCtrl+M",
       ].sort(),
     );
   });
@@ -69,7 +72,7 @@ describe("parseAccelerator", () => {
       key: "Alt+Ctrl+1",
     });
     expect(parseAccelerator(ev({ code: "Comma", key: ",", metaKey: true }))).toEqual({ key: "CmdOrCtrl+," });
-    expect(parseAccelerator(ev({ code: "ArrowLeft", key: "ArrowLeft", metaKey: true }))).toEqual({ key: "CmdOrCtrl+Left" });
+    expect(parseAccelerator(ev({ code: "PageUp", key: "PageUp", metaKey: true }))).toEqual({ key: "CmdOrCtrl+PageUp" });
   });
 
   it.each([
@@ -81,6 +84,12 @@ describe("parseAccelerator", () => {
     ["ArrowUp", { metaKey: true }],
     ["ArrowDown", { altKey: true }],
     ["Escape", { metaKey: true }],
+    ["ArrowLeft", { metaKey: true }],
+    ["ArrowRight", { altKey: true }],
+    ["Home", { metaKey: true }],
+    ["End", { shiftKey: true, metaKey: true }],
+    ["Backspace", { altKey: true }],
+    ["Delete", { metaKey: true }],
   ])("입력창이 먼저 처리하는 키 %s %j는 거절한다", (code, modifiers) => {
     expect(parseAccelerator(ev({ code, key: code, ...modifiers }))).toEqual({ reject: "reserved" });
   });
@@ -95,6 +104,12 @@ describe("parseAccelerator", () => {
     expect(parseAccelerator(ev({ code: "KeyA", key: "A", shiftKey: true }))).toEqual({ reject: "needsModifier" });
     expect(parseAccelerator(ev({ code: "KeyA", key: "a" }))).toEqual({ reject: "needsModifier" });
     expect(parseAccelerator(ev({ code: "Tab", key: "Tab", shiftKey: true }))).toEqual({ key: "Shift+Tab" });
+  });
+
+  it("메뉴 역할 키(숨기기·다른 앱 숨기기·최소화)는 거절한다", () => {
+    expect(parseAccelerator(ev({ code: "KeyH", key: "h", metaKey: true }))).toEqual({ reject: "reserved" });
+    expect(parseAccelerator(ev({ code: "KeyH", key: "˙", metaKey: true, altKey: true }))).toEqual({ reject: "reserved" });
+    expect(parseAccelerator(ev({ code: "KeyM", key: "m", metaKey: true }))).toEqual({ reject: "reserved" });
   });
 
   it("금지 키는 거절한다", () => {
@@ -159,6 +174,11 @@ describe("findConflict", () => {
   it("같은 키를 쓰는 다른 동작을 찾는다", () => {
     expect(findConflict(effectiveShortcuts(), "find", "CmdOrCtrl+K")).toBe("openSessions");
     expect(findConflict(effectiveShortcuts(), "find", "CmdOrCtrl+F")).toBeUndefined();
+  });
+
+  it("=와 Plus는 같은 키로 본다", () => {
+    expect(findConflict(effectiveShortcuts(), "find", "CmdOrCtrl+=")).toBe("zoomIn");
+    expect(findConflict(effectiveShortcuts({ zoomIn: "CmdOrCtrl+=" }), "find", "CmdOrCtrl+Plus")).toBe("zoomIn");
   });
 
   it("해제한 키끼리는 겹치지 않는다", () => {
