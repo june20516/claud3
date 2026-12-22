@@ -686,3 +686,41 @@ describe("ChatWindow 이어가기", () => {
     expect(api.continueWithPersona).toHaveBeenCalledWith("s9", "c");
   });
 });
+
+describe("ChatWindow: 그림", () => {
+  const image = () => new File([new Uint8Array([1])], "image.png", { type: "image/png" });
+  const ready = { ok: true, kind: "image", id: "id1", name: "붙여넣은 그림", thumb: "data:," } as const;
+
+  it("붙여넣은 그림은 id로 보내고, 실패한 턴의 다시 보내기도 같은 id를 보낸다", async () => {
+    const api = setup({}, { prepareAttachment: vi.fn(async () => ready) });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()] } });
+    await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("", [], ["id1"]));
+    expect(api.appendHistory).not.toHaveBeenCalled();
+    event(api, { ...turnResult, isError: true });
+    fireEvent.click(screen.getByRole("button", { name: "다시 보내기" }));
+    expect(api.send).toHaveBeenCalledTimes(2);
+    expect(api.send).toHaveBeenLastCalledWith("", [], ["id1"]);
+  });
+
+  it("응답 중에 붙인 그림은 대기했다가 턴이 끝나면 보낸다", async () => {
+    const api = setup({ busy: true }, { prepareAttachment: vi.fn(async () => ready) });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()] } });
+    await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
+    type("이거");
+    expect(api.send).not.toHaveBeenCalled();
+    event(api, turnResult);
+    expect(api.send).toHaveBeenCalledWith("이거", [], ["id1"]);
+  });
+
+  it("같은 경로의 썸네일은 한 번만 읽는다", async () => {
+    const attachmentThumb = vi.fn(async () => "data:image/png;base64,AA");
+    const api = setup({}, { attachmentThumb });
+    const user = (id: string) => ({ type: "user" as const, id, at: "t", text: id, source: "human" as const, images: ["/a.png"] });
+    event(api, { type: "history", entries: [user("u1"), user("u2")] });
+    await waitFor(() => expect(document.querySelectorAll(".message.user img").length).toBe(2));
+    expect(attachmentThumb).toHaveBeenCalledTimes(1);
+    expect(attachmentThumb).toHaveBeenCalledWith("/a.png");
+  });
+});

@@ -389,6 +389,43 @@ describe("reduceChat: 이어받은 글·넘김·그림", () => {
     expect(state.items.at(-1)).not.toHaveProperty("retryText");
   });
 
+  it("같은 글 둘이 그림을 기다리면 보낸 순서대로 붙는다", () => {
+    for (const text of ["이거", ""]) {
+      const state = run([
+        { type: "userSent", text, imageIds: ["a"] },
+        { type: "userSent", text, imageIds: ["b"] },
+        inputEvent(text, ["/a/1.png"]),
+        inputEvent(text, ["/a/2.png"]),
+      ]);
+      expect(usersOf(state)).toMatchObject([{ images: ["/a/1.png"] }, { images: ["/a/2.png"] }]);
+    }
+  });
+
+  it("그림 input은 그림 없이 보낸 같은 글이 아니라 그림을 기다리는 항목에 붙는다", () => {
+    const state = run([
+      { type: "userSent", text: "이거" },
+      { type: "userSent", text: "이거", imageIds: ["a"] },
+      { type: "userSent", text: "이거" },
+      inputEvent("이거", ["/a/1.png"]),
+    ]);
+    expect(usersOf(state).map((item) => "images" in item)).toEqual([false, true, false]);
+  });
+
+  it("교체 뒤 다시 그린 말(표시 없음)에도 그림이 붙고 항목이 늘지 않는다", () => {
+    const state = run([{ type: "userSent", text: "이거" }, inputEvent("이거", ["/a/1.png"])]);
+    expect(usersOf(state)).toHaveLength(1);
+  });
+
+  it("그림이 있던 턴이 실패하면 같은 그림 id를 다시 보낼 수 있다", () => {
+    const withText = run([{ type: "userSent", text: "해", imageIds: ["a"] }, turnResult(true)]);
+    expect(withText.items.at(-1)).toMatchObject({ retryText: "해", retryImageIds: ["a"] });
+    const imageOnly = run([{ type: "userSent", text: "", imageIds: ["a"] }, turnResult(true)]);
+    expect(imageOnly.items.at(-1)).toMatchObject({ retryImageIds: ["a"] });
+    expect(imageOnly.items.at(-1)).not.toHaveProperty("retryText");
+    const after = run([{ type: "userSent", text: "", imageIds: ["a"] }, { type: "userSent", text: "글만" }, turnResult(true)]);
+    expect(after.items.at(-1)).not.toHaveProperty("retryImageIds");
+  });
+
   it("greetingFailed는 다시 시도 경고를 붙인다", () => {
     const state = run([{ type: "greetingFailed" }]);
     expect(state.items).toMatchObject([{ kind: "warning", text: "첫 인사를 받지 못했어요", retryGreeting: true }]);

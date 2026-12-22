@@ -23,14 +23,14 @@ export type PersonaBlock =
   | { kind: "tools"; tools: ToolView[] };
 
 export type ChatItem =
-  /** images: 저장된 그림 경로 */
-  | { kind: "user"; id: string; text: string; images?: string[] }
+  /** images: 저장된 그림 경로. awaitingImages: 그림과 함께 보냈고 main의 input이 아직 안 왔다 */
+  | { kind: "user"; id: string; text: string; images?: string[]; awaitingImages?: true }
   | { kind: "persona"; id: string; blocks: PersonaBlock[]; streaming: boolean }
   | { kind: "subagent"; agentId: string; description: string; depth: number; status: "running" | "done" | "failed" }
   | { kind: "todo"; done: number; total: number }
   | { kind: "compact"; preTokens: number; postTokens?: number }
-  /** retryGreeting: 첫 인사를 다시 청하는 버튼을 둔다 */
-  | { kind: "warning"; id: string; text: string; retryText?: string; retryGreeting?: true }
+  /** retryText·retryImageIds: 다시 보낼 것. retryGreeting: 첫 인사를 다시 청하는 버튼을 둔다 */
+  | { kind: "warning"; id: string; text: string; retryText?: string; retryImageIds?: string[]; retryGreeting?: true }
   | { kind: "print"; id: string; text: string }
   | { kind: "notice"; id: string; text: string; level: "info" | "warn" }
   | { kind: "questionCancelled"; id: string }
@@ -43,6 +43,7 @@ export interface ChatState {
   items: ChatItem[];
   progress?: { startedAt: number; tokens: number; compacting: boolean };
   lastInput?: string;
+  lastImageIds?: string[];
   sessionId?: string;
   /** 항목 id를 순수하게 만들기 위한 카운터 */
   seq: number;
@@ -53,7 +54,7 @@ export type ChatAction =
   | { type: "print"; text: string }
   | { type: "notice"; text: string; level: "info" | "warn" }
   | { type: "questionCancelled" }
-  | { type: "userSent"; text: string }
+  | { type: "userSent"; text: string; imageIds?: string[] }
   /** 다른 인격에게 넘겼다(main의 carry:handoffDone) */
   | { type: "handoffDone"; toDisplayName: string }
   /** 새 인격의 첫 마디를 받지 못했다(main의 greeting:failed) */
@@ -180,8 +181,16 @@ function setSubagentStatus(state: ChatState, agentId: string, status: "done" | "
   return { ...state, items };
 }
 
-function addWarning(state: ChatState, text: string, retryText?: string): ChatState {
-  return pushItem(state, (id) => ({ kind: "warning", id, text, ...(retryText === undefined ? {} : { retryText }) }));
+function addWarning(state: ChatState, text: string, retry: { retryText?: string; retryImageIds?: string[] } = {}): ChatState {
+  return pushItem(state, (id) => ({ kind: "warning", id, text, ...retry }));
+}
+
+/** 마지막으로 보낸 것 중 다시 보낼 수 있는 것. 그림만 보냈으면 글은 두지 않는다 */
+function lastSent({ lastInput, lastImageIds }: ChatState): { retryText?: string; retryImageIds?: string[] } {
+  return {
+    ...(lastInput === undefined || lastInput === "" ? {} : { retryText: lastInput }),
+    ...(lastImageIds === undefined ? {} : { retryImageIds: lastImageIds }),
+  };
 }
 
 function setTodo(state: ChatState, done: number, total: number): ChatState {
@@ -214,21 +223,24 @@ function addHandoffDivider(state: ChatState, toDisplayName: string): ChatState {
 
 /**
  * 그림 경로는 main이 낸 input에만 있으므로, userSent가 먼저 그려 둔 항목에 붙인다.
- * main은 글 끝에 첨부 파일 경로를 덧붙일 수 있다. 맞는 항목이 없으면(교체 중 보낸 말 등) 새로 만든다.
+ * 그림을 기다리는 항목 중 가장 오래된 것이 먼저다. 표시가 없는 항목(교체 뒤 다시 그린 말)은 마지막 것을 쓴다.
+ * main은 글 끝에 첨부 파일 경로를 덧붙일 수 있다. 맞는 항목이 없으면 새로 만든다.
  */
 function attachImages(state: ChatState, text: string, images: string[]): ChatState {
-  const index = state.items.findLastIndex(
-    (item) =>
-      item.kind === "user" &&
-      item.images === undefined &&
-      (text === item.text || text.startsWith(`${item.text}\n\n`)),
-  );
+  const matches = (item: ChatItem): item is Extract<ChatItem, { kind: "user" }> =>
+    item.kind === "user" && item.images === undefined && (text === item.text || text.startsWith(`${item.text}\n\n`));
+  const awaiting = state.items.findIndex((item) => matches(item) && item.awaitingImages === true);
+  const index = awaiting !== -1 ? awaiting : state.items.findLastIndex(matches);
   if (index === -1) {
     return pushItem(state, (id) => ({ kind: "user", id, text: text.trim(), images }));
   }
   return {
     ...state,
-    items: state.items.map((item, at) => (at === index && item.kind === "user" ? { ...item, images } : item)),
+    items: state.items.map((item, at): ChatItem => {
+      if (at !== index || item.kind !== "user") return item;
+      const { awaitingImages: _awaiting, ...rest } = item;
+      return { ...rest, images };
+    }),
   };
 }
 
@@ -380,10 +392,7 @@ function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatSt
     }
     case "turn_result": {
       const rest = withoutProgress(closeStreaming(state));
-      return event.isError
-        // 그림만 보낸 턴은 다시 보낼 글이 없다
-        ? addWarning(rest, event.errorMessage ?? t("turnFailed"), state.lastInput === "" ? undefined : state.lastInput)
-        : rest;
+      return event.isError ? addWarning(rest, event.errorMessage ?? t("turnFailed"), lastSent(state)) : rest;
     }
     case "history":
       return historyItems(state, event.entries);
@@ -413,8 +422,17 @@ export function reduceChat(state: ChatState, action: ChatAction, now: number): C
       return pushItem(state, (id) => ({ kind: "questionCancelled", id }));
     case "userSent": {
       const closed = closeStreaming(state);
-      const added = pushItem(closed, (id) => ({ kind: "user", id, text: action.text }));
-      return { ...added, lastInput: action.text, progress: { startedAt: now, tokens: 0, compacting: false } };
+      const imageIds = action.imageIds !== undefined && action.imageIds.length > 0 ? action.imageIds : undefined;
+      const added = pushItem(closed, (id) => ({
+        kind: "user", id, text: action.text, ...(imageIds === undefined ? {} : { awaitingImages: true }),
+      }));
+      const { lastImageIds: _previous, ...rest } = added;
+      return {
+        ...rest,
+        lastInput: action.text,
+        ...(imageIds === undefined ? {} : { lastImageIds: imageIds }),
+        progress: { startedAt: now, tokens: 0, compacting: false },
+      };
     }
     case "handoffDone":
       return addHandoffDivider(state, action.toDisplayName);

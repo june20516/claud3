@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 
+import { ATTACHMENT_MAX_PER_MESSAGE, type AttachmentResult } from "../../shared/ipc.js";
 import { t } from "../messages.js";
+import { imageType, prepareImage, type Attachment } from "./attachments.js";
 import { historyNavigator } from "./history.js";
-import { isImagePath, slashSuggestions } from "./slash.js";
+import { convertToPng as convertWithCanvas, type ConvertToPng } from "./imageConvert.js";
+import { slashSuggestions } from "./slash.js";
 
 export interface InputBoxProps {
   busy: boolean;
@@ -12,7 +15,7 @@ export interface InputBoxProps {
   hint?: "question" | "permission" | "plan";
   queued?: string;
   /** busy면 부모가 대기 메시지로 들고 있다. */
-  onSubmit(text: string, files: string[]): void;
+  onSubmit(text: string, files: string[], imageIds: string[]): void;
   /** undefined = 대기 취소 */
   onEditQueued(text: string | undefined): void;
   onInterrupt(): void;
@@ -22,12 +25,9 @@ export interface InputBoxProps {
   history: string[];
   commands: { name: string; description: string }[];
   pathForFile(file: File): string;
-}
-
-interface Attachment {
-  path: string;
-  name: string;
-  image: boolean;
+  prepareAttachment(input: { name?: string; bytes: Uint8Array }): Promise<AttachmentResult>;
+  /** 테스트에서 가짜를 넣는다 */
+  convertToPng?: ConvertToPng;
 }
 
 const HINT_KEYS = { question: "answerToQuestion", permission: "answerToPermission", plan: "answerToPlan" } as const;
@@ -40,9 +40,14 @@ export function InputBox(props: InputBoxProps) {
   const { busy, locked, hint, queued, history, commands, interruptOnEscape = true, blocked = false } = props;
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [overLimit, setOverLimit] = useState(false);
   const [selected, setSelected] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  // 같은 틱에 여러 파일을 더해도 장수를 바로 세게 두는 사본
+  const attachmentsRef = useRef<Attachment[]>([]);
+  const nextKey = useRef(0);
   const composing = useRef(false);
   const navigator = useRef(historyNavigator(history));
 
@@ -71,11 +76,67 @@ export function InputBox(props: InputBoxProps) {
     change(`/${name} `);
   };
 
+  const commitAttachments = (next: Attachment[]) => {
+    attachmentsRef.current = next;
+    setAttachments(next);
+  };
+
+  /** 준비 중에 뺀 칩이면 아무것도 바꾸지 않는다 */
+  const settle = (key: number, patch: Partial<Attachment>) => {
+    commitAttachments(attachmentsRef.current.map((a) => (a.key === key ? { ...a, ...patch } : a)));
+  };
+
+  const addImage = (file: File, name: string | undefined) => {
+    const images = attachmentsRef.current.filter((a) => a.kind === "image" && a.state !== "failed");
+    if (images.length >= ATTACHMENT_MAX_PER_MESSAGE) {
+      setOverLimit(true);
+      return;
+    }
+    const key = nextKey.current++;
+    commitAttachments([...attachmentsRef.current, { key, name: name ?? t("pastedImage"), kind: "image", state: "preparing" }]);
+    const deps = { convertToPng: props.convertToPng ?? convertWithCanvas, prepareAttachment: props.prepareAttachment };
+    prepareImage(file, name, deps).then(
+      (result) => settle(key, result.ok
+        ? { state: "ready", id: result.id, thumb: result.thumb }
+        : { state: "failed", reason: result.reason }),
+      () => settle(key, { state: "failed", reason: t("imageUnreadable") }),
+    );
+  };
+
+  /** 끌어 놓거나 고른 파일: 그림은 준비하고, 그 밖은 경로만 싣는다 */
+  const addFiles = (files: Iterable<File>) => {
+    for (const file of files) {
+      if (imageType(file) !== undefined) {
+        addImage(file, file.name);
+        continue;
+      }
+      const path = props.pathForFile(file);
+      commitAttachments([...attachmentsRef.current, { key: nextKey.current++, name: baseName(path), kind: "path", state: "ready", path }]);
+    }
+  };
+
+  const removeAttachment = (key: number) => {
+    commitAttachments(attachmentsRef.current.filter((a) => a.key !== key));
+    setOverLimit(false);
+  };
+
+  // 질문의 답과 명령에는 첨부가 실리지 않으므로 칩을 남긴다
+  const carriesAttachments = hint !== "question" && !text.startsWith("/");
+  const imageIds = attachments.flatMap((a) => (a.id === undefined ? [] : [a.id]));
+  const preparing = attachments.some((a) => a.state === "preparing");
+  const empty = text.trim() === "" && !(carriesAttachments && imageIds.length > 0);
+  const canSend = !blocked && !preparing && !empty;
+
   const submit = () => {
-    if (blocked || text.trim() === "") return;
-    props.onSubmit(text, attachments.filter((a) => !a.image).map((a) => a.path));
+    if (!canSend) return;
+    if (carriesAttachments) {
+      props.onSubmit(text, attachments.flatMap((a) => (a.path === undefined ? [] : [a.path])), imageIds);
+      commitAttachments([]);
+      setOverLimit(false);
+    } else {
+      props.onSubmit(text, [], []);
+    }
     setText("");
-    setAttachments([]);
     navigator.current.reset();
   };
 
@@ -130,11 +191,15 @@ export function InputBox(props: InputBoxProps) {
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     if (locked) return;
-    const added = Array.from(e.dataTransfer.files).map((file): Attachment => {
-      const path = props.pathForFile(file);
-      return { path, name: baseName(path), image: isImagePath(path) };
-    });
-    setAttachments((prev) => [...prev, ...added]);
+    addFiles(Array.from(e.dataTransfer.files));
+  };
+
+  // 클립보드 그림의 파일 이름("image.png")은 뜻이 없어 넘기지 않는다
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const images = Array.from(e.clipboardData.files).filter((file) => imageType(file) !== undefined);
+    if (images.length === 0) return;
+    e.preventDefault();
+    for (const image of images) addImage(image, undefined);
   };
 
   return (
@@ -148,18 +213,17 @@ export function InputBox(props: InputBoxProps) {
           <button type="button" aria-label={t("cancelQueued")} onClick={() => props.onEditQueued(undefined)}>✕</button>
         </div>
       )}
-      {attachments.map((a, i) => (
-        <div className="input-chip" key={`${a.path}-${i}`}>
+      {attachments.map((a) => (
+        <div className={`input-chip ${a.state}`} key={a.key}>
+          {a.thumb !== undefined && <img src={a.thumb} alt="" />}
           <span>{a.name}</span>
-          {a.image && <span className="input-chip-note">{t("imageNotYet")}</span>}
-          <button
-            type="button"
-            aria-label={t("removeFile")}
-            onClick={() => setAttachments((prev) => prev.filter((_, j) => j !== i))}
-          >✕</button>
+          {a.state === "preparing" && <span className="input-chip-note">{t("imagePreparing")}</span>}
+          {a.reason !== undefined && <span className="input-chip-note">{a.reason}</span>}
+          <button type="button" aria-label={t("removeFile")} onClick={() => removeAttachment(a.key)}>✕</button>
         </div>
       ))}
-      {text.trim() === "" && attachments.length > 0 && <div className="input-hint">{t("needMessage")}</div>}
+      {overLimit && <div className="input-hint" role="status">{t("imageLimit")}</div>}
+      {empty && !preparing && attachments.length > 0 && <div className="input-hint">{t("needMessage")}</div>}
       {suggestions.length > 0 && (
         <ul className="slash-list" role="listbox">
           {suggestions.map((c, i) => (
@@ -176,6 +240,18 @@ export function InputBox(props: InputBoxProps) {
           ))}
         </ul>
       )}
+      <button type="button" className="input-attach" aria-label={t("attachButton")} disabled={locked} onClick={() => picker.current?.click()}>📎</button>
+      <input
+        ref={picker}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          addFiles(Array.from(e.target.files ?? []));
+          // 비워야 같은 파일을 다시 고를 수 있다
+          e.target.value = "";
+        }}
+      />
       <textarea
         ref={box}
         rows={1}
@@ -184,6 +260,7 @@ export function InputBox(props: InputBoxProps) {
         placeholder={t("inputPlaceholder")}
         onChange={(e) => change(e.target.value)}
         onKeyDown={onKeyDown}
+        onPaste={onPaste}
         onCompositionStart={() => { composing.current = true; }}
         // Safari는 compositionend 뒤에 Enter keydown이 오므로 한 틱 늦게 푼다(그 keydown은 keyCode 229)
         onCompositionEnd={() => { setTimeout(() => { composing.current = false; }, 0); }}
@@ -191,7 +268,7 @@ export function InputBox(props: InputBoxProps) {
       {busy ? (
         <button type="button" className="input-stop" aria-label={t("stop")} onClick={props.onInterrupt}>■</button>
       ) : (
-        <button type="button" className="input-send" aria-label={t("send")} disabled={locked || blocked || text.trim() === ""} onClick={submit}>↑</button>
+        <button type="button" className="input-send" aria-label={t("send")} disabled={locked || !canSend} onClick={submit}>↑</button>
       )}
     </div>
   );

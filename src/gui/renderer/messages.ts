@@ -22,7 +22,6 @@ export const M = {
   cancelQueued: "대기 취소",
   removeFile: "첨부 빼기",
   needMessage: "메시지를 함께 써 주세요",
-  imageNotYet: "이미지 첨부는 아직 지원하지 않아요",
   answerToQuestion: "질문에 대한 답으로 보내집니다",
   answerToPermission: "거절하고 지시로 보내집니다",
   cardQueue: "요청 {index}/{total}",
@@ -216,6 +215,8 @@ export const M = {
   pastedImage: "붙여넣은 그림",
   imageLimit: "그림은 한 번에 5장까지 보낼 수 있어요",
   attachButton: "파일 첨부",
+  imagePreparing: "준비 중",
+  imageUnreadable: "읽을 수 없는 그림이에요",
 } as const;
 
 /** 문구 키로 글을 찾고 `{이름}` 자리를 값으로 바꾼다. */

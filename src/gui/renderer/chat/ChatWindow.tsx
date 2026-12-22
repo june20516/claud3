@@ -61,6 +61,7 @@ type Overlay =
 interface Queued {
   text: string;
   files: string[];
+  imageIds: string[];
 }
 
 interface FindState {
@@ -80,6 +81,18 @@ export function monologueLine(items: readonly ChatItem[]): string | undefined {
   if (open?.kind !== "monologue") return undefined;
   const line = lastSentence(open.text);
   return line === "" ? undefined : line;
+}
+
+/** 같은 그림을 다시 읽지 않게 경로별 결과를 기억한다 */
+function thumbLoader(api: AppApi): (path: string) => Promise<string | undefined> {
+  const loaded = new Map<string, Promise<string | undefined>>();
+  return (path) => {
+    const known = loaded.get(path);
+    if (known !== undefined) return known;
+    const thumb = api.attachmentThumb(path).catch(() => undefined);
+    loaded.set(path, thumb);
+    return thumb;
+  };
 }
 
 function errorText(error: unknown): string {
@@ -128,6 +141,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const [queued, setQueued] = useState<Queued | undefined>(undefined);
   const [typed, setTyped] = useState<{ id: number; text: string } | undefined>(undefined);
   const [history, setHistory] = useState<string[]>([]);
+  const [loadThumb] = useState(() => thumbLoader(api));
   const [panels, setPanelsState] = useState<PanelsState>(DEFAULT_PANELS);
   const [overlay, setOverlay] = useState<Overlay | undefined>(undefined);
   const [find, setFind] = useState<FindState | undefined>(undefined);
@@ -201,13 +215,14 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const warn = (error: unknown): void => dispatchChat({ type: "notice", text: errorText(error), level: "warn" });
 
   /** 대화에 그리고 main으로 보낸다 */
-  const deliver = (text: string, files: string[]): void => {
-    dispatchChat({ type: "userSent", text });
-    api.send(text, files, []).catch(warn);
+  const deliver = ({ text, files, imageIds }: Queued): void => {
+    dispatchChat({ type: "userSent", text, imageIds });
+    api.send(text, files, imageIds).catch(warn);
   };
 
   /** 명령이면 runCommand, 응답 중이면 대기 메시지(이미 있으면 고침), 아니면 바로 보낸다 */
-  const route = (text: string, files: string[], allowQueue: boolean): void => {
+  const route = (message: Queued, allowQueue: boolean): void => {
+    const { text } = message;
     // 이어가는 중에는 보내지 않는다(첫 마디 턴의 질문 카드에 직접 쓴 답은 여기를 거치지 않는다)
     if (carryRef.current.phase !== "idle") return;
     if (text.startsWith("/")) {
@@ -215,15 +230,19 @@ export function ChatWindow({ api }: { api: AppApi }) {
       return;
     }
     if (allowQueue && busy) {
-      commitQueued({ text, files });
+      commitQueued(message);
       return;
     }
-    deliver(text, files);
+    deliver(message);
   };
 
-  const submit = (text: string, files: string[]): void => {
-    api.appendHistory(text).catch(warn);
-    setHistory((list) => (list[0] === text ? list : [text, ...list]));
+  const submit = (text: string, files: string[], imageIds: string[]): void => {
+    const message = { text, files, imageIds };
+    // 그림만 보낸 빈 글은 입력 기록에 남기지 않는다
+    if (text !== "") {
+      api.appendHistory(text).catch(warn);
+      setHistory((list) => (list[0] === text ? list : [text, ...list]));
+    }
     const request = requestsRef.current[0];
     if (request?.kind === "question") {
       setTyped({ id: request.id, text });
@@ -238,11 +257,11 @@ export function ChatWindow({ api }: { api: AppApi }) {
         } catch (error) {
           warn(error);
         }
-        route(text, files, false);
+        route(message, false);
       })();
       return;
     }
-    route(text, files, true);
+    route(message, true);
   };
 
   const openSheet = async (target: SheetTarget): Promise<void> => {
@@ -386,7 +405,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
         const waiting = queuedRef.current;
         if (message.event.type === "turn_result" && waiting !== undefined) {
           commitQueued(undefined);
-          deliver(waiting.text, waiting.files);
+          deliver(waiting);
         }
         return;
       }
@@ -623,7 +642,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
           )}
           <div className="chat-main" ref={chatMain}>
             <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
-              onRetry={(text) => route(text, [], true)}
+              onRetry={(text, imageIds) => route({ text, files: [], imageIds }, true)}
+              loadThumb={loadThumb}
               onRetryGreeting={() => { api.retryGreeting().catch(warn); }}
               {...(carryLabel === undefined ? {} : { carryLabel })}
               {...(persona === undefined ? {} : { persona })} />
@@ -642,6 +662,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
                 history={history}
                 commands={SLASH_COMMANDS}
                 pathForFile={(file) => api.pathForFile(file)}
+                prepareAttachment={(input) => api.prepareAttachment(input)}
               />
             </div>
             {persona !== undefined && panels.personaCollapsed && (

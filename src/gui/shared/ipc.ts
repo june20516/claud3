@@ -40,6 +40,11 @@ export interface SessionCard {
   openInWindow?: number;
 }
 
+/** 그림 원본 하나의 크기 상한 */
+export const ATTACHMENT_MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+/** 한 메시지에 싣는 그림 수 상한 */
+export const ATTACHMENT_MAX_PER_MESSAGE = 5;
+
 /** 화면이 붙인 그림을 main이 준비한 결과. 그림은 id로 보낸다 */
 export type AttachmentResult =
   | { ok: true; kind: "image"; id: string; name: string; thumb: string }

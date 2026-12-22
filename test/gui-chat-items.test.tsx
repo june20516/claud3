@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -78,6 +78,22 @@ describe("ToolLine", () => {
 });
 
 describe("Message", () => {
+  const userItem = (text: string, images?: string[]) => ({ kind: "user" as const, id: "u", text, ...(images === undefined ? {} : { images }) });
+
+  it("user의 그림은 썸네일로, 못 읽으면 자리 문구로 보인다", async () => {
+    const loadThumb = async (path: string) => (path === "/a.png" ? "data:image/png;base64,AA" : undefined);
+    const { container } = render(
+      <Message item={userItem("이거", ["/a.png", "/gone.png"])} showThinking loadThumb={loadThumb} />,
+    );
+    await waitFor(() => expect(screen.getByText("그림을 찾을 수 없어요")).toBeTruthy());
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AA");
+    expect(screen.getByText("이거")).toBeTruthy();
+  });
+
+  it("그림만 있으면 빈 글 줄을 두지 않는다", () => {
+    const { container } = render(<Message item={userItem("", ["/a.png"])} showThinking loadThumb={async () => undefined} />);
+    expect(container.querySelector(".message-text")).toBeNull();
+  });
   it("행동 줄이 인격 색으로 그려진다", () => {
     const { container } = render(
       <Message
