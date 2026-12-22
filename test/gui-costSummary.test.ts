@@ -342,6 +342,41 @@ describe("createCostReader", () => {
       expect(brief.remaining.confirmed).toBe(true);
     });
 
+    it("잔액에 쓸 기록 파일을 읽지 못하면 모두 확정이라고 하지 않는다", async () => {
+      // 지난달에 시작했는데 지난달 파일을 읽지 못했다. 그 달 사용분을 모른다
+      const startedAt = new Date(2026, 10, 20);
+      await usageJson({ startingCreditUsd: 100, spentUsd: 0, startedAt: startedAt.toISOString() });
+      const { defaultCostFs } = await import("../src/gui/main/costSummary.js");
+      const lastMonth = usageLogPath(dir, new Date(2026, 10, 1));
+      const fs = {
+        stat: async (path: string) => {
+          if (path === lastMonth) throw Object.assign(new Error("권한 없음"), { code: "EACCES" });
+          return defaultCostFs.stat(path);
+        },
+        readFrom: defaultCostFs.readFrom,
+      };
+      const detail = await reader({ fs, readConfirmed: async () => ({ ...confirmedFile(), hours: {} }) }).detail(undefined);
+      expect(detail.readFailed).toBe(true);
+      expect(detail.remainingConfirmed).toBe(false);
+    });
+
+    it("startedAt이 있어도 시각을 읽을 수 없는 줄은 잔액의 추정에 넣는다", async () => {
+      const startedAt = new Date(2026, 11, 16);
+      await usageJson({ startingCreditUsd: 100, spentUsd: 999, startedOn: "2026-12-16", startedAt: startedAt.toISOString() });
+      await write(NOW, [call({ at: iso(2026, 12, 16, 10), usd: 5 }), call({ at: "깨진 시각", usd: 3 })]);
+      const detail = await reader({ readConfirmed: async () => ({ ...confirmedFile(), hours: {} }) }).detail(undefined);
+      expect(detail.remainingUsd).toBeCloseTo(100 - 3);
+      expect(detail.remainingConfirmed).toBe(false);
+    });
+
+    it("startedOn만 있을 때 시각을 읽을 수 없는 줄은 두 번 빼지 않는다", async () => {
+      await usageJson({ startingCreditUsd: 100, spentUsd: 23, startedOn: "2026-12-15" });
+      await write(NOW, [call({ at: iso(2026, 12, 16, 10), usd: 20 }), call({ at: "깨진 시각", usd: 3 })]);
+      const detail = await reader({ readConfirmed: async () => ({ ...confirmedFile(), hours: {} }) }).detail(undefined);
+      // 23 = 다음 날의 20(확정 0으로 바뀜) + 시각 없는 3(추정)
+      expect(detail.remainingUsd).toBeCloseTo(100 - 3);
+    });
+
     it.each([
       ["0이면 확정", 20, true],
       ["남아 있으면 추정이 섞임", 25, false],

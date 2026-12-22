@@ -117,6 +117,21 @@ function sum(calls: UsageCall[]): number {
   return calls.reduce((total, call) => total + call.usd, 0);
 }
 
+type ModelApprox = CostRow["models"][number]["approx"];
+
+/**
+ * 모델 한 줄의 어림 표시. 지금 가격표로 어림한 금액이면 그 어림을, 기록한 금액이면 기록 때의 어림 여부를 따른다
+ * (그 뒤 가격표가 바뀌어도 정확했던 금액에 표시를 붙이지 않는다).
+ * 한계: 줄의 `approx`는 호출 전체에 하나라, 여러 모델이 든 줄에서는 어느 모델의 금액이 어림인지 모른다.
+ * 그때는 지금 가격표에서도 어림인 모델에만 표시하고, 나머지 모델에는 줄의 어림을 옮기지 않는다
+ */
+function modelApprox(call: UsageCall, priceApprox: ModelApprox, recorded: boolean, onlyModel: boolean): ModelApprox {
+  if (!recorded) return priceApprox;
+  if (call.approx === undefined) return undefined;
+  if (priceApprox !== undefined) return priceApprox;
+  return onlyModel ? call.approx : undefined;
+}
+
 /** 금액은 기록한 `modelUsd`를 쓰고, 없는 옛 줄만 지금 가격표로 어림한다 */
 function modelEntries(call: UsageCall, table: PriceTable | undefined): CostRow["models"] {
   const only = Object.keys(call.models).length === 1;
@@ -129,11 +144,7 @@ function modelEntries(call: UsageCall, table: PriceTable | undefined): CostRow["
       received: usage.output,
       usd: recorded ?? cost.usd + usage.webSearchRequests * WEB_SEARCH_USD_PER_REQUEST,
     };
-    // 기록한 금액의 어림 여부는 기록 때의 것을 따른다. 그 뒤 가격표가 바뀌어도 정확했던 금액에 표시를 붙이지 않는다.
-    let approx = cost.approx;
-    if (recorded !== undefined) {
-      approx = call.approx === undefined ? undefined : (cost.approx ?? (only ? call.approx : undefined));
-    }
+    const approx = modelApprox(call, cost.approx, recorded !== undefined, only);
     if (approx) entry.approx = approx;
     return entry;
   });
@@ -238,12 +249,17 @@ export function createCostReader(params: CostReaderParams): CostReader {
     const files = await Promise.all(monthsBetween(start.at, now).map((month) => load(usageLogPath(params.dir, month))));
     const calls = files.flatMap((file) => file.calls);
     const failed = files.some((file) => file.failed);
-    const since = periodCost({ from: start.at, to: FAR_FUTURE, calls, confirmed });
+    // 시각을 읽을 수 없는 줄은 시작 뒤에 쓴 것으로 보고 추정에 더한다(이번 달처럼)
+    const unplaced = calls.filter((call) => Number.isNaN(new Date(call.at).getTime()));
+    const since = withUnplacedCalls(periodCost({ from: start.at, to: FAR_FUTURE, calls, confirmed }), unplaced);
     if (since.confirmedUsd === undefined) return { ...base, failed };
-    // 시작 시각을 모르는 옛 파일에서 확정으로 바꾸지 못한 그 전 사용분. 추정이다
-    const spentBefore = start.exact ? 0 : usage.spentUsd - periodCost({ from: start.at, to: FAR_FUTURE, calls }).usd;
-    // 1센트의 절반 아래는 부동소수점 오차로 본다
-    const allConfirmed = since.estimatedUsd === 0 && Math.abs(spentBefore) < 0.005;
+    // 시작 시각을 모르는 옛 파일에서 확정으로 바꾸지 못한 그 전 사용분. 추정이다.
+    // 시각 없는 줄은 since에 넣었으니 여기서도 빼 두 번 세지 않는다
+    const estimatedSince = withUnplacedCalls(periodCost({ from: start.at, to: FAR_FUTURE, calls }), unplaced).usd;
+    const spentBefore = start.exact ? 0 : usage.spentUsd - estimatedSince;
+    // 읽지 못한 기록 파일이 있으면 그 사용분을 모르니 확정이라 하지 않는다.
+    // spentBefore의 1센트 절반 아래는 부동소수점 오차로 본다
+    const allConfirmed = !failed && since.estimatedUsd === 0 && Math.abs(spentBefore) < 0.005;
     return {
       usd: Math.max(0, usage.startingCreditUsd - spentBefore - since.usd),
       confirmed: allConfirmed,
