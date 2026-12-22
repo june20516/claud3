@@ -320,6 +320,33 @@ export type ShortcutResult =
   | { conflict: ShortcutAction }
   | { reject: "reserved" | "needsModifier" | "invalid" };
 
+/** 룰북 저장 크기 상한(UTF-8 바이트). 화면과 main이 함께 쓴다 */
+export const RULEBOOK_MAX_BYTES = 1024 * 1024;
+
+/** 전역 룰북 읽기. version은 내용의 sha256(파일이 없으면 빈 글의 것). 읽지 못하면 오류 코드 */
+export type RulebookDoc = { text: string; version: string } | { error: "read" };
+
+/**
+ * 전역 룰북 저장 결과. conflict는 지금 디스크가 바탕 version과 다름, tooLarge는 상한을 넘어 저장하지 않음,
+ * write는 쓰기 실패
+ */
+export type RulebookSaveResult = { ok: true; version: string } | { ok: false; reason: "conflict" | "tooLarge" | "write" };
+
+/** 대화가 읽는 룰북 파일 한 줄 */
+export interface RulebookFile {
+  path: string;
+  /** 홈 아래면 ~로 줄인 경로 */
+  display: string;
+  kind: "global" | "project";
+  /** 파일이 없거나 비었다(전역 룰북만) */
+  empty: boolean;
+}
+
+/** 프로젝트 하나에서 대화가 읽는 룰북 파일 목록(읽는 순서). 최근 프로젝트가 없으면 projects가 비고 전역만 */
+export type RulebookFiles =
+  | { projects: { path: string; label: string }[]; selected?: string; files: RulebookFile[] }
+  | { error: "read" };
+
 export type SettingsResult = { ok: true } | { ok: false; reason: "configBroken" | "keychain" | "invalid" };
 
 export type UiOpenTarget =
@@ -345,6 +372,8 @@ export type MainToRenderer =
    * 그 밖의 `manage:state`의 section은 따르지 않는다(화면 저장이 실패해도 고른 화면을 되돌리지 않게)
    */
   | { channel: "manage:navigate"; section: ManageSection }
+  /** 저장 안 한 편집이 있어 관리 창 닫기(앱 종료 포함)를 막았다. 화면이 묻고 `closeManage()`로 닫는다 */
+  | { channel: "manage:closeRequested" }
   | { channel: "ui:open"; target: UiOpenTarget }
   | { channel: "find:result"; matches: number; active: number }
   /** 앱 상태에 기억한 패널 폭·접힘. 대화 창이 ready()를 부르면 main이 보낸다 */
@@ -429,6 +458,17 @@ export interface AppApi {
   resetShortcuts(): Promise<SettingsResult>;
   /** 단축키를 기록하는 동안 메뉴 단축키를 멈춘다 */
   setRecordingShortcut(on: boolean): Promise<void>;
+  readRulebook(): Promise<RulebookDoc>;
+  /** baseVersion은 마지막으로 읽거나 저장한 version. force면 디스크가 달라도 덮어쓴다 */
+  saveRulebook(text: string, baseVersion: string, force: boolean): Promise<RulebookSaveResult>;
+  /** projectPath는 최근 프로젝트 목록에 든 것만, 아니면(없으면) 가장 최근 */
+  rulebookFiles(projectPath?: string): Promise<RulebookFiles>;
+  /** 마지막 rulebookFiles 결과에 든 `.md` 경로만 기본 앱으로 연다. 열었으면 true */
+  openRulebookFile(path: string): Promise<boolean>;
+  /** 저장 안 한 편집이 있는지. 참이면 main이 창 닫기·앱 종료를 막고 `manage:closeRequested`를 보낸다 */
+  setManageDirty(dirty: boolean): Promise<void>;
+  /** 편집을 저장하거나 버린 뒤 관리 창을 닫는다(종료 중에 막았으면 종료를 이어 간다) */
+  closeManage(): Promise<void>;
   /** webUtils.getPathForFile */
   pathForFile(file: File): string;
 }
@@ -447,6 +487,7 @@ export const INVOKE_CHANNELS = [
   "openManage", "manageState", "setManageSection", "saveKey", "deleteKey", "checkKey", "setGeneral",
   "setPrice", "resetPrices", "syncCost", "listAppKeys", "setAppKeyId", "setShortcut", "forceShortcut",
   "resetShortcuts", "setRecordingShortcut",
+  "readRulebook", "saveRulebook", "rulebookFiles", "openRulebookFile", "setManageDirty", "closeManage",
 ] as const satisfies readonly InvokeName[];
 
 /** invoke 채널 이름은 `app:<메서드 이름>` */
@@ -544,6 +585,8 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
       return isManageState(value.state);
     case "manage:navigate":
       return (MANAGE_SECTIONS as readonly unknown[]).includes(value.section);
+    case "manage:closeRequested":
+      return true;
     case "ui:open":
       return typeof value.target === "string" && UI_OPEN_TARGETS.includes(value.target);
     case "find:result":

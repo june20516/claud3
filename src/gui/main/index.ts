@@ -20,7 +20,8 @@ import { openConversation } from "../../app/conversation.js";
 import { createAppServices, waitForMigrationBeforeExit, type AppServices } from "../../app/services.js";
 import { deleteKey, readApiKey, readKey, writeKey } from "../../auth.js";
 import type { CarryOver } from "../../harness/carryOver.js";
-import { findProjectRoot } from "../../harness/config/rulebook.js";
+import { DEFAULT_RULEBOOK_NAMES, findProjectRoot } from "../../harness/config/rulebook.js";
+import { createHarnessStore } from "../../harness/store/store.js";
 import { createOnceWarning } from "../../harness/session.js";
 import { resolvePriceTable } from "../../harness/pricing.js";
 import { createHistorySaver, HISTORY_SIZE, loadHistory } from "../../inputHistory.js";
@@ -54,7 +55,9 @@ import { createCarryFlow, type CarryFlow } from "./carryFlow.js";
 import { createConversationHost, type ConversationHost } from "./conversationHost.js";
 import { createCostReader, dayKey } from "./costSummary.js";
 import { createConfirmedReader } from "./costSync.js";
+import { createManageCloseGuard } from "./manageClose.js";
 import { createManageRuntime, createMenuSettings, syncStateOf } from "./manageWiring.js";
+import { createRulebookPage } from "./rulebookPage.js";
 import { uiSettings, type UiSettings } from "./uiSettings.js";
 import { createFileAccess, type FileAccess } from "./fileAccess.js";
 import { CONTENT_SECURITY_POLICY } from "./csp.js";
@@ -80,6 +83,7 @@ import {
   parsePrepareAttachmentArgs,
   parsePriceArgs,
   parseRecordingArg,
+  parseSaveRulebookArgs,
   parseSendArgs,
   parseShortcutArgs,
   parseStringArg,
@@ -195,6 +199,32 @@ const {
   onSyncChange: () => void refreshCostSummaries(),
   retryStartup: () => void retryStartup(),
   onWarning: warn,
+});
+
+/**
+ * 관리 창 › 룰북(spec 3c-2a). 공용 기능이 없어도(시작 오류 화면) 돌게 저장소를 따로 만든다(잠금은 파일이라 공용 기능의
+ * 저장소와 함께 써도 된다)
+ */
+const rulebookPage = createRulebookPage({
+  store: createHarnessStore({ configDir: configRoot, onWarning: warn }),
+  rulebookNames: () => appConfig.read().rulebookNames ?? DEFAULT_RULEBOOK_NAMES,
+  recentProjects: async () => (await appStateStore.read()).recentProjects.map((project) => project.path),
+  homeDir: homedir(),
+  // shell.openPath는 실패하면 오류 글을, 열면 빈 글을 돌려준다
+  openPath: async (path) => (await shell.openPath(path)) === "",
+  onWarning: warn,
+});
+
+/** 관리 창의 저장 안 한 편집: 닫기·종료를 막고 화면에 묻는다 */
+const manageClose = createManageCloseGuard({
+  requestClose: () => {
+    const entry = manageEntry();
+    if (entry === undefined) return;
+    post(entry.window, { channel: "manage:closeRequested" });
+    focusWindow(entry.window);
+  },
+  closeWindow: () => manageEntry()?.window.close(),
+  quit: () => app.quit(),
 });
 
 /** 메뉴의 혼잣말·밝기(관리 창과 같은 처리기로 저장) */
@@ -493,9 +523,20 @@ async function createManageWindow(section: ManageSection | undefined): Promise<v
   entries.set(id, entry);
   windowManager.setManageWindow(id);
   watchFind(entry);
-  // 단축키 기록 중에 화면을 다시 불러오면 기록이 끝나지 않으므로 메뉴 단축키를 되살린다
-  window.webContents.on("did-start-loading", () => window.webContents.setIgnoreMenuShortcuts(false));
+  // 단축키 기록 중에 화면을 다시 불러오면 기록이 끝나지 않으므로 메뉴 단축키를 되살린다.
+  // 다시 불러오는 화면은 닫기 질문에 답할 수 없으므로 저장 안 한 편집 표시도 지운다(그 편집은 이미 사라졌다)
+  window.webContents.on("did-start-loading", () => {
+    window.webContents.setIgnoreMenuShortcuts(false);
+    manageClose.reset();
+  });
+  window.webContents.on("render-process-gone", () => manageClose.reset());
+  window.on("unresponsive", () => manageClose.reset());
+  window.on("close", (event) => {
+    if (readyToQuit) return;
+    if (manageClose.onClose()) event.preventDefault();
+  });
   window.on("closed", () => {
+    manageClose.reset();
     entries.delete(id);
     windowManager.remove(id);
   });
@@ -887,6 +928,12 @@ function required<T>(value: T | undefined, name: InvokeName): T {
   return value;
 }
 
+/** 관리 창에서 온 호출만 받는다 */
+function manageOnly(entry: Entry, name: InvokeName): ManageEntry {
+  if (entry.kind !== "manage") throw new Error(`관리 창에서만 부를 수 있습니다: ${name}`);
+  return entry;
+}
+
 function hostOf(entry: Entry): ConversationHost | undefined {
   return entry.kind === "chat" && !entry.closing ? entry.host : undefined;
 }
@@ -1087,6 +1134,31 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
     const on = required(parseRecordingArg(args), "setRecordingShortcut");
     // 관리 창에서 단축키를 기록하는 동안 메뉴 단축키가 먼저 먹지 않게 한다(spec 5.5)
     if (entry.kind === "manage") entry.window.webContents.setIgnoreMenuShortcuts(on);
+  },
+  readRulebook: (entry) => {
+    manageOnly(entry, "readRulebook");
+    return rulebookPage.read();
+  },
+  saveRulebook: (entry, args) => {
+    manageOnly(entry, "saveRulebook");
+    const { text, baseVersion, force } = required(parseSaveRulebookArgs(args), "saveRulebook");
+    return rulebookPage.save(text, baseVersion, force);
+  },
+  rulebookFiles: (entry, args) => {
+    manageOnly(entry, "rulebookFiles");
+    return rulebookPage.files(required(parseOpenProjectArgs(args), "rulebookFiles").path);
+  },
+  openRulebookFile: (entry, args) => {
+    manageOnly(entry, "openRulebookFile");
+    return rulebookPage.open(required(parsePathArg(args), "openRulebookFile"));
+  },
+  setManageDirty: (entry, args) => {
+    manageOnly(entry, "setManageDirty");
+    manageClose.setDirty(required(parseRecordingArg(args), "setManageDirty"));
+  },
+  closeManage: (entry) => {
+    manageOnly(entry, "closeManage");
+    manageClose.closeManage();
   },
 };
 
@@ -1294,6 +1366,8 @@ if (!app.requestSingleInstanceLock()) {
     if (readyToQuit) return;
     event.preventDefault();
     if (quitting) return;
+    // 관리 창에 저장 안 한 편집이 있으면 묻는다. 화면이 저장·버리기 뒤 closeManage로 종료를 이어 간다
+    if (manageClose.onQuit()) return;
     quitting = true;
     void shutdown();
   });

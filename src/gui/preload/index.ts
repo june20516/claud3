@@ -65,6 +65,13 @@ const api: AppApi = {
   forceShortcut: (action, key) => ipcRenderer.invoke(invokeChannel("forceShortcut"), action, key),
   resetShortcuts: () => ipcRenderer.invoke(invokeChannel("resetShortcuts")),
   setRecordingShortcut: (on) => ipcRenderer.invoke(invokeChannel("setRecordingShortcut"), on),
+  readRulebook: () => ipcRenderer.invoke(invokeChannel("readRulebook")),
+  saveRulebook: (text, baseVersion, force) =>
+    ipcRenderer.invoke(invokeChannel("saveRulebook"), text, baseVersion, force),
+  rulebookFiles: (projectPath) => ipcRenderer.invoke(invokeChannel("rulebookFiles"), projectPath),
+  openRulebookFile: (path) => ipcRenderer.invoke(invokeChannel("openRulebookFile"), path),
+  setManageDirty: (dirty) => ipcRenderer.invoke(invokeChannel("setManageDirty"), dirty),
+  closeManage: () => ipcRenderer.invoke(invokeChannel("closeManage")),
   pathForFile: (file) => webUtils.getPathForFile(file),
 };
 
