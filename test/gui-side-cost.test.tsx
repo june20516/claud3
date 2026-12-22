@@ -34,12 +34,13 @@ const detail = (over: Partial<CostDetail> = {}): CostDetail => ({
   ...over,
 });
 
-type CostApi = Pick<AppApi, "costDetail" | "setStartingCredit">;
+type CostApi = Pick<AppApi, "costDetail" | "setStartingCredit" | "openManage">;
 
 function costApi(over: Partial<CostApi> = {}): CostApi {
   return {
     costDetail: vi.fn(async () => detail()),
     setStartingCredit: vi.fn(async () => ({ ok: true as const })),
+    openManage: vi.fn(async () => {}),
     ...over,
   };
 }
@@ -59,14 +60,56 @@ describe("formatTokens", () => {
 });
 
 describe("CostTab", () => {
-  it("열면 costDetail을 부르고 이 세션·오늘·이번 달 세 줄과 흐린 안내 줄을 보인다", async () => {
+  it("열면 costDetail을 부르고 이 세션·오늘·이번 달 세 줄을 보인다", async () => {
     const api = costApi();
     await renderTab(api);
     expect(api.costDetail).toHaveBeenCalledTimes(1);
     expect(screen.getByText("이 세션 ≈ $0.42")).toBeTruthy();
     expect(screen.getByText("오늘 ≈ $3.10")).toBeTruthy();
     expect(screen.getByText("이번 달 ≈ $12.00")).toBeTruthy();
-    expect(screen.getByText("확정 금액 맞추기는 다음 단계에서 설정과 함께 열려요")).toBeTruthy();
+  });
+
+  it("확정과 추정이 함께면 확정(기준 시각까지) + ≈, 추정이 0이면 $만, 세션은 늘 ≈", async () => {
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({
+      syncState: "ok",
+      today: { usd: 3.1, confirmedUsd: 3, estimatedUsd: 0.1, confirmedUntil: AT },
+      month: { usd: 12, confirmedUsd: 12, estimatedUsd: 0, confirmedUntil: AT },
+    })) }));
+    const date = new Date(AT);
+    const until = `${date.getMonth() + 1}/${date.getDate()} ${hhmm(AT)}`;
+    expect(screen.getByText(`오늘 확정 $3.00 (${until}까지) + ≈ $0.10`)).toBeTruthy();
+    expect(screen.getByText("이번 달 $12.00")).toBeTruthy();
+    expect(screen.getByText("이 세션 ≈ $0.42")).toBeTruthy();
+  });
+
+  it("기준 시각이 오늘이면 날짜 없이 시각만", async () => {
+    const now = new Date().toISOString();
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({
+      today: { usd: 1.5, confirmedUsd: 1, estimatedUsd: 0.5, confirmedUntil: now },
+    })) }));
+    expect(screen.getByText(`오늘 확정 $1.00 (${hhmm(now)}까지) + ≈ $0.50`)).toBeTruthy();
+  });
+
+  it("잔액에 확정을 반영했으면 ≈ 없이 보인다", async () => {
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({ remainingConfirmed: true })) }));
+    expect(screen.getByText("$81.20 남음 (시작 $100, 12월 1일부터)")).toBeTruthy();
+  });
+
+  it.each([
+    ["disabled", "Admin 키 필요 · 연동과 키에서 등록", "settings:keys"],
+    ["needsKeyChoice", "앱 키 선택 필요", "settings:keys"],
+    ["failed", "동기화 실패", "settings:cost"],
+  ] as const)("syncState %s면 안내와 설정 링크", async (syncState, notice, section) => {
+    const api = costApi({ costDetail: vi.fn(async () => detail({ syncState })) });
+    await renderTab(api);
+    expect(screen.getByText(notice)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "설정" }));
+    expect(api.openManage).toHaveBeenCalledWith(section);
+  });
+
+  it("syncState ok면 동기화 안내가 없다", async () => {
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({ syncState: "ok" })) }));
+    expect(screen.queryByRole("button", { name: "설정" })).toBeNull();
   });
 
   it("잔액은 시작 금액·시작 날짜와 함께, 날짜가 없으면 시작 날짜 모름", async () => {
@@ -387,6 +430,15 @@ describe("ChatWindow 비용", () => {
     expect(screen.getByTestId("status-cost").textContent).toBe("≈ $0.42 ▸");
     expect(screen.getByTestId("status-cost").getAttribute("title")).toBe("오늘 ≈ $3.10 · 잔액 ≈ $81.20");
     expect(within(screen.getByTestId("summary-block-cost")).getByText("오늘 ≈ $3.10")).toBeTruthy();
+  });
+
+  it("오늘이 모두 확정이면 요약 탭도 ≈ 없이 보인다", async () => {
+    const api = await setupWindow();
+    api.emit({
+      channel: "cost:summary",
+      cost: { sessionUsd: 0.42, today: { usd: 3.1, confirmedUsd: 3.1, estimatedUsd: 0 }, remaining: { usd: 81.2, confirmed: true } },
+    });
+    expect(within(screen.getByTestId("summary-block-cost")).getByText("오늘 $3.10")).toBeTruthy();
   });
 
   it("conversation:reset이면 상태 줄 금액을 받기 전 모양으로 비우고, 열린 비용 탭은 다시 읽는다", async () => {

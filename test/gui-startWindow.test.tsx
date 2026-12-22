@@ -196,6 +196,20 @@ describe("StartWindow", () => {
     await waitFor(() => expect(api.retryApiKey).toHaveBeenCalledTimes(1));
   });
 
+  it("키 오류 화면의 키 등록은 관리 창 연동과 키를 연다", () => {
+    const openManage = vi.fn(async () => {});
+    const { api } = setup({}, { openManage });
+    api.emit({ channel: "window:state", state: { ...baseState, phase: "error", errorKind: "apiKey", errorMessage: "키 없음" } });
+    fireEvent.click(screen.getByRole("button", { name: "키 등록" }));
+    expect(openManage).toHaveBeenCalledWith("settings:keys");
+  });
+
+  it("키 오류가 아닌 오류 화면에는 키 등록이 없다", () => {
+    const { api } = setup();
+    api.emit({ channel: "window:state", state: { ...baseState, phase: "error", errorMessage: "설정 오류" } });
+    expect(screen.queryByRole("button", { name: "키 등록" })).toBeNull();
+  });
+
   it("알림은 아래 글로 보인다", () => {
     const { api } = setup();
     api.emit({ channel: "notice", text: "아직 시작하는 중이에요. 잠시 뒤 다시 해 주세요", level: "info" });

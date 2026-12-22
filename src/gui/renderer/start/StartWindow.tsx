@@ -195,6 +195,11 @@ export function StartWindow({ api }: { api: AppApi }) {
             </>
           )}
           <div className="sheet-actions">
+            {state?.errorKind === "apiKey" && (
+              <button type="button" className="primary" onClick={() => { api.openManage("settings:keys").catch(warn); }}>
+                {t("registerKey")}
+              </button>
+            )}
             <button type="button" onClick={() => { api.retryApiKey().catch(warn); }}>{t("retryKey")}</button>
           </div>
         </section>

@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from "react";
 
 import type { PersonaPurpose } from "../../../harness/model/client.js";
 import type { CostApprox } from "../../../harness/pricing.js";
-import type { AppApi, CostDetail, CostRow } from "../../shared/ipc.js";
-import { formatApproxUsd } from "../chat/StatusBar.js";
+import type { AppApi, CostDetail, CostRow, CostSyncState, ManageSection, PeriodCost } from "../../shared/ipc.js";
+import { formatApproxUsd, formatBalance, formatUsd, isFullyConfirmed } from "../chat/StatusBar.js";
 import { t } from "../messages.js";
 import { StartingCreditSheet } from "./StartingCreditSheet.js";
 
 export interface CostTabProps {
-  api: Pick<AppApi, "costDetail" | "setStartingCredit">;
+  api: Pick<AppApi, "costDetail" | "setStartingCredit" | "openManage">;
   /** 바뀔 때마다 집계를 다시 부른다(cost:summary·conversation:reset을 받을 때 늘림) */
   refreshKey: number;
 }
@@ -52,6 +52,45 @@ function timeLabel(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** 확정 기준 시각: 오늘이면 "HH:MM", 아니면 "12/17 HH:MM" */
+function confirmedUntilLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime()) || date.toDateString() === new Date().toDateString()) return timeLabel(iso);
+  return `${date.getMonth() + 1}/${date.getDate()} ${timeLabel(iso)}`;
+}
+
+/** 오늘·이번 달 금액: 모두 확정이면 "$X", 섞였으면 "확정 $X (…까지) + ≈ $Y", 확정이 없으면 "≈ $Y" */
+function periodAmount(period: PeriodCost): string {
+  if (isFullyConfirmed(period)) return formatUsd(period.usd);
+  const { confirmedUsd, confirmedUntil, estimatedUsd } = period;
+  if (confirmedUsd === undefined || confirmedUntil === undefined || estimatedUsd === undefined) {
+    return formatApproxUsd(period.usd);
+  }
+  return t("costConfirmedPlus", {
+    confirmed: formatUsd(confirmedUsd),
+    until: confirmedUntilLabel(confirmedUntil),
+    estimated: formatApproxUsd(estimatedUsd),
+  });
+}
+
+/** 동기화가 정상이 아닐 때의 안내와 "설정"이 여는 관리 창 화면. 실패 이유는 비용 설정 화면에 있다 */
+const SYNC_NOTICE = {
+  disabled: { message: "syncNeedsAdmin", section: "settings:keys" },
+  needsKeyChoice: { message: "syncNeedsKey", section: "settings:keys" },
+  failed: { message: "costSyncFailed", section: "settings:cost" },
+} as const satisfies Record<Exclude<CostSyncState, "ok">, { message: string; section: ManageSection }>;
+
+function SyncNotice({ state, onOpen }: { state: CostSyncState; onOpen(section: ManageSection): void }) {
+  if (state === "ok") return null;
+  const { message, section } = SYNC_NOTICE[state];
+  return (
+    <p className="cost-dim">
+      <span>{t(message)}</span>{" "}
+      <button type="button" className="cost-settings" onClick={() => onOpen(section)}>{t("costOpenSettings")}</button>
+    </p>
+  );
 }
 
 function approxTitle(approx: CostApprox | undefined): { title?: string } {
@@ -144,15 +183,16 @@ export function CostTab({ api, refreshKey }: CostTabProps) {
           {detail.readFailed && <p className="side-notice">{t("costReadFailed")}</p>}
           <section className="side-section cost-totals">
             <p className="cost-total">{t("costSession", { amount: formatApproxUsd(detail.sessionUsd) })}</p>
-            <p className="cost-total">{t("costToday", { amount: formatApproxUsd(detail.today.usd) })}</p>
-            <p className="cost-total">{t("costMonth", { amount: formatApproxUsd(detail.month.usd) })}</p>
-            <p className="cost-dim">{t("costConfirmLater")}</p>
+            <p className="cost-total">{t("costToday", { amount: periodAmount(detail.today) })}</p>
+            <p className="cost-total">{t("costMonth", { amount: periodAmount(detail.month) })}</p>
+            <SyncNotice state={detail.syncState}
+              onOpen={(section) => { api.openManage(section).catch(() => undefined); }} />
           </section>
           <section className="side-section">
             <h3 className="side-section-title">{t("costBalanceTitle")}</h3>
             <p className="cost-total">
               {t("costRemaining", {
-                amount: formatApproxUsd(detail.remainingUsd),
+                amount: formatBalance(detail.remainingUsd, detail.remainingConfirmed),
                 start: plainUsd(detail.startingCreditUsd),
                 since: sinceLabel(detail.startedOn),
               })}

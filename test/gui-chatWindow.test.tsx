@@ -208,14 +208,35 @@ describe("ChatWindow", () => {
     const api = setup({ busy: true });
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(api.interrupt).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", shiftKey: true });
     expect(api.setMode).toHaveBeenCalledWith("acceptEdits");
+  });
+
+  it("settings:changed의 단축키 표로 권한 모드를 바꾼다", () => {
+    const api = setup();
+    const shortcuts = effectiveShortcuts({ cyclePermissionMode: "Shift+Alt+M" });
+    api.emit({ channel: "settings:changed", settings: { ...settings, shortcuts } });
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", shiftKey: true });
+    expect(api.setMode).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Â", code: "KeyM", shiftKey: true, altKey: true, isComposing: true });
+    expect(api.setMode).not.toHaveBeenCalled();
+    const handled = !fireEvent.keyDown(document.body, { key: "Â", code: "KeyM", shiftKey: true, altKey: true });
+    expect(handled).toBe(true);
+    expect(api.setMode).toHaveBeenCalledWith("acceptEdits");
+  });
+
+  it("권한 모드 단축키를 해제했으면 ⇧Tab은 아무것도 하지 않는다", () => {
+    const api = setup();
+    api.emit({ channel: "settings:changed", settings: { ...settings, shortcuts: effectiveShortcuts({ cyclePermissionMode: "" }) } });
+    const handled = !fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", shiftKey: true });
+    expect(handled).toBe(false);
+    expect(api.setMode).not.toHaveBeenCalled();
   });
 
   it("한글 조합 중 Esc·⇧Tab은 무시한다", () => {
     const api = setup({ busy: true });
     fireEvent.keyDown(document.body, { key: "Escape", isComposing: true });
-    fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true, keyCode: 229 });
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", shiftKey: true, keyCode: 229 });
     expect(api.interrupt).not.toHaveBeenCalled();
     expect(api.setMode).not.toHaveBeenCalled();
   });

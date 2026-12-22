@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import type { CostBrief, PanelsState, SideTab, SummaryBlockId, SummaryBlockState } from "../../shared/ipc.js";
-import { formatApproxUsd } from "../chat/StatusBar.js";
+import { formatApproxUsd, formatPeriodTotal } from "../chat/StatusBar.js";
 import { t } from "../messages.js";
 import { relativePath } from "./fileTree.js";
 import { OpenSideContext } from "./layout.js";
@@ -83,7 +83,7 @@ function blockBody(id: SummaryBlockId, state: SidePanelState, cost: CostBrief | 
       return (
         <>
           <p className="summary-line">{t("summaryCostSession", { amount: formatApproxUsd(cost.sessionUsd) })}</p>
-          <p className="summary-line">{t("summaryCostToday", { amount: formatApproxUsd(cost.today.usd) })}</p>
+          <p className="summary-line">{t("summaryCostToday", { amount: formatPeriodTotal(cost.today) })}</p>
         </>
       );
     case "generated": {

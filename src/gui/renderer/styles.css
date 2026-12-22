@@ -685,6 +685,7 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 .cost-total { margin: 0 0 4px; font-size: 13px; }
 .cost-dim { margin: 6px 0 0; font-size: 12px; color: var(--c-text-3); }
 .cost-change { margin-top: 4px; font-size: 12px; }
+.cost-settings { border: 0; background: none; padding: 0; font-size: 12px; color: var(--c-text-2); text-decoration-line: underline; cursor: pointer; }
 .cost-turn { font-size: 12px; }
 .cost-model { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
 .cost-usd { flex: none; font-family: var(--font-mono); font-size: 12px; }

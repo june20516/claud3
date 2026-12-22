@@ -109,6 +109,16 @@ describe("StatusBar", () => {
     expect(onOpenCost).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["모두 확정이면 $", { usd: 3.1, confirmedUsd: 3.1, estimatedUsd: 0 }, true, "오늘 $3.10 · 잔액 $81.20"],
+    ["추정이 섞이면 오늘은 ≈", { usd: 3.1, confirmedUsd: 3, estimatedUsd: 0.1 }, true, "오늘 ≈ $3.10 · 잔액 $81.20"],
+  ] as const)("툴팁은 확정을 반영한다: %s", (_name, today, confirmed, title) => {
+    render(<StatusBar state={state()} cost={{ sessionUsd: 0.42, today, remaining: { usd: 81.2, confirmed } }} onOpenCost={vi.fn()}
+      onSetMode={vi.fn()} onSetModel={vi.fn()} listModels={vi.fn().mockResolvedValue([])} />);
+    expect(screen.getByTestId("status-cost").getAttribute("title")).toBe(title);
+    expect(screen.getByTestId("status-cost").textContent).toBe("≈ $0.42 ▸");
+  });
+
   it("모드 목록에 bypass가 없고 고르면 알린다", () => {
     const { onSetMode } = setup();
     fireEvent.click(screen.getByTestId("mode-button"));
