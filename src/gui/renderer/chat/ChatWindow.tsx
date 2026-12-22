@@ -497,8 +497,14 @@ export function ChatWindow({ api }: { api: AppApi }) {
         return;
       case "conversation:resent":
         // 교체 중 보낸 말은 새 대화에 남는다
-        for (const { text, images } of message.items) {
-          dispatchChat(images === undefined ? { type: "userSent", text } : { type: "userSent", text, images });
+        // 첨부 id도 함께 넘겨 그 턴이 실패하면 다시 보내기가 같은 그림을 보낸다
+        for (const { text, images, imageIds } of message.items) {
+          dispatchChat({
+            type: "userSent",
+            text,
+            ...(images === undefined ? {} : { images }),
+            ...(imageIds === undefined ? {} : { imageIds }),
+          });
         }
         return;
     }

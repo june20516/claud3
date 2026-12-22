@@ -379,19 +379,28 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     if (await ensureConnected()) deliver(message, images);
   }
 
-  /** 아는 그림만 돌려준다. 모르는 id가 있으면 한 번 경고한다 */
-  function resolveImages(imageIds: string[]): InputImage[] {
-    const resolved = imageIds.map((id) => deps.attachments.resolve(id));
-    if (resolved.includes(undefined)) warn(UNKNOWN_ATTACHMENT_MESSAGE);
-    return resolved.filter((image) => image !== undefined);
+  /** 아는 그림과 그 id만 돌려준다. 모르는 id가 있으면 한 번 경고한다 */
+  function resolveImages(imageIds: string[]): { images: InputImage[]; knownIds: string[] } {
+    const images: InputImage[] = [];
+    const knownIds: string[] = [];
+    for (const id of imageIds) {
+      const image = deps.attachments.resolve(id);
+      if (image === undefined) continue;
+      images.push(image);
+      knownIds.push(id);
+    }
+    if (knownIds.length < imageIds.length) warn(UNKNOWN_ATTACHMENT_MESSAGE);
+    return { images, knownIds };
   }
 
   /** 첨부 파일 경로는 메시지 끝에 줄마다 붙이고 그림은 따로 싣는다. 미리 연결이 실패했으면 다시 연결한 뒤 보낸다 */
   function send(text: string, files: string[], imageIds: string[]): void {
     if (conversation === undefined || closed || !startupDone) return;
-    const images = resolveImages(imageIds);
+    const { images, knownIds } = resolveImages(imageIds);
     if (text.trim() === "" && files.length === 0 && images.length === 0) return;
-    sentWhileReplacing?.push(images.length === 0 ? { text } : { text, images: images.map((image) => image.path) });
+    sentWhileReplacing?.push(
+      images.length === 0 ? { text } : { text, images: images.map((image) => image.path), imageIds: knownIds },
+    );
     const message = files.length === 0 ? text : `${text}\n\n${files.join("\n")}`;
     // 미리 연결 중이면 바로 보낸다(세션이 연결 전 입력을 보관한다). 다시 start를 부르면 resume 연결을 덮는다.
     if (connectFailed) void reconnectThenDeliver(message, images);

@@ -752,6 +752,16 @@ describe("ChatWindow: 그림", () => {
     expect(api.send).toHaveBeenLastCalledWith("", [], ["id1"]);
   });
 
+  it("교체 중 보낸 그림 말이 다시 그려진 뒤 턴이 실패하면 다시 보내기가 같은 그림 id를 보낸다", async () => {
+    const api = setup();
+    api.emit({ channel: "conversation:reset" });
+    api.emit({ channel: "conversation:resent", items: [{ text: "이거 봐", images: ["/a/1.png"], imageIds: ["id1"] }] });
+    event(api, { ...turnResult, isError: true });
+    fireEvent.click(screen.getByRole("button", { name: "다시 보내기" }));
+    await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
+    expect(api.send).toHaveBeenLastCalledWith("이거 봐", [], ["id1"]);
+  });
+
   it("응답 중에 붙인 그림은 대기했다가 턴이 끝나면 보낸다", async () => {
     const api = setup({ busy: true }, { prepareAttachment: vi.fn(async () => ready) });
     fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });

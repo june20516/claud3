@@ -57,7 +57,10 @@ export type AttachmentResult =
 /** 교체 중 보낸 말 하나. images는 저장된 그림 경로 */
 export interface ResentInput {
   text: string;
+  /** 그림 파일 경로(그리기용) */
   images?: string[];
+  /** 그 그림의 main 첨부 id. 이 턴이 실패하면 다시 보내기가 같은 id를 보낸다 */
+  imageIds?: string[];
 }
 
 /** 이어받기가 실패했을 때 사용자의 선택 */
@@ -316,8 +319,11 @@ const UI_OPEN_TARGETS: readonly string[] = [
 
 function isResentInput(value: unknown): value is ResentInput {
   if (!isRecord(value) || typeof value.text !== "string") return false;
-  const { images } = value;
-  return images === undefined || (Array.isArray(images) && images.every((path) => typeof path === "string"));
+  return isOptionalStrings(value.images) && isOptionalStrings(value.imageIds);
+}
+
+function isOptionalStrings(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every((item) => typeof item === "string"));
 }
 
 function isCarryState(value: unknown): value is CarryState {

@@ -194,7 +194,7 @@ createAttachmentStore({ dir, codec: ImageCodec, now })
 `MainToRenderer`:
 
 - `carry:state` — `{ phase: "idle" } | { phase: "summarizing" } | { phase: "handoff"; toDisplayName } | { phase: "failed"; kind: "summary" | "handoff" }`. 화면을 다시 불러오면(`ready()`) 호스트가 흐름의 지금 상태(`CarryFlow.state()`)를 다시 보내고, history 뒤에 지금 세션의 `carry_over`도 다시 보낸다.
-- `conversation:resent` — `{ items: { text; images? }[] }`. 교체 중 보낸 말을 그림 경로와 함께 다시 그린다.
+- `conversation:resent` — `{ items: { text; images?; imageIds? }[] }`. 교체 중 보낸 말을 그림 경로와 함께 다시 그린다. `imageIds`는 main 첨부 id로, 그 턴이 실패하면 화면의 "다시 보내기"가 같은 id를 함께 보낸다.
 - `carry:handoffDone` — `{ toDisplayName }`
 - `greeting:failed` — 첫 마디 실패(오류 블록에 다시 시도)
 

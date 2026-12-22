@@ -430,7 +430,7 @@ describe("createConversationHost", () => {
     expect(ctx.of("conversation:resent")).toHaveLength(1);
   });
 
-  it("교체 중에 보낸 그림은 경로를 함께 실어 다시 그린다", async () => {
+  it("교체 중에 보낸 그림은 경로와 첨부 id를 함께 실어 다시 그린다", async () => {
     const ctx = await setup();
     await ctx.host.start();
     let finish: (value: boolean) => void = () => undefined;
@@ -440,7 +440,7 @@ describe("createConversationHost", () => {
     finish(true);
     await replacing;
     expect(ctx.of("conversation:resent")).toEqual([
-      { channel: "conversation:resent", items: [{ text: "", images: [image.path] }] },
+      { channel: "conversation:resent", items: [{ text: "", images: [image.path], imageIds: ["id1"] }] },
     ]);
   });
 
