@@ -62,7 +62,6 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     resolveCarryFailure: track("resolveCarryFailure", undefined),
     retryGreeting: track("retryGreeting", undefined),
     prepareAttachment: track("prepareAttachment", { ok: false, name: "", reason: "" }),
-    pickAttachments: track("pickAttachments", []),
     attachmentThumb: track("attachmentThumb", undefined),
     openSession: track("openSession", undefined),
     readHistory: track("readHistory", []),

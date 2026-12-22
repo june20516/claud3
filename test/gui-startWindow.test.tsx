@@ -57,7 +57,6 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     resolveCarryFailure: stub(undefined),
     retryGreeting: stub(undefined),
     prepareAttachment: stub({ ok: false, name: "", reason: "" }),
-    pickAttachments: stub([]),
     attachmentThumb: stub(undefined),
     openSession: stub(undefined),
     readHistory: stub([]),

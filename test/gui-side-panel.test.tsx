@@ -224,7 +224,6 @@ function fakeApi(): FakeApi {
     resolveCarryFailure: fn(undefined),
     retryGreeting: fn(undefined),
     prepareAttachment: fn({ ok: false, name: "", reason: "" }),
-    pickAttachments: fn([]),
     attachmentThumb: fn(undefined),
     openSession: fn(undefined),
     readHistory: fn([]),

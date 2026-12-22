@@ -31,7 +31,6 @@ const api: AppApi = {
   resolveCarryFailure: (choice) => ipcRenderer.invoke(invokeChannel("resolveCarryFailure"), choice),
   retryGreeting: () => ipcRenderer.invoke(invokeChannel("retryGreeting")),
   prepareAttachment: (input) => ipcRenderer.invoke(invokeChannel("prepareAttachment"), input),
-  pickAttachments: () => ipcRenderer.invoke(invokeChannel("pickAttachments")),
   attachmentThumb: (path) => ipcRenderer.invoke(invokeChannel("attachmentThumb"), path),
   openSession: (sessionId, inNewWindow) => ipcRenderer.invoke(invokeChannel("openSession"), sessionId, inNewWindow),
   readHistory: () => ipcRenderer.invoke(invokeChannel("readHistory")),

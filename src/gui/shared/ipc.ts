@@ -40,10 +40,9 @@ export interface SessionCard {
   openInWindow?: number;
 }
 
-/** 화면이 붙인 파일을 main이 준비한 결과. 그림은 id로 보내고, 그 밖의 파일은 경로를 글에 붙인다 */
+/** 화면이 붙인 그림을 main이 준비한 결과. 그림은 id로 보낸다 */
 export type AttachmentResult =
   | { ok: true; kind: "image"; id: string; name: string; thumb: string }
-  | { ok: true; kind: "path"; path: string; name: string }
   | { ok: false; name: string; reason: string };
 
 /** 이어받기가 실패했을 때 사용자의 선택 */
@@ -251,8 +250,6 @@ export interface AppApi {
   resolveCarryFailure(choice: CarryChoice): Promise<void>;
   retryGreeting(): Promise<void>;
   prepareAttachment(input: { name?: string; bytes: Uint8Array }): Promise<AttachmentResult>;
-  /** 파일 고르기 창으로 붙인다 */
-  pickAttachments(): Promise<AttachmentResult[]>;
   /** 저장해 둔 그림의 data URL. 저장 폴더 밖이거나 읽지 못하면 undefined */
   attachmentThumb(path: string): Promise<string | undefined>;
   openSession(sessionId: string, inNewWindow: boolean): Promise<void>;
@@ -286,7 +283,7 @@ export const INVOKE_CHANNELS = [
   "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
   "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
   "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
-  "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment", "pickAttachments",
+  "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment",
   "attachmentThumb",
 ] as const satisfies readonly InvokeName[];
 

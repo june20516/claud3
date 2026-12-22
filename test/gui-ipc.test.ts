@@ -57,7 +57,7 @@ describe("IPC 계약", () => {
       "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
       "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
       "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
-      "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment", "pickAttachments",
+      "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment",
       "attachmentThumb",
     ];
     expect([...INVOKE_CHANNELS].sort()).toEqual([...expected].sort());
@@ -200,7 +200,6 @@ describe("preload", () => {
       resolveCarryFailure: ["retry"],
       retryGreeting: [],
       prepareAttachment: [{ name: "a.png", bytes: new Uint8Array([1]) }],
-      pickAttachments: [],
       attachmentThumb: ["/c/a.png"],
     };
     expect(Object.keys(table).sort()).toEqual([...INVOKE_CHANNELS].sort());
