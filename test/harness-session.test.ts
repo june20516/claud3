@@ -21,6 +21,7 @@ import type {
 } from "../src/harness/runner.js";
 import {
   BUSY_MESSAGE,
+  CARRY_WITH_RESUME_MESSAGE,
   CLOSED_MESSAGE,
   createOnceWarning,
   HarnessSession,
@@ -35,6 +36,7 @@ import {
   type HarnessSessionDeps,
 } from "../src/harness/session.js";
 import type { HarnessTool } from "../src/harness/tools.js";
+import { carryOverSection, type CarryOver } from "../src/harness/carryOver.js";
 import { emptyHarnessConfig, type ResolvedHarnessConfig } from "../src/harness/config/resolve.js";
 import { skillsSection } from "../src/harness/config/skills.js";
 import { ruleDeniedMessage } from "../src/harness/permissionRules/decide.js";
@@ -2251,5 +2253,126 @@ describe("앱이 넣는 턴", () => {
     expect(await runner.last.params.callbacks.hook("PreToolUse", toolCall)).toEqual({});
     runner.last.emit({ type: "text_delta", text: "안녕" }, turnEnd());
     await result;
+  });
+});
+
+describe("이어받은 글", () => {
+  const carryOver: CarryOver = { kind: "summary", fromSessionId: "s0", text: "지난 요약" };
+  const skills = [{ name: "deploy", description: "배포한다", dir: "/skills/deploy", origin: "app" }];
+
+  function withRulebook() {
+    return setup({
+      personaAppend: "인격 소개",
+      resolveConfig: async () => ({ ...emptyHarnessConfig(CWD), rulebook: { text: "룰북", files: [] }, skills }),
+    });
+  }
+
+  const EXPECTED_APPEND = `룰북\n\n${skillsSection(skills)}\n\n인격 소개\n\n${carryOverSection(carryOver)}`;
+
+  function savedWithCarryOver(): SessionRecord {
+    return {
+      header: {
+        type: "header",
+        version: 1,
+        sessionId: "s1",
+        cwd: CWD,
+        createdAt: "c",
+        runner: { id: RUNNER_ID },
+        carryOver,
+      },
+      entries: [{ type: "user", id: "e1", at: "t", text: "예전 질문", source: "human" }],
+      runnerState: { sdk: "x" },
+    };
+  }
+
+  function eventTypes(events: HarnessEvent[]): string[] {
+    return events.map((event) => event.type);
+  }
+
+  it("start에 주면 시스템 append 끝에 붙이고, 첫 입력 때 머리에 남기고, carry_over를 session_start 뒤에 한 번 낸다", async () => {
+    const { runner, records, events, session } = withRulebook();
+    await session.start(undefined, { carryOver });
+
+    expect(runner.last.params.config.systemAppend).toBe(EXPECTED_APPEND);
+    expect(eventTypes(events)).toEqual(["session_start", "carry_over"]);
+    expect(ofType(events, "carry_over")).toEqual([{ type: "carry_over", carryOver }]);
+    expect(records.written).toHaveLength(0);
+
+    session.send("이어서");
+    expect(records.last.header.carryOver).toEqual(carryOver);
+  });
+
+  it("replace에 주면 새 세션에 같은 문단·머리·이벤트를 둔다", async () => {
+    const { runner, records, events, session } = withRulebook();
+    await session.start();
+    events.length = 0;
+
+    expect(await session.replace(undefined, { carryOver })).toBe(true);
+    expect(session.sessionId).toBe("h2");
+    expect(runner.last.params.config.systemAppend).toBe(EXPECTED_APPEND);
+    expect(eventTypes(events)).toEqual(["session_start", "carry_over"]);
+
+    session.send("이어서");
+    expect(records.last.header).toMatchObject({ sessionId: "h2", carryOver });
+  });
+
+  it.each(["start", "replace"] as const)("머리에 carryOver가 있는 기록을 %s로 열면 history 바로 뒤에 carry_over를 내고 같은 문단을 넣는다", async (method) => {
+    const { runner, records, events, session } = withRulebook();
+    records.saved.set("s1", savedWithCarryOver());
+    if (method === "replace") {
+      await session.start();
+      events.length = 0;
+    }
+    await session[method]("s1");
+
+    expect(eventTypes(events)).toEqual(["history", "carry_over", "session_start"]);
+    expect(ofType(events, "carry_over")).toEqual([{ type: "carry_over", carryOver }]);
+    expect(runner.last.params.config.systemAppend).toBe(EXPECTED_APPEND);
+  });
+
+  it("실행기 재연결에도 문단이 남고 carry_over는 다시 내지 않는다", async () => {
+    const { runner, events, session } = withRulebook();
+    await session.start(undefined, { carryOver });
+
+    const config = await runner.last.params.callbacks.reconnectConfig?.();
+    expect(config?.systemAppend).toBe(EXPECTED_APPEND);
+    expect(ofType(events, "carry_over")).toHaveLength(1);
+  });
+
+  it("carryOver 없이 replace하면 앞 세션의 문단·머리·이벤트가 남지 않는다", async () => {
+    const { runner, records, events, session } = withRulebook();
+    await session.start(undefined, { carryOver });
+    events.length = 0;
+
+    await session.replace();
+    expect(runner.last.params.config.systemAppend).not.toContain("이어받은 대화");
+    expect(ofType(events, "carry_over")).toEqual([]);
+    session.send("새 대화");
+    expect(records.last.header).not.toHaveProperty("carryOver");
+  });
+
+  it("머리에 carryOver가 없는 기록을 열면 지금 세션의 것을 지운다", async () => {
+    const { runner, records, events, session } = withRulebook();
+    const { carryOver: _removed, ...header } = savedWithCarryOver().header;
+    records.saved.set("s1", { ...savedWithCarryOver(), header });
+    await session.start(undefined, { carryOver });
+    events.length = 0;
+
+    await session.replace("s1");
+    expect(runner.last.params.config.systemAppend).not.toContain("이어받은 대화");
+    expect(ofType(events, "carry_over")).toEqual([]);
+  });
+
+  it("resume과 함께 주면 start·replace 모두 던지고 아무것도 바꾸지 않는다", async () => {
+    const { runner, records, session } = withRulebook();
+    records.saved.set("s1", savedWithCarryOver());
+
+    await expect(session.start("s1", { carryOver })).rejects.toThrow(CARRY_WITH_RESUME_MESSAGE);
+    expect(runner.sessions).toHaveLength(0);
+
+    await session.start();
+    await expect(session.replace("s1", { carryOver })).rejects.toThrow(CARRY_WITH_RESUME_MESSAGE);
+    expect(runner.sessions).toHaveLength(1);
+    expect(runner.last.close).not.toHaveBeenCalled();
   });
 });

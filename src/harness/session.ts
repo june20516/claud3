@@ -4,6 +4,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { carryOverSection, type CarryOver } from "./carryOver.js";
 import { emptyHarnessConfig, type ResolvedHarnessConfig } from "./config/resolve.js";
 import { DEFAULT_RULEBOOK_NAMES } from "./config/rulebook.js";
 import { skillsSection } from "./config/skills.js";
@@ -99,6 +100,7 @@ export const BUSY_MESSAGE = "턴이 끝난 뒤 다시 입력해 주세요";
 export const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
 export const OTHER_RUNNER_MESSAGE = "이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요";
 export const RECORD_NOT_FOUND_MESSAGE = "이전 대화를 찾지 못했어요";
+export const CARRY_WITH_RESUME_MESSAGE = "이어받은 글과 이전 세션을 함께 열 수 없습니다";
 export const PENDING_CANCELLED_MESSAGE = "재연결로 대기 중 입력이 취소되었습니다";
 /** 앱이 넣는 턴(`runInjectedTurn`)의 도구를 막는 사유 */
 export const INJECTED_TOOLS_BLOCKED_MESSAGE = "이 요청에서는 도구를 쓰지 않습니다. 글로만 답해 주세요";
@@ -140,6 +142,15 @@ function errorText(error: unknown): string {
 /** 해석하지 못한 권한 규칙 경고. collectRules는 이유를 따로 주지 않아 형식 문제로 알린다 */
 export function invalidRuleWarning(rule: string): string {
   return `권한 규칙 ${rule}을 읽지 못해 무시했습니다: 형식이 맞지 않습니다`;
+}
+
+/** 새 세션을 여는 `start`·`replace` 옵션 */
+export interface NewSessionOptions {
+  carryOver?: CarryOver;
+}
+
+function assertNotResumingWithCarryOver(resume: string | undefined, options: NewSessionOptions): void {
+  if (resume !== undefined && options.carryOver !== undefined) throw new Error(CARRY_WITH_RESUME_MESSAGE);
 }
 
 function withAgent<T extends object>(entry: T, agentId: string | undefined): T & { agentId?: string } {
@@ -212,6 +223,8 @@ export class HarnessSession {
   private writer: RecordWriter | undefined;
   /** 지금 세션의 기록 파일이 있는지(첫 항목을 썼거나 이어가기로 열었음) */
   private recordExists = false;
+  /** 지금 세션이 이어받은 글. 새 세션이면 받은 값, 다시 연 세션이면 기록 머리 값 */
+  private carryOver: CarryOver | undefined;
   /** start·replace마다 늘린다. 기다리는 동안 더 나중의 교체가 시작되면 앞의 것은 연결을 열지 않는다 */
   private generation = 0;
   private recordWarned = false;
@@ -324,8 +337,12 @@ export class HarnessSession {
     this.listeners.push(listener);
   }
 
-  /** resume이 있으면 그 기록으로 열고, 이어갈 수 없으면 error를 내고 새 대화로 연다 */
-  async start(resume?: string): Promise<void> {
+  /**
+   * resume이 있으면 그 기록으로 열고, 이어갈 수 없으면 error를 내고 새 대화로 연다.
+   * carryOver는 새 대화에만 줄 수 있고, resume과 함께 주면 던진다
+   */
+  async start(resume?: string, options: NewSessionOptions = {}): Promise<void> {
+    assertNotResumingWithCarryOver(resume, options);
     if (this.closed || this.connection !== undefined) return;
     const generation = ++this.generation;
     const superseded = (): boolean => this.closed || generation !== this.generation;
@@ -337,7 +354,7 @@ export class HarnessSession {
     const config = await this.loadConfig();
     if (superseded()) return;
     if (record !== undefined) this.connectResumed(record, config);
-    else this.connect(undefined, config);
+    else this.connectNew(this.currentSessionId, options.carryOver, config);
   }
 
   /** 턴 중이거나 연결이 아직 없으면(시작 전·교체 중) 보관했다가 보낸다. 글이 비어도 그림이 있으면 보낸다 */
@@ -421,8 +438,10 @@ export class HarnessSession {
   /**
    * resume이 없으면 새 대화, 있으면 그 기록으로 옮긴다. 옮겼으면 true.
    * 이어갈 수 없으면 error를 내고 지금 세션을 두며 false. 기다리는 동안 더 나중의 교체가 시작되었어도 false.
+   * carryOver는 새 대화에만 줄 수 있고, resume과 함께 주면 던진다.
    */
-  async replace(resume?: string): Promise<boolean> {
+  async replace(resume?: string, options: NewSessionOptions = {}): Promise<boolean> {
+    assertNotResumingWithCarryOver(resume, options);
     if (this.closed) throw new Error(CLOSED_MESSAGE);
     if (this.busy) throw new Error(BUSY_MESSAGE);
     const generation = ++this.generation;
@@ -447,12 +466,10 @@ export class HarnessSession {
     if (superseded()) return false;
     this.accumulatedCostUsd = 0;
     if (record === undefined) {
-      this.currentSessionId = this.newSessionId();
-      this.recordTarget = { header: this.newHeader(this.currentSessionId), reopen: false };
       this.recordExists = false;
       this.hasTitle = false;
       this.lastMainText = undefined;
-      this.connect(undefined, config);
+      this.connectNew(this.newSessionId(), options.carryOver, config);
     } else {
       this.connectResumed(record, config);
     }
@@ -487,6 +504,7 @@ export class HarnessSession {
       runner: { id: this.deps.runner.id },
     };
     if (this.deps.persona !== undefined) header.persona = this.deps.persona;
+    if (this.carryOver !== undefined) header.carryOver = this.carryOver;
     return header;
   }
 
@@ -522,6 +540,22 @@ export class HarnessSession {
     return record;
   }
 
+  /** 새 대화로 연다. 기록 머리는 첫 항목 때 쓴다 */
+  private connectNew(sessionId: string, carryOver: CarryOver | undefined, config: ResolvedHarnessConfig): void {
+    if (this.closed) return;
+    this.currentSessionId = sessionId;
+    this.carryOver = carryOver;
+    this.recordTarget = { header: this.newHeader(sessionId), reopen: false };
+    this.connect(undefined, config);
+    this.emitCarryOver();
+  }
+
+  private emitCarryOver(): void {
+    // 리스너가 앞 이벤트를 받고 동기로 close했을 수 있다.
+    if (this.closed || this.carryOver === undefined) return;
+    this.emit({ type: "carry_over", carryOver: this.carryOver });
+  }
+
   private connectResumed(record: SessionRecord, config: ResolvedHarnessConfig): void {
     if (this.closed) return;
     this.currentSessionId = record.header.sessionId;
@@ -530,7 +564,9 @@ export class HarnessSession {
     this.hasTitle =
       record.title !== undefined ||
       record.entries.some((entry) => entry.type === "user" && entry.source === "human" && entry.text.trim() !== "");
+    this.carryOver = record.header.carryOver;
     this.emit({ type: "history", entries: record.entries });
+    this.emitCarryOver();
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState }, config);
   }
 
@@ -671,9 +707,10 @@ export class HarnessSession {
     await writer?.flush();
   }
 
-  /** 지금 구성으로 실행기 구성을 만든다. 시스템 append는 룰북 → 스킬 목록 → 인격 소개(빈 것은 뺌) */
+  /** 지금 구성으로 실행기 구성을 만든다. 시스템 append는 룰북 → 스킬 목록 → 인격 소개 → 이어받은 대화(빈 것은 뺌) */
   private buildConfig(): RunnerConfig {
-    const systemAppend = [this.config.rulebook.text, skillsSection(this.config.skills), this.deps.personaAppend]
+    const carried = this.carryOver === undefined ? "" : carryOverSection(this.carryOver);
+    const systemAppend = [this.config.rulebook.text, skillsSection(this.config.skills), this.deps.personaAppend, carried]
       .filter((part) => part.trim() !== "")
       .join("\n\n");
     const tools = [
