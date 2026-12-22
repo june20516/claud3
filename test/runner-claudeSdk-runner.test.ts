@@ -945,6 +945,26 @@ describe("createClaudeSdkRunner", () => {
       expect(ofType(events, "error").map((event) => event.message)).toEqual(["키를 읽지 못함"]);
     });
 
+    it("env가 던질 때 기다리던 모드 바꾸기는 오류를 따로 내지 않는다(연결 실패 한 줄만)", async () => {
+      let fail: () => void = () => {};
+      let calls = 0;
+      const env = () => {
+        calls += 1;
+        // 처음 열기만 실패하고, 이어 열 SDK 세션 id가 있어 다시 열면 성공한다
+        if (calls > 1) return Promise.resolve({ ANTHROPIC_API_KEY: "k" });
+        return new Promise<Record<string, string | undefined>>((_resolve, reject) => {
+          fail = () => reject(new Error("키를 읽지 못함"));
+        });
+      };
+      const { sdk, session, events, setMode } = setup({ env, resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } } });
+      setMode("auto");
+      session.permissionModeChanged();
+      fail();
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(ofType(events, "error").map((event) => event.message)).toEqual(["키를 읽지 못함"]);
+    });
+
     it("env를 기다리는 동안 닫으면 연결을 열지 않는다", async () => {
       let release: () => void = () => {};
       const env = () =>
