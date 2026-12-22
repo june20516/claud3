@@ -12,6 +12,8 @@ import {
   parseManageSection,
   parsePriceArgs,
   parseShortcutArgs,
+  parseAppKeyIdArg,
+  parseRecordingArg,
   parseModeArgs,
   parseNewConversationArgs,
   parseOpenProjectArgs,
@@ -216,15 +218,30 @@ describe("IPC 인자 좁히기", () => {
     expect(parsePriceArgs(["m", { input: 1 }])).toBeUndefined();
   });
 
-  it("parseShortcutArgs: 바꿀 수 있는 동작과 예약되지 않은 키, 또는 null", () => {
+  it("parseShortcutArgs: 바꿀 수 있는 동작과 키 글(또는 null). 키 글의 뜻은 처리기가 본다", () => {
     expect(parseShortcutArgs(["find", "CmdOrCtrl+J"])).toEqual({ action: "find", key: "CmdOrCtrl+J" });
+    expect(parseShortcutArgs(["find", "CmdOrCtrl+Q"])).toEqual({ action: "find", key: "CmdOrCtrl+Q" });
     expect(parseShortcutArgs(["cyclePermissionMode", null])).toEqual({ action: "cyclePermissionMode", key: null });
     for (const action of ["quit", "closeWindow", "interrupt", "nope", 1]) {
       expect(parseShortcutArgs([action, "CmdOrCtrl+J"])).toBeUndefined();
     }
-    for (const key of ["", "CmdOrCtrl+Q", "CmdOrCtrl+C", "Escape", 1, undefined]) {
+    for (const key of [1, undefined, "x".repeat(101)]) {
       expect(parseShortcutArgs(["find", key])).toBeUndefined();
     }
+  });
+
+  it("parseAppKeyIdArg: 비어 있지 않은 200자 이하 글", () => {
+    expect(parseAppKeyIdArg(["apikey_01abc"])).toBe("apikey_01abc");
+    for (const value of ["", "x".repeat(201), 1, undefined]) {
+      expect(parseAppKeyIdArg([value])).toBeUndefined();
+    }
+  });
+
+  it("parseRecordingArg: 불리언만", () => {
+    expect(parseRecordingArg([true])).toBe(true);
+    expect(parseRecordingArg([false])).toBe(false);
+    expect(parseRecordingArg(["true"])).toBeUndefined();
+    expect(parseRecordingArg([])).toBeUndefined();
   });
 
   it("parseManageSection: 관리 창의 화면 이름만", () => {

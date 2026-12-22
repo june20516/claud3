@@ -67,6 +67,35 @@ describe("parseAppState 보조 패널 항목", () => {
   });
 });
 
+describe("parseAppState 관리 창", () => {
+  it("화면과 창 크기를 읽는다", () => {
+    const state = parseAppState(
+      { manage: { section: "settings:cost", bounds: { x: 1, y: 2, width: 900, height: 600 } } },
+      () => undefined,
+    );
+    expect(state.manage).toEqual({ section: "settings:cost", bounds: { x: 1, y: 2, width: 900, height: 600 } });
+  });
+
+  it("목록 밖 화면은 기본값(연동과 키)이고 맞는 창 크기는 남긴다", () => {
+    const warn: string[] = [];
+    const state = parseAppState(
+      { manage: { section: "settings:nope", bounds: { x: 0, y: 0, width: 800, height: 500 } } },
+      (m) => warn.push(m),
+    );
+    expect(state.manage).toEqual({ section: "settings:keys", bounds: { x: 0, y: 0, width: 800, height: 500 } });
+    expect(warn.length).toBe(1);
+  });
+
+  it("틀린 창 크기만 버린다", () => {
+    const state = parseAppState({ manage: { section: "persona", bounds: { x: 0, y: 0, width: 0, height: 1 } } }, () => undefined);
+    expect(state.manage).toEqual({ section: "persona" });
+  });
+
+  it("없으면 manage도 없다", () => {
+    expect(parseAppState({}, () => undefined).manage).toBeUndefined();
+  });
+});
+
 describe("parseAppState", () => {
   it("recentProjects에 섞인 잘못된 항목만 버리고 모르는 최상위 키는 버린다", () => {
     const warn: string[] = [];

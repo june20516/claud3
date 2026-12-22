@@ -267,6 +267,12 @@ export const MANAGE_SECTIONS = [
 /** 관리 창의 화면 */
 export type ManageSection = (typeof MANAGE_SECTIONS)[number];
 
+/**
+ * 키 저장·삭제 실패. invalid는 저장할 수 없는 키 글, keychain은 키체인 명령 실패,
+ * configBroken·configWrite는 키는 바꿨지만 변경 날짜(API 키면 키 id 지우기)를 설정 파일에 쓰지 못함
+ */
+export type KeyErrorCode = "invalid" | "keychain" | "configBroken" | "configWrite";
+
 /** 키 한 종류의 상태. 키 값은 싣지 않는다 */
 export interface KeyStatus {
   registered: boolean;
@@ -274,7 +280,7 @@ export interface KeyStatus {
   /** 연결 확인 결과 */
   check?: "ok" | "unauthorized" | "failed";
   checkedAt?: string;
-  error?: string;
+  error?: KeyErrorCode;
 }
 
 export interface GeneralSettings {
@@ -298,8 +304,15 @@ export interface ManageState {
   importPending: number;
 }
 
-/** 단축키를 바꾼 결과. conflict는 그 키를 이미 쓰는 동작 */
-export type ShortcutResult = { ok: true } | { conflict: ShortcutAction } | { reject: "reserved" | "needsModifier" };
+/**
+ * 단축키를 바꾼 결과. conflict는 그 키를 이미 쓰는 동작, reject는 줄 수 없는 키(invalid는 읽을 수 없는 키 글이나
+ * 바꿀 수 없는 동작), configBroken은 설정 파일이 깨져 저장하지 않음
+ */
+export type ShortcutResult =
+  | { ok: true }
+  | { ok: false; reason: "configBroken" }
+  | { conflict: ShortcutAction }
+  | { reject: "reserved" | "needsModifier" | "invalid" };
 
 export type SettingsResult = { ok: true } | { ok: false; reason: "configBroken" | "keychain" | "invalid" };
 
@@ -402,7 +415,7 @@ export interface AppApi {
   setShortcut(action: ShortcutAction, key: string | null): Promise<ShortcutResult>;
   /** 겹치는 동작의 단축키를 비우고 바꾼다 */
   forceShortcut(action: ShortcutAction, key: string): Promise<ShortcutResult>;
-  resetShortcuts(): Promise<void>;
+  resetShortcuts(): Promise<SettingsResult>;
   /** 단축키를 기록하는 동안 메뉴 단축키를 멈춘다 */
   setRecordingShortcut(on: boolean): Promise<void>;
   /** webUtils.getPathForFile */

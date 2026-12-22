@@ -155,16 +155,28 @@ export function parseAccelerator(
   return reject === undefined ? { key } : { reject };
 }
 
-/** 설정 파일의 키 글을 정해진 수정키 순서로 맞춘다. 읽을 수 없거나 줄 수 없는 키면 undefined */
-function readKey(text: string): string | undefined {
+/**
+ * 키 글을 정해진 수정키 순서로 맞춘다. 읽을 수 없으면 invalid, 동작에 줄 수 없으면 그 이유.
+ * 화면이 보낸 키 글과 설정 파일의 키 글을 같은 규칙으로 본다
+ */
+export function validateAccelerator(
+  text: string,
+): { key: string } | { reject: "reserved" | "needsModifier" | "invalid" } {
   const parts = text.split("+");
   const name = parts.pop() ?? "";
   const modifiers = new Set(parts);
   const readable =
     KNOWN_KEY_NAMES.has(name) && modifiers.size === parts.length && parts.every((part) => MODIFIERS.includes(part));
-  if (!readable) return undefined;
+  if (!readable) return { reject: "invalid" };
   const key = joinKey(modifiers, name);
-  return rejectionOf(key) === undefined ? key : undefined;
+  const reject = rejectionOf(key);
+  return reject === undefined ? { key } : { reject };
+}
+
+/** 설정 파일의 키 글. 읽을 수 없거나 줄 수 없는 키면 undefined */
+function readKey(text: string): string | undefined {
+  const result = validateAccelerator(text);
+  return "key" in result ? result.key : undefined;
 }
 
 /** 기본 키에 설정에서 바꾼 키를 덮은 표 */

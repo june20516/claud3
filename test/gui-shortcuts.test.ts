@@ -7,6 +7,7 @@ import {
   parseAccelerator,
   RESERVED_KEYS,
   SHORTCUT_ACTIONS,
+  validateAccelerator,
   type KeyEventLike,
 } from "../src/gui/shared/shortcuts.js";
 
@@ -161,5 +162,30 @@ describe("matchesKey", () => {
     expect(matchesKey("Escape", ev({ code: "Escape", key: "Escape" }))).toBe(true);
     expect(matchesKey("Escape", ev({ code: "Escape", key: "Escape", isComposing: true }))).toBe(false);
     expect(matchesKey("", shiftTab)).toBe(false);
+  });
+});
+
+describe("validateAccelerator", () => {
+  it("수정키 순서를 맞춘 키 글을 돌려준다", () => {
+    expect(validateAccelerator("CmdOrCtrl+Shift+J")).toEqual({ key: "Shift+CmdOrCtrl+J" });
+    expect(validateAccelerator("CmdOrCtrl+Plus")).toEqual({ key: "CmdOrCtrl+Plus" });
+    expect(validateAccelerator("Shift+Tab")).toEqual({ key: "Shift+Tab" });
+  });
+
+  it("예약 키는 reserved", () => {
+    for (const key of ["CmdOrCtrl+Q", "CmdOrCtrl+W", "Escape", "CmdOrCtrl+C", "Shift+CmdOrCtrl+Z", "CmdOrCtrl+Shift+Z"]) {
+      expect(validateAccelerator(key)).toEqual({ reject: "reserved" });
+    }
+  });
+
+  it("수정키가 없거나 ⇧만 붙은 글자는 needsModifier", () => {
+    expect(validateAccelerator("J")).toEqual({ reject: "needsModifier" });
+    expect(validateAccelerator("Shift+J")).toEqual({ reject: "needsModifier" });
+  });
+
+  it("읽을 수 없는 글은 invalid", () => {
+    for (const key of ["", "CmdOrCtrl+", "Hyper+J", "CmdOrCtrl+CmdOrCtrl+J", "CmdOrCtrl+Nope", "+"]) {
+      expect(validateAccelerator(key)).toEqual({ reject: "invalid" });
+    }
   });
 });

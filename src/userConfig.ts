@@ -185,8 +185,8 @@ function readHolidays(value: unknown, filePath: string, warnings: string[]): str
   return dates.size > 0 ? [...dates] : undefined;
 }
 
-/** 경로 구분자가 없고 `.`·`..`가 아닌 이름 */
-function isPlainFileName(value: unknown): value is string {
+/** 룰북 파일 이름: 경로 구분자가 없고 빈 글·`.`·`..`가 아닌 이름 */
+export function isRulebookFileName(value: unknown): value is string {
   return typeof value === "string" && value !== "" && value !== "." && value !== ".." && !/[\\/]/.test(value);
 }
 
@@ -201,7 +201,7 @@ function readRulebookNames(value: unknown, filePath: string, warnings: string[])
   }
   const names = new Set<string>();
   for (const item of value) {
-    if (isPlainFileName(item)) {
+    if (isRulebookFileName(item)) {
       names.add(item);
     } else {
       warnings.push(`${filePath}: rulebookNames의 파일 이름이 아닙니다: ${displayValue(item)}`);
@@ -300,9 +300,17 @@ function readCostSync(value: unknown, filePath: string, warnings: string[]): Use
   return { apiKeyId };
 }
 
+/** `config.json`이 깨졌거나 객체가 아니라 덮어쓰지 않았다 */
+export class ConfigBrokenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConfigBrokenError";
+  }
+}
+
 /**
  * `<설정 디렉터리>/config.json`의 키를 바꾼다. 다른 키는 그대로 두고, 값이 undefined인 키는 지운다.
- * 파일이 없으면 만들고, JSON이 깨졌거나 객체가 아니면 손으로 고칠 수 있게 덮어쓰지 않고 던진다.
+ * 파일이 없으면 만들고, JSON이 깨졌거나 객체가 아니면 손으로 고칠 수 있게 덮어쓰지 않고 `ConfigBrokenError`를 던진다.
  */
 export async function writeUserConfig(patch: Partial<UserConfig>, dir: string = configDir()): Promise<void> {
   const filePath = join(dir, CONFIG_FILE_NAME);
@@ -313,12 +321,14 @@ export async function writeUserConfig(patch: Partial<UserConfig>, dir: string = 
       try {
         const parsed: unknown = JSON.parse(await readFile(filePath, "utf8"));
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-          throw new Error(`${filePath}이 JSON 객체가 아니라 저장하지 않았습니다`);
+          throw new ConfigBrokenError(`${filePath}이 JSON 객체가 아니라 저장하지 않았습니다`);
         }
         current = { ...(parsed as Record<string, unknown>) };
       } catch (error) {
         if (!isErrorWithCode(error, "ENOENT")) {
-          throw error instanceof SyntaxError ? new Error(`${filePath}이 깨져 있어 저장하지 않았습니다: ${error.message}`) : error;
+          throw error instanceof SyntaxError
+            ? new ConfigBrokenError(`${filePath}이 깨져 있어 저장하지 않았습니다: ${error.message}`)
+            : error;
         }
       }
       for (const [key, value] of Object.entries(patch)) {

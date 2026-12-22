@@ -21,7 +21,7 @@ import {
   type ManageSection,
   type PanelsState,
 } from "../shared/ipc.js";
-import { RESERVED_KEYS, SHORTCUT_ACTIONS, type ShortcutAction } from "../shared/shortcuts.js";
+import { SHORTCUT_ACTIONS, type ShortcutAction } from "../shared/shortcuts.js";
 
 const DECISIONS: readonly PermissionDecision[] = ["allow", "deny", "always", "allowAcceptEdits"];
 const CARRY_CHOICES: readonly CarryChoice[] = ["retry", "fresh", "cancel"];
@@ -233,12 +233,29 @@ export function parsePriceArgs(args: unknown[]): { model: string; price: ModelPr
   return price === undefined ? undefined : { model, price };
 }
 
-/** 바꿀 수 있는 동작과 예약되지 않은 키. key가 null인 뜻은 부르는 쪽이 정한다 */
+/** 키 글 길이 상한. 키 글의 뜻(예약 키·수정키)은 관리 창 처리기가 `validateAccelerator`로 본다 */
+const SHORTCUT_TEXT_MAX = 100;
+
+/** 바꿀 수 있는 동작과 키 글. key가 null인 뜻은 부르는 쪽이 정한다 */
 export function parseShortcutArgs(args: unknown[]): { action: ShortcutAction; key: string | null } | undefined {
   const [actionName, key] = args;
   const action = SHORTCUT_ACTIONS.find((spec) => !spec.fixed && spec.action === actionName)?.action;
   if (action === undefined) return undefined;
   if (key === null) return { action, key };
-  if (!isNonEmptyString(key) || RESERVED_KEYS.includes(key)) return undefined;
+  if (typeof key !== "string" || key.length > SHORTCUT_TEXT_MAX) return undefined;
   return { action, key };
+}
+
+const APP_KEY_ID_MAX = 200;
+
+/** `setAppKeyId(id)`의 비용 API 키 id */
+export function parseAppKeyIdArg(args: unknown[]): string | undefined {
+  const [id] = args;
+  return isNonEmptyString(id) && id.length <= APP_KEY_ID_MAX ? id : undefined;
+}
+
+/** `setRecordingShortcut(on)` */
+export function parseRecordingArg(args: unknown[]): boolean | undefined {
+  const [on] = args;
+  return typeof on === "boolean" ? on : undefined;
 }

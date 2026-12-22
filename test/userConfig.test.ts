@@ -2,7 +2,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readUserConfig, resolvePermissionMode, userConfigAppSettings, writeUserConfig } from "../src/userConfig.js";
+import {
+  ConfigBrokenError,
+  isRulebookFileName,
+  readUserConfig,
+  resolvePermissionMode,
+  userConfigAppSettings,
+  writeUserConfig,
+} from "../src/userConfig.js";
 
 describe("readUserConfig", () => {
   let dir: string;
@@ -82,6 +89,20 @@ describe("readUserConfig", () => {
       config: {},
       warnings: [`${join(dir, "config.json")}: guiTheme 값을 무시했습니다: ${shown}`],
     });
+  });
+
+  it("writeUserConfig는 깨진 파일이나 객체가 아닌 파일이면 ConfigBrokenError를 던진다", async () => {
+    await writeConfig("{ 깨짐");
+    await expect(writeUserConfig({ showThinking: false }, dir)).rejects.toBeInstanceOf(ConfigBrokenError);
+    await writeConfig("[]");
+    await expect(writeUserConfig({ showThinking: false }, dir)).rejects.toBeInstanceOf(ConfigBrokenError);
+  });
+
+  it("isRulebookFileName은 경로가 아닌 파일 이름만 받는다", () => {
+    expect(isRulebookFileName("AGENTS.md")).toBe(true);
+    for (const name of ["", ".", "..", "a/b.md", "a\\b.md", 1]) {
+      expect(isRulebookFileName(name)).toBe(false);
+    }
   });
 
   it("writeUserConfig({ showThinking })는 다른 키를 보존한다", async () => {
