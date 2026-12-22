@@ -124,8 +124,8 @@ async function readHead(path: string, limit: number): Promise<Buffer | undefined
   }
 }
 
-/** 실행될 수 있는 항목인지: 확장자, 또는 폴더가 아닌데 실행 비트가 있음 */
-async function isExecutable(path: string): Promise<boolean> {
+/** 실행될 수 있는 항목인지: 확장자, 또는 폴더가 아닌데 실행 비트가 있음. 링크를 푼 실제 경로로 부른다(룰북 열기도 씀) */
+export async function isExecutable(path: string): Promise<boolean> {
   const ext = extensionOf(path);
   if (ext !== undefined && EXECUTABLE_EXTENSIONS.has(ext)) return true;
   const info = await stat(path);

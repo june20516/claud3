@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,7 +28,7 @@ function page(over: Partial<RulebookPageDeps> = {}) {
     rulebookNames: () => ["AGENTS.md", "CLAUDE.md"],
     recentProjects: async () => [],
     homeDir: home,
-    openPath: vi.fn(async () => true),
+    shell: { openPath: vi.fn(async () => ""), showItemInFolder: vi.fn() },
     onWarning: () => undefined,
     ...over,
   };
@@ -144,32 +144,97 @@ describe("읽는 파일 목록", () => {
   });
 });
 
+function fakeShell(openResult: string | Promise<string> = "") {
+  return { openPath: vi.fn(async () => openResult), showItemInFolder: vi.fn() };
+}
+
 describe("열기", () => {
-  it("마지막 목록에 든 경로만 연다", async () => {
+  it("마지막 목록에 든 경로만 연다(링크를 푼 실제 경로로)", async () => {
     const a = await project("a", { "AGENTS.md": "에이" });
-    const openPath = vi.fn(async () => true);
-    const { page: p } = page({ recentProjects: async () => [a], openPath });
+    const shell = fakeShell();
+    const { page: p } = page({ recentProjects: async () => [a], shell });
     expect(await p.open(join(a, "AGENTS.md"))).toBe(false);
     await p.files();
     expect(await p.open(join(a, "AGENTS.md"))).toBe(true);
     expect(await p.open(join(a, "README.md"))).toBe(false);
-    expect(openPath).toHaveBeenCalledTimes(1);
+    expect(shell.openPath).toHaveBeenCalledTimes(1);
+    expect(shell.openPath).toHaveBeenCalledWith(await realpath(join(a, "AGENTS.md")));
   });
 
   it(".md가 아니면 목록에 있어도 열지 않는다", async () => {
     const a = await project("a", { "RULES.txt": "규칙" });
-    const openPath = vi.fn(async () => true);
-    const { page: p } = page({ recentProjects: async () => [a], rulebookNames: () => ["RULES.txt"], openPath });
+    const shell = fakeShell();
+    const { page: p } = page({ recentProjects: async () => [a], rulebookNames: () => ["RULES.txt"], shell });
     const result = await p.files();
     if ("error" in result) throw new Error("목록 실패");
     expect(result.files.map((file) => file.path)).toContain(join(a, "RULES.txt"));
     expect(await p.open(join(a, "RULES.txt"))).toBe(false);
-    expect(openPath).not.toHaveBeenCalled();
+    expect(shell.openPath).not.toHaveBeenCalled();
+  });
+
+  it("링크가 실행 파일을 가리키면 열지 않고 Finder에서 위치만 보인다", async () => {
+    const a = await project("a", { "tools/run.command": "echo hi" });
+    await symlink(join(a, "tools", "run.command"), join(a, "AGENTS.md"));
+    const shell = fakeShell();
+    const { page: p } = page({ recentProjects: async () => [a], shell });
+    const result = await p.files();
+    if ("error" in result) throw new Error("목록 실패");
+    expect(result.files.map((file) => file.path)).toContain(join(a, "AGENTS.md"));
+    expect(await p.open(join(a, "AGENTS.md"))).toBe(true);
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(shell.showItemInFolder).toHaveBeenCalledWith(await realpath(join(a, "tools", "run.command")));
+  });
+
+  it("링크가 .md가 아닌 파일을 가리키면 열지 않는다", async () => {
+    const a = await project("a", { "notes.txt": "글" });
+    await symlink(join(a, "notes.txt"), join(a, "AGENTS.md"));
+    const shell = fakeShell();
+    const { page: p } = page({ recentProjects: async () => [a], shell });
+    await p.files();
+    expect(await p.open(join(a, "AGENTS.md"))).toBe(false);
+    expect(shell.openPath).not.toHaveBeenCalled();
+  });
+
+  it("실행 비트가 있는 .md는 위치만 보인다", async () => {
+    const a = await project("a", { "AGENTS.md": "에이" });
+    await chmod(join(a, "AGENTS.md"), 0o755);
+    const shell = fakeShell();
+    const { page: p } = page({ recentProjects: async () => [a], shell });
+    await p.files();
+    expect(await p.open(join(a, "AGENTS.md"))).toBe(true);
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(shell.showItemInFolder).toHaveBeenCalledTimes(1);
   });
 
   it("열기가 실패하거나 던지면 false", async () => {
-    const { page: p, store } = page({ openPath: async () => Promise.reject(new Error("x")) });
+    const shell = { openPath: vi.fn(async () => Promise.reject(new Error("x"))), showItemInFolder: vi.fn() };
+    const { page: p, store } = page({ shell });
+    await store.writeRulebook("전역");
     await p.files();
     expect(await p.open(store.paths.rulebook)).toBe(false);
+    const failing = fakeShell("열 수 없음");
+    const { page: q } = page({ shell: failing });
+    await q.files();
+    expect(await q.open(store.paths.rulebook)).toBe(false);
+  });
+
+  it("늦게 끝난 옛 목록 요청은 열기 허용 목록을 바꾸지 않는다", async () => {
+    const a = await project("a", { "AGENTS.md": "에이" });
+    const b = await project("b", { "AGENTS.md": "비" });
+    let releaseFirst: (() => void) | undefined;
+    let calls = 0;
+    const recentProjects = async (): Promise<string[]> => {
+      calls += 1;
+      if (calls === 1) await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      return [a, b];
+    };
+    const shell = fakeShell();
+    const { page: p } = page({ recentProjects, shell });
+    const older = p.files(a);
+    const newer = await p.files(b);
+    expect("selected" in newer && newer.selected).toBe(b);
+    releaseFirst?.();
+    await older;
+    expect(await p.open(join(b, "AGENTS.md"))).toBe(true);
   });
 });
