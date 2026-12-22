@@ -47,7 +47,7 @@ PRD와 이 문서가 다르면 이 문서를 따르고, 다른 곳은 같은 com
 | D3 | Admin 키는 키체인 서비스 `anthropic-admin-api`. 키를 바꾸거나 지운 날은 `config.json`의 `keys.<api|admin>.changedOn`(로컬 날짜)에 둔다. 키 값은 화면으로 보내지 않는다(등록 여부·날짜·연결 결과만) | PRD I1 |
 | D4 | API 키를 바꾸면 이미 열린 대화도 다음 연결(자동 재연결·`/clear`·세션 교체·새 창)부터 새 키를 쓴다(진행 중 턴은 그대로). 공용 기능은 키를 `apiKey()` 함수로 들고, SDK 실행기는 연결을 열 때마다 baseOptions의 `env`를 이 함수로 다시 만든다(`createClaudeSdkRunner`에 `env?: () => Promise<Record<string,string>>`). 모델 클라이언트(`ModelClient`)도 부를 때마다 키를 읽는다 | 열린 대화를 끊지 않고, 키를 바꾸려고 창을 다시 열 필요가 없다 (검토 지적: 지금은 키가 실행기 생성 때 env에 고정됨) |
 | D5 | 가격표는 `config.json`의 `prices`에 기본값과 다른 모델만 둔다(모델별 네 칸 전체). 기본값으로 되돌리면 그 키를 지운다. 가격표에 없는 모델은 추가할 수 있다 | 기본값이 바뀌면 손대지 않은 모델은 새 기본값을 따른다 |
-| D6 | 비용 기록은 기록할 때의 가격표로 계산한 금액을 적는다. 이번부터 `UsageCall.models`의 모델마다 그 모델 금액 `usd`를 함께 적고, 비용 탭의 모델별 금액은 이 값을 쓴다(옛 줄은 지금 가격표로 어림) | 단가를 바꿔도 지난 기록이 바뀌지 않는다. 줄 합계와 모델별 금액이 어긋나지 않는다 |
+| D6 | 비용 기록은 기록할 때의 가격표로 계산한 금액을 적는다. 이번부터 `UsageCall`에 모델별 금액 `modelUsd?: Record<모델, USD>`를 함께 적고(하네스 타입 `UsageByModel`은 건드리지 않음), 비용 탭의 모델별 금액은 이 값을 쓴다(옛 줄은 지금 가격표로 어림) | 단가를 바꿔도 지난 기록이 바뀌지 않는다. 줄 합계와 모델별 금액이 어긋나지 않는다 |
 | D7 | 확정 금액은 1시간 묶음(`time_bucket_width=1h`)으로 받아 `usage/confirmed.json`에 둔다(`usage.json`이 아님). 앱 키 id(`api_key_ids[]`)로 거른다 | 로컬 날짜로 나누고 `data_refreshed_at`에서 정확히 자르려면 시간 단위가 필요하다. `usage.json`은 턴마다 쓰여 다투지 않게 따로 둔다 |
 | D8 | 기간 금액 = 확정(그 기간 안, 끝이 기준 시각 이하인 묶음의 합) + 추정(그 기간 안, 기준 시각 뒤 호출 기록의 합). 기준 시각은 `data_refreshed_at`을 시간 단위로 내린 값 | PRD "확정 $X (…까지) + 추정 $Y" |
 | D9 | 세션 금액은 늘 추정이다. 비용 API에는 세션이 없다. 상태 줄의 세션 금액은 `≈`를 유지하고, 툴팁의 오늘·잔액만 확정을 반영한다 | 나눠 붙이는 어림은 확정이라 부를 수 없다 |
@@ -180,7 +180,7 @@ type UiLanguage = "system" | "ko" | "en";
 
 - `resolvePriceTable(overrides?)` → `DEFAULT_PRICE_TABLE`에 덮은 새 표(I/O 없음).
 - 지금 `estimateCost*`를 기본 표로 부르는 곳(`harness/session.ts`·`app/conversation.ts`·`app/recordingModelClient.ts`·`harness/model/anthropic.ts`·`persona/create.ts`·`gui/main/costSummary.ts`)은 공용 기능의 `priceTable()`(설정이 바뀌면 새 값)을 받아 쓴다. 하네스 세션은 `deps.priceTable?: () => PriceTable`.
-- `usageLog.ts`: `UsageCall.models[model].usd?`를 더하고(D6), 쓰는 쪽은 채운다. 읽을 때 없으면 그대로 둔다.
+- `usageLog.ts`: `UsageCall.modelUsd?`를 더하고(D6), 쓰는 쪽은 채운다. 읽을 때 없거나 틀리면 그 키를 버린다.
 
 ### 6.4 비용 동기화 (`src/gui/main/costSync.ts`, Electron 모름)
 
