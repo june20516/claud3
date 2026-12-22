@@ -547,7 +547,6 @@ export class HarnessSession {
     this.carryOver = carryOver;
     this.recordTarget = { header: this.newHeader(sessionId), reopen: false };
     this.connect(undefined, config);
-    this.emitCarryOver();
   }
 
   private emitCarryOver(): void {
@@ -682,6 +681,8 @@ export class HarnessSession {
     this.connection = connection;
     this.replacing = false;
     void this.consume(connection);
+    // 새 대화의 carry_over는 보관한 입력보다 먼저 낸다. 다시 연 대화는 history 뒤에 이미 냈다.
+    if (resume === undefined) this.emitCarryOver();
     this.deliverNextPending();
   }
 

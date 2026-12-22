@@ -2316,6 +2316,21 @@ describe("이어받은 글", () => {
     expect(records.last.header).toMatchObject({ sessionId: "h2", carryOver });
   });
 
+  it.each(["start", "replace"] as const)("%s를 기다리는 동안 보낸 말은 carry_over 뒤에 전달한다", async (method) => {
+    const { runner, events, session } = withRulebook();
+    if (method === "replace") {
+      await session.start();
+      events.length = 0;
+    }
+    const opening = session[method](undefined, { carryOver });
+    session.send("이어서");
+    await opening;
+
+    const ordered = eventTypes(events).filter((type) => ["session_start", "carry_over", "input"].includes(type));
+    expect(ordered).toEqual(["session_start", "carry_over", "input"]);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["이어서"]);
+  });
+
   it.each(["start", "replace"] as const)("머리에 carryOver가 있는 기록을 %s로 열면 history 바로 뒤에 carry_over를 내고 같은 문단을 넣는다", async (method) => {
     const { runner, records, events, session } = withRulebook();
     records.saved.set("s1", savedWithCarryOver());
@@ -2361,6 +2376,16 @@ describe("이어받은 글", () => {
     await session.replace("s1");
     expect(runner.last.params.config.systemAppend).not.toContain("이어받은 대화");
     expect(ofType(events, "carry_over")).toEqual([]);
+  });
+
+  it("없는 기록으로 replace하지 못하면 지금 세션의 문단을 유지한다", async () => {
+    const { runner, events, session } = withRulebook();
+    await session.start(undefined, { carryOver });
+
+    expect(await session.replace("없는 id")).toBe(false);
+    const config = await runner.last.params.callbacks.reconnectConfig?.();
+    expect(config?.systemAppend).toBe(EXPECTED_APPEND);
+    expect(ofType(events, "carry_over")).toHaveLength(1);
   });
 
   it("resume과 함께 주면 start·replace 모두 던지고 아무것도 바꾸지 않는다", async () => {
