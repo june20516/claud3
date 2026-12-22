@@ -379,6 +379,16 @@ function isCarryState(value: unknown): value is CarryState {
  * 계약의 메시지인지 얕게 판단한다: channel이 계약의 것이고, 그 채널의 필수 필드가 있고
  * 기본형(문자열·숫자·객체)이 맞으면 통과. 하네스 이벤트·카드 내부 같은 깊은 모양은 보지 않는다.
  */
+function isPeriodCost(value: unknown): value is PeriodCost {
+  if (!isRecord(value) || typeof value.usd !== "number") return false;
+  const optionalNumber = (field: unknown) => field === undefined || typeof field === "number";
+  return (
+    optionalNumber(value.confirmedUsd) &&
+    optionalNumber(value.estimatedUsd) &&
+    (value.confirmedUntil === undefined || typeof value.confirmedUntil === "string")
+  );
+}
+
 export function isMainToRenderer(value: unknown): value is MainToRenderer {
   if (!isRecord(value)) return false;
   switch (value.channel) {
@@ -426,8 +436,7 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
       return (
         isRecord(value.cost) &&
         typeof value.cost.sessionUsd === "number" &&
-        isRecord(value.cost.today) &&
-        typeof value.cost.today.usd === "number" &&
+        isPeriodCost(value.cost.today) &&
         isRecord(value.cost.remaining) &&
         typeof value.cost.remaining.usd === "number" &&
         typeof value.cost.remaining.confirmed === "boolean"

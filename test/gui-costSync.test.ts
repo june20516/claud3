@@ -339,6 +339,40 @@ describe("createCostSync", () => {
     expect(file.coveredFrom).toBe(new Date(Math.ceil((NOW.getTime() - 365 * 24 * HOUR) / HOUR) * HOUR).toISOString());
   });
 
+  it("앞 기준 시각이 이번 범위 시작보다 앞이면 앞 범위를 잇지 않고 앞 묶음을 버린다", async () => {
+    // 11/1부터 받았지만 기준 시각은 11/25. 그 뒤 시작 잔액을 12/20로 다시 정했다
+    await writeConfirmed({
+      apiKeyId: "apikey_01",
+      refreshedAt: "2026-11-25T00:00:00Z",
+      syncedAt: "2026-11-25T00:00:00Z",
+      coveredFrom: "2026-11-01T00:00:00.000Z",
+      hours: { "2026-11-10T01:00:00.000Z": 5 },
+    });
+    const { sync } = makeSync({ keyId: "apikey_01", startedOn: "2026-12-20", route: () => costPage([]) });
+    await sync.syncNow();
+    const file = await confirmedJson();
+    const start = new Date(2026, 11, 20);
+    expect(file.coveredFrom).toBe(new Date(Math.floor(start.getTime() / HOUR) * HOUR).toISOString());
+    expect(file.hours).toEqual({});
+  });
+
+  it("범위가 이어져도 앞 기준 시각 뒤의 앞 묶음은 남기지 않는다", async () => {
+    // 이번 범위는 로컬 12/1부터. 앞 기준 시각(12/20)이 그 뒤라 이어지고, 12/1 앞 묶음은 남긴다.
+    // 이번 범위 끝 뒤의 묶음은 앞 기준 시각 뒤라 덜 집계된 값일 수 있어 버린다
+    await writeConfirmed({
+      apiKeyId: "apikey_01",
+      refreshedAt: "2026-12-20T00:00:00Z",
+      syncedAt: "2026-12-20T00:00:00Z",
+      coveredFrom: "2026-11-01T00:00:00.000Z",
+      hours: { "2026-11-10T01:00:00.000Z": 5, "2026-12-23T01:00:00.000Z": 4 },
+    });
+    const { sync } = makeSync({ keyId: "apikey_01", route: () => costPage([]) });
+    await sync.syncNow();
+    const file = await confirmedJson();
+    expect(file.coveredFrom).toBe("2026-11-01T00:00:00.000Z");
+    expect(file.hours).toEqual({ "2026-11-10T01:00:00.000Z": 5 });
+  });
+
   it("받은 범위 시작을 coveredFrom으로 적는다", async () => {
     const { sync } = makeSync({ keyId: "apikey_01", route: () => costPage([]) });
     await sync.syncNow();

@@ -8,7 +8,7 @@ import {
 } from "../../harness/pricing.js";
 import { parseUsageLines, usageLogPath, type UsageCall } from "../../usageLog.js";
 import { readUsage, remainingCreditUsd, type UsageSnapshot } from "../../usageStore.js";
-import type { CostBrief, CostDetail, CostRow } from "../shared/ipc.js";
+import type { CostBrief, CostDetail, CostRow, PeriodCost } from "../shared/ipc.js";
 import { periodCost } from "./confirmedCost.js";
 import type { ConfirmedFile } from "./costSync.js";
 
@@ -97,6 +97,17 @@ function monthsBetween(from: Date, to: Date): Date[] {
     month = new Date(month.getFullYear(), month.getMonth() + 1, 1);
   }
   return months;
+}
+
+/** 시각을 읽을 수 없는 호출을 기간 금액의 추정에 더한다 */
+function withUnplacedCalls(cost: PeriodCost, unplaced: UsageCall[]): PeriodCost {
+  const extra = sum(unplaced);
+  if (extra === 0) return cost;
+  return {
+    ...cost,
+    usd: cost.usd + extra,
+    ...(cost.estimatedUsd === undefined ? {} : { estimatedUsd: cost.estimatedUsd + extra }),
+  };
 }
 
 /** 기록 파일의 시각 범위 끝으로 쓸 먼 미래 */
@@ -248,10 +259,11 @@ export function createCostReader(params: CostReaderParams): CostReader {
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     const today = periodCost({ from: todayStart, to: tomorrowStart, calls: current.calls, confirmed });
-    // 확정이 없으면 이번 달은 지금처럼 이번 달 파일 전부(시각을 읽을 수 없는 줄 포함)
-    const month = confirmed
-      ? periodCost({ from: monthStart, to: nextMonthStart, calls: current.calls, confirmed })
-      : { usd: sum(current.calls) };
+    // 이번 달 파일의 시각을 읽을 수 없는 줄은 기간을 정할 수 없지만 이번 달에 쓴 것이라 확정 여부와 상관없이 추정에 더한다
+    const month = withUnplacedCalls(
+      periodCost({ from: monthStart, to: nextMonthStart, calls: current.calls, confirmed }),
+      current.calls.filter((call) => Number.isNaN(new Date(call.at).getTime())),
+    );
     const balance = await remaining(usage, confirmed, now);
     const sessionCalls =
       sessionId === undefined

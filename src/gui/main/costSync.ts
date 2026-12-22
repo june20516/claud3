@@ -324,22 +324,28 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
         refreshedAt = chunk.refreshedAt ?? refreshedAt;
       }
 
+      // 같은 키이고 앞 파일의 확정(앞 기준 시각까지)이 이번 범위 시작에 닿으면 앞 범위를 잇는다.
+      // 그때만 앞 기준 시각 앞의 앞 묶음을 남기고(오래된 묶음은 지움), 아니면 앞 묶음을 모두 버린다
       const sameKey = previous?.apiKeyId === keyId;
+      const previousFrom = sameKey ? Date.parse(previous.coveredFrom) : Number.NaN;
+      const previousCutoff = sameKey ? floorHour(Date.parse(previous.refreshedAt)) : Number.NaN;
+      const extended = !Number.isNaN(previousFrom) && !Number.isNaN(previousCutoff) && previousCutoff >= start ? previous : undefined;
       const hours = new Map<string, number>();
-      for (const [hour, usd] of Object.entries(sameKey ? previous.hours : {})) {
-        const at = Date.parse(hour);
-        // 받은 범위는 새 값으로 덮어쓴다(행이 없는 묶음은 0). 오래된 묶음은 지운다
-        if (at >= keepFrom && (at < start || at >= end)) hours.set(hour, usd);
+      if (extended) {
+        for (const [hour, usd] of Object.entries(extended.hours)) {
+          const at = Date.parse(hour);
+          // 받은 범위는 새 값으로 덮어쓴다(행이 없는 묶음은 0)
+          if (at >= keepFrom && at < start && at + HOUR_MS <= previousCutoff) hours.set(hour, usd);
+        }
       }
       for (const [hour, cents] of fetched) hours.set(hour, cents / 100);
-      // 같은 키면 남긴 앞 묶음까지 받은 범위로 이어 본다(남긴 묶음은 keepFrom 뒤 정각부터)
-      const previousFrom = sameKey ? Date.parse(previous.coveredFrom) : Number.NaN;
-      const coveredFrom = Number.isNaN(previousFrom) ? start : Math.max(Math.min(previousFrom, start), ceilHour(keepFrom));
+      // 남긴 묶음은 keepFrom 뒤 정각부터라 받은 범위도 그보다 이르지 않다
+      const coveredFrom = extended ? Math.max(Math.min(previousFrom, start), ceilHour(keepFrom)) : start;
       const file: ConfirmedFile = {
         apiKeyId: keyId,
-        // 응답에 기준 시각이 없으면(아직 내보낸 데이터 없음) 같은 키는 앞 기준을 잇고,
-        // 새 키는 범위 시작으로 둔다 — 기준 시각 앞의 확정이 없으니 모두 추정으로 보게 된다
-        refreshedAt: refreshedAt ?? (sameKey ? previous.refreshedAt : new Date(start).toISOString()),
+        // 응답에 기준 시각이 없으면(아직 내보낸 데이터 없음) 앞 범위를 이을 때는 앞 기준을 잇고,
+        // 아니면 범위 시작으로 둔다 — 기준 시각 앞의 확정이 없으니 모두 추정으로 보게 된다
+        refreshedAt: refreshedAt ?? (extended ? extended.refreshedAt : new Date(start).toISOString()),
         syncedAt: new Date(now).toISOString(),
         coveredFrom: new Date(coveredFrom).toISOString(),
         hours: sortedHours(hours),

@@ -382,6 +382,16 @@ describe("createCostReader", () => {
       expect(detail.remainingUsd).toBe(70);
     });
 
+    it("시각을 읽을 수 없는 줄은 확정이 있든 없든 이번 달(추정)에 넣는다", async () => {
+      await write(NOW, [call({ at: "깨진 시각", usd: 2 }), call({ at: iso(2026, 12, 17, 11), usd: 1 })]);
+      const without = await reader().detail(undefined);
+      const withConfirmed = await reader({ readConfirmed: async () => ({ ...confirmedFile(), hours: {} }) }).detail(undefined);
+      expect(without.month.usd).toBe(3);
+      expect(withConfirmed.month.usd).toBeCloseTo(3);
+      expect(withConfirmed.month.estimatedUsd).toBeCloseTo(3);
+      expect(withConfirmed.month.confirmedUsd).toBe(0);
+    });
+
     it("확정 파일을 읽다 던지면 확정 없이 낸다", async () => {
       await write(NOW, [call({ at: iso(2026, 12, 17, 2), usd: 1 })]);
       const detail = await reader({ readConfirmed: async () => { throw new Error("x"); } }).detail(undefined);

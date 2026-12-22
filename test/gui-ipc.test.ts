@@ -87,6 +87,12 @@ describe("IPC 계약", () => {
     expect(
       isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1, today: { usd: 2 }, remaining: { usd: 3 } } }),
     ).toBe(false);
+    const summary = (today: Record<string, unknown>) =>
+      isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1, today, remaining: { usd: 3, confirmed: true } } });
+    expect(summary({ usd: 2, confirmedUsd: 1, estimatedUsd: 1, confirmedUntil: "2026-12-22T09:00:00.000Z" })).toBe(true);
+    expect(summary({ usd: 2, confirmedUsd: "1" })).toBe(false);
+    expect(summary({ usd: 2, estimatedUsd: null })).toBe(false);
+    expect(summary({ usd: 2, confirmedUntil: 5 })).toBe(false);
     expect(isMainToRenderer({ channel: "ui:open", target: "toggleSidePanel" })).toBe(true);
     expect(isMainToRenderer(null)).toBe(false);
     expect(isMainToRenderer("window:state")).toBe(false);
