@@ -1,4 +1,6 @@
 /** Claude Agent SDK 실행기 (spec 3절). 하네스의 `Runner` 계약을 SDK `query()`로 지킨다. */
+import { readFile as readFileFromDisk } from "node:fs/promises";
+import { basename } from "node:path";
 import type {
   CanUseTool,
   HookCallbackMatcher,
@@ -11,6 +13,7 @@ import type {
   SDKMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import type { ContentBlockParam } from "@anthropic-ai/sdk/resources";
 import { AsyncQueue } from "../../asyncQueue.js";
 import type { PermissionMode, RunnerEvent, UsageByModel } from "../../harness/events.js";
 import { isRecord } from "../../harness/guards.js";
@@ -21,6 +24,7 @@ import type {
   RunnerOpenParams,
   RunnerSession,
   RunnerState,
+  InputImage,
   UserInput,
 } from "../../harness/runner.js";
 import { summarizeToolInput } from "../../harness/toolSummary.js";
@@ -42,9 +46,14 @@ export interface ClaudeSdkRunnerDeps {
   queryFn: QueryFn;
   /** API 키(env)·includePartialMessages 등 연결마다 같은 옵션. settingSources는 실행기가 항상 빈 목록으로 덮는다 */
   baseOptions: Options;
+  /** 입력의 그림 파일 읽기. 기본은 디스크에서 읽는다 */
+  readFile?: ReadFile;
 }
 
+type ReadFile = (path: string) => Promise<Buffer | Uint8Array>;
+
 export const CLAUDE_SDK_RUNNER_ID = "claude-sdk";
+export const IMAGE_READ_FAILED_PREFIX = "그림을 읽지 못해 보내지 않았어요: ";
 
 /** 하네스 도구(ask_user·submit_plan·update_todos)가 대신하는 SDK 내장 도구 */
 const ALWAYS_DISABLED_TOOLS: readonly string[] = ["AskUserQuestion", "ExitPlanMode", "TodoWrite"];
@@ -67,8 +76,39 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function toUserMessage(text: string): SDKUserMessage {
-  return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
+function hasImages(images: InputImage[] | undefined): images is InputImage[] {
+  return images !== undefined && images.length > 0;
+}
+
+/** SDK에 보내는 글. 그림이 있는데 글이 비었으면 text 블록을 넣지 않으므로(API가 빈 블록을 거절한다) 빈 글이다 */
+function sentTextOf({ text, images }: UserInput): string {
+  return hasImages(images) && text.trim() === "" ? "" : text;
+}
+
+async function toImageBlock(image: InputImage, readFile: ReadFile) {
+  let bytes: Buffer | Uint8Array;
+  try {
+    bytes = await readFile(image.path);
+  } catch {
+    throw new Error(`${IMAGE_READ_FAILED_PREFIX}${basename(image.path)}`);
+  }
+  const data = Buffer.from(bytes).toString("base64");
+  return { type: "image" as const, source: { type: "base64" as const, media_type: image.mediaType, data } };
+}
+
+async function toContentBlocks(images: InputImage[], text: string, readFile: ReadFile): Promise<ContentBlockParam[]> {
+  const blocks: ContentBlockParam[] = [];
+  // 차례로 읽어 실패하면 첫 그림 하나만 알린다.
+  for (const image of images) blocks.push(await toImageBlock(image, readFile));
+  if (text !== "") blocks.push({ type: "text", text });
+  return blocks;
+}
+
+/** 그림이 있으면 그림 블록 뒤에 글 블록을 둔 배열, 없으면 글 하나. 그림을 읽지 못하면 던진다 */
+export async function toUserMessage(input: UserInput, readFile: ReadFile): Promise<SDKUserMessage> {
+  const text = sentTextOf(input);
+  const content = hasImages(input.images) ? await toContentBlocks(input.images, text, readFile) : text;
+  return { type: "user", message: { role: "user", content }, parent_tool_use_id: null };
 }
 
 /** 하네스 모드 중 SDK에 넘기는 것은 auto뿐이다. 나머지(bypass 포함) 판단은 canUseTool이 한다. */
@@ -157,7 +197,7 @@ class ClaudeSdkSession implements RunnerSession {
   send(input: UserInput): void {
     if (this.closed) return;
     this.lastSent = input;
-    this.deliver(input.text);
+    this.deliver(input);
   }
 
   async interrupt(): Promise<void> {
@@ -182,7 +222,7 @@ class ClaudeSdkSession implements RunnerSession {
   async compact(instruction?: string): Promise<void> {
     if (this.closed) return;
     const trimmed = instruction?.trim() ?? "";
-    this.deliver(trimmed === "" ? "/compact" : `/compact ${trimmed}`);
+    this.deliver({ text: trimmed === "" ? "/compact" : `/compact ${trimmed}`, source: "injected" });
   }
 
   async setModel(model: string): Promise<void> {
@@ -237,12 +277,22 @@ class ClaudeSdkSession implements RunnerSession {
       });
   }
 
-  /** 하네스 모드가 auto에 들어가거나 나왔으면 SDK 모드를 먼저 바꾸고 입력을 보낸다. */
-  private deliver(text: string): void {
+  /** 그림을 읽고, 하네스 모드가 auto에 들어가거나 나왔으면 SDK 모드를 먼저 바꾼 뒤 입력을 보낸다. */
+  private deliver(input: UserInput): void {
     this.busy = true;
     const queue = this.input;
-    const message = toUserMessage(text);
     this.enqueue(async () => {
+      let message: SDKUserMessage;
+      try {
+        message = await toUserMessage(input, this.deps.readFile ?? readFileFromDisk);
+      } catch (error) {
+        // 그사이 연결이 끊겼으면 턴은 이미 닫혔다.
+        if (this.closed || queue !== this.input) return;
+        this.busy = false;
+        this.emit({ type: "error", message: errorText(error) });
+        this.emitFailedTurnEnd();
+        return;
+      }
       const ok = await this.applyPermissionMode();
       if (this.closed || queue !== this.input) return;
       if (ok) {
@@ -344,14 +394,14 @@ class ClaudeSdkSession implements RunnerSession {
 
   /**
    * SDK `source`가 system·wakeup 등 기계 입력이면 injected.
-   * 그다음 이 실행기가 보낸 글과 같으면 그 입력의 source를 쓴다. 문자열 content를 그대로 보내고 SDK d.ts의
+   * 그다음 이 실행기가 보낸 글(`sentTextOf`)과 같으면 그 입력의 source를 쓴다. 글을 그대로 보내고 SDK d.ts의
    * `prompt`에 변형 설명이 없어, 이 prompt를 사용자가 쓴 글 그대로 다룬다.
    * 같지 않은 글(subagent 보고·작업 알림, 실행기가 만든 `/compact` 등)은 injected다.
    */
   private promptSource(prompt: string, sdkSource: string | undefined): UserInput["source"] {
     if (!HUMAN_SDK_SOURCES.includes(sdkSource)) return "injected";
     const sent = this.lastSent;
-    if (sent === undefined || sent.text !== prompt) return "injected";
+    if (sent === undefined || sentTextOf(sent) !== prompt) return "injected";
     this.lastSent = undefined;
     return sent.source;
   }
