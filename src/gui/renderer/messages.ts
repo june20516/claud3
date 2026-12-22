@@ -505,6 +505,8 @@ const listeners = new Set<() => void>();
 export function setLanguage(next: Language): void {
   if (next === language) return;
   language = next;
+  // 단위 테스트의 node 환경처럼 문서가 없으면 건너뛴다
+  if (typeof document !== "undefined") document.documentElement.lang = next;
   for (const listener of listeners) listener();
 }
 
@@ -535,4 +537,14 @@ export function t(key: MessageKey, vars?: Record<string, string | number>): stri
     const value = vars[name];
     return value === undefined ? whole : String(value);
   });
+}
+
+/**
+ * 상태에 두는 화면 글. 화면 문구는 번역하지 않고 키로 두어야 언어가 바뀌면 따라 바뀐다.
+ * main이 보낸 글은 문자열 그대로 둔다.
+ */
+export type UiText = string | { key: MessageKey; vars?: Record<string, string | number> };
+
+export function uiText(text: UiText): string {
+  return typeof text === "string" ? text : t(text.key, text.vars);
 }

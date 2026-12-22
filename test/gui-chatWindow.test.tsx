@@ -906,3 +906,60 @@ describe("ChatWindow 언어", () => {
     await act(async () => {});
   });
 });
+
+describe("ChatWindow 이미 생긴 줄의 언어", () => {
+  const toEnglish = (api: FakeApi): void => api.emit({ channel: "settings:changed", settings: { ...settings, language: "en" } });
+
+  const open = (overrides: Partial<AppApi> = {}): FakeApi => {
+    const api = fakeApi(overrides);
+    render(<ChatWindow api={api} />);
+    api.emit({ channel: "window:state", state: baseState });
+    return api;
+  };
+
+  const drop = (file: File): void => {
+    const box = document.querySelector(".input-box");
+    if (box === null) throw new Error("입력창이 없다");
+    fireEvent.drop(box, { dataTransfer: { files: [file] } });
+  };
+
+  it("첫 인사 실패 경고의 본문과 버튼이 함께 바뀐다", async () => {
+    const api = open();
+    api.emit({ channel: "greeting:failed" });
+    expect(screen.getByRole("alert").textContent).toContain("첫 인사를 받지 못했어요");
+    toEnglish(api);
+    expect(screen.getByRole("alert").textContent).toBe("No greeting receivedRetry");
+    await act(async () => {});
+  });
+
+  it("오류 문구 없는 턴 실패 경고가 바뀐다", async () => {
+    const api = open();
+    api.emit({
+      channel: "session:event",
+      event: { type: "turn_result", isError: true, usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, model: "m", costUsd: 0, totalCostUsd: 0 },
+    });
+    toEnglish(api);
+    expect(screen.getByRole("alert").textContent).toContain("Response failed");
+    await act(async () => {});
+  });
+
+  it("너무 큰 그림 칩의 이름과 사유가 바뀐다", async () => {
+    const api = open();
+    const file = new File(["x"], "image.png", { type: "image/png" });
+    Object.defineProperty(file, "size", { value: 21 * 1024 * 1024 });
+    const box = screen.getByPlaceholderText("메시지를 입력하세요");
+    fireEvent.paste(box, { clipboardData: { getData: () => "", files: [file] } });
+    await screen.findByText("그림이 너무 커요");
+    toEnglish(api);
+    expect(screen.getByText("Image is too large")).toBeTruthy();
+    expect(screen.getByText("Pasted image")).toBeTruthy();
+  });
+
+  it("읽지 못한 그림 칩의 사유가 바뀐다", async () => {
+    const api = open({ prepareAttachment: async () => { throw new Error("x"); } });
+    drop(new File(["x"], "a.png", { type: "image/png" }));
+    await screen.findByText("읽을 수 없는 그림이에요");
+    toEnglish(api);
+    expect(screen.getByText("Unreadable image")).toBeTruthy();
+  });
+});

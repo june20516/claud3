@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 
 import { ATTACHMENT_MAX_PER_MESSAGE, type AttachmentResult } from "../../shared/ipc.js";
-import { t } from "../messages.js";
+import { t, uiText, type UiText } from "../messages.js";
 import { imageType, prepareImage, type Attachment } from "./attachments.js";
 import { historyNavigator } from "./history.js";
 import { convertToPng as convertWithCanvas, type ConvertToPng } from "./imageConvert.js";
@@ -24,7 +24,7 @@ export interface InputBoxProps {
   /** 쓰던 글 뒤에 줄을 바꿔 잇고(명령을 쓰던 중이면 앞에), 첨부는 칩으로 되살린다 */
   restore?: RestoredInput;
   /** 대화에 안내 한 줄을 낸다(되돌리지 못한 그림 장수 등) */
-  onNotice?(text: string): void;
+  onNotice?(text: UiText): void;
   /** busy면 부모가 대기 메시지로 들고 있다. */
   onSubmit(text: string, files: string[], imageIds: string[]): void;
   /** undefined = 대기 취소 */
@@ -42,6 +42,9 @@ export interface InputBoxProps {
 }
 
 const HINT_KEYS = { question: "answerToQuestion", permission: "answerToPermission", plan: "answerToPlan" } as const;
+
+/** 붙여넣은 그림처럼 파일 이름이 없는 칩의 이름 */
+const PASTED_IMAGE: UiText = { key: "pastedImage" };
 
 function baseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -68,7 +71,7 @@ export function InputBox(props: InputBoxProps) {
   const composing = useRef(false);
   const navigator = useRef(historyNavigator(history));
   /** 준비한 그림의 이름·미리보기. 되돌린 그림 칩을 같은 모습으로 다시 그린다 */
-  const preparedImages = useRef(new Map<string, { name: string; thumb?: string }>());
+  const preparedImages = useRef(new Map<string, { name: UiText; thumb?: string }>());
 
   useEffect(() => {
     navigator.current = historyNavigator(history);
@@ -117,16 +120,16 @@ export function InputBox(props: InputBoxProps) {
       return;
     }
     const key = nextKey.current++;
-    commitAttachments([...attachmentsRef.current, { key, name: name ?? t("pastedImage"), kind: "image", state: "preparing" }]);
+    commitAttachments([...attachmentsRef.current, { key, name: name ?? PASTED_IMAGE, kind: "image", state: "preparing" }]);
     const deps = { convertToPng: props.convertToPng ?? convertWithCanvas, prepareAttachment: props.prepareAttachment };
     prepareImage(file, name, deps).then(
       (result) => {
-        if (result.ok) preparedImages.current.set(result.id, { name: name ?? t("pastedImage"), thumb: result.thumb });
+        if (result.ok) preparedImages.current.set(result.id, { name: name ?? PASTED_IMAGE, thumb: result.thumb });
         settle(key, result.ok
           ? { state: "ready", id: result.id, thumb: result.thumb }
           : { state: "failed", reason: result.reason });
       },
-      () => settle(key, { state: "failed", reason: t("imageUnreadable") }),
+      () => settle(key, { state: "failed", reason: { key: "imageUnreadable" } }),
     );
   };
 
@@ -154,12 +157,12 @@ export function InputBox(props: InputBoxProps) {
     const imageCount = attachmentsRef.current.filter((a) => a.kind === "image" && a.state !== "failed").length;
     const room = Math.max(ATTACHMENT_MAX_PER_MESSAGE - imageCount, 0);
     const dropped = restored.imageIds.length - room;
-    if (dropped > 0) props.onNotice?.(t("restoreImagesDropped", { count: dropped, max: ATTACHMENT_MAX_PER_MESSAGE }));
+    if (dropped > 0) props.onNotice?.({ key: "restoreImagesDropped", vars: { count: dropped, max: ATTACHMENT_MAX_PER_MESSAGE } });
     for (const id of restored.imageIds.slice(0, room)) {
       const known = preparedImages.current.get(id);
       chips.push({
         key: nextKey.current++,
-        name: known?.name ?? t("pastedImage"),
+        name: known?.name ?? PASTED_IMAGE,
         kind: "image",
         state: "ready",
         id,
@@ -273,9 +276,9 @@ export function InputBox(props: InputBoxProps) {
       {attachments.map((a) => (
         <div className={`input-chip ${a.state}`} key={a.key}>
           {a.thumb !== undefined && <img src={a.thumb} alt="" />}
-          <span>{a.name}</span>
+          <span>{uiText(a.name)}</span>
           {a.state === "preparing" && <span className="input-chip-note">{t("imagePreparing")}</span>}
-          {a.reason !== undefined && <span className="input-chip-note">{a.reason}</span>}
+          {a.reason !== undefined && <span className="input-chip-note">{uiText(a.reason)}</span>}
           <button type="button" aria-label={t("removeFile")} onClick={() => removeAttachment(a.key)}>✕</button>
         </div>
       ))}

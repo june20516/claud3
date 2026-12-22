@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { slashSuggestions, SLASH_COMMANDS } from "../src/gui/renderer/input/slash.js";
-import { en, ko, setLanguage, t, type MessageKey } from "../src/gui/renderer/messages.js";
+import { en, ko, setLanguage, t, uiText, type MessageKey } from "../src/gui/renderer/messages.js";
 import { formatDate } from "../src/gui/renderer/sheets/SessionItem.js";
 import { carryCardTitle } from "../src/gui/renderer/chat/state.js";
 
@@ -22,6 +22,12 @@ describe("GUI 문구 사전", () => {
       expect(en[key], key).not.toMatch(/[가-힣]/);
       expect(en[key], key).not.toBe("");
     }
+  });
+
+  it("uiText는 키를 지금 언어로, 글은 그대로 돌려준다", () => {
+    setLanguage("en");
+    expect(uiText({ key: "queuedImages", vars: { count: 3 } })).toBe("Images: 3");
+    expect(uiText("main이 보낸 글")).toBe("main이 보낸 글");
   });
 
   it("처음은 한국어이고 setLanguage('en') 뒤 t는 영어", () => {

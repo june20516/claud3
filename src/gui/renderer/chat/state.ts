@@ -3,7 +3,7 @@
 import { subjectParticle, type CarryOver } from "../../../harness/carryOver.js";
 import type { HarnessEvent } from "../../../harness/events.js";
 import { summarizeToolInput } from "../../../harness/toolSummary.js";
-import { getLanguage, t } from "../messages.js";
+import { getLanguage, t, type UiText } from "../messages.js";
 import { userText, visibleEntries } from "../../../historyFilter.js";
 import { TOOL_RESULT_MAX_CHARS } from "../../../harness/record/types.js";
 import type { RecordEntry } from "../../../harness/record/types.js";
@@ -30,9 +30,9 @@ export type ChatItem =
   | { kind: "todo"; done: number; total: number }
   | { kind: "compact"; preTokens: number; postTokens?: number }
   /** retryText·retryImageIds: 다시 보낼 것. retryGreeting: 첫 인사를 다시 청하는 버튼을 둔다 */
-  | { kind: "warning"; id: string; text: string; retryText?: string; retryImageIds?: string[]; retryGreeting?: true }
+  | { kind: "warning"; id: string; text: UiText; retryText?: string; retryImageIds?: string[]; retryGreeting?: true }
   | { kind: "print"; id: string; text: string }
-  | { kind: "notice"; id: string; text: string; level: "info" | "warn" }
+  | { kind: "notice"; id: string; text: UiText; level: "info" | "warn" }
   | { kind: "questionCancelled"; id: string }
   | { kind: "historyDivider" }
   /** 이전 세션에서 이어받은 글. 대화 목록 맨 앞에 하나만 둔다 */
@@ -52,7 +52,7 @@ export interface ChatState {
 export type ChatAction =
   | { type: "event"; event: HarnessEvent }
   | { type: "print"; text: string }
-  | { type: "notice"; text: string; level: "info" | "warn" }
+  | { type: "notice"; text: UiText; level: "info" | "warn" }
   | { type: "questionCancelled" }
   /** imageIds: 그림과 함께 보냈다(경로는 main의 input이 알려 준다). images: 이미 아는 그림 경로(교체 뒤 다시 그린 말) */
   | { type: "userSent"; text: string; imageIds?: string[]; images?: string[] }
@@ -186,7 +186,7 @@ function setSubagentStatus(state: ChatState, agentId: string, status: "done" | "
   return { ...state, items };
 }
 
-function addWarning(state: ChatState, text: string, retry: { retryText?: string; retryImageIds?: string[] } = {}): ChatState {
+function addWarning(state: ChatState, text: UiText, retry: { retryText?: string; retryImageIds?: string[] } = {}): ChatState {
   return pushItem(state, (id) => ({ kind: "warning", id, text, ...retry }));
 }
 
@@ -421,7 +421,7 @@ function reduceEvent(state: ChatState, event: HarnessEvent, now: number): ChatSt
     }
     case "turn_result": {
       const rest = withoutProgress(closeStreaming(state));
-      return event.isError ? addWarning(rest, event.errorMessage ?? t("turnFailed"), lastSent(state)) : rest;
+      return event.isError ? addWarning(rest, event.errorMessage ?? { key: "turnFailed" }, lastSent(state)) : rest;
     }
     case "history":
       return historyItems(state, event.entries);
@@ -476,7 +476,7 @@ export function reduceChat(state: ChatState, action: ChatAction, now: number): C
     case "handoffDone":
       return addHandoffDivider(state, action.toDisplayName);
     case "greetingFailed":
-      return pushItem(state, (id) => ({ kind: "warning", id, text: t("greetingFailed"), retryGreeting: true }));
+      return pushItem(state, (id) => ({ kind: "warning", id, text: { key: "greetingFailed" }, retryGreeting: true }));
     case "reset":
       return initialChatState();
   }

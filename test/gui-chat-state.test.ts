@@ -275,7 +275,7 @@ describe("reduceChat", () => {
   it("errorMessage 없는 isError turn_result는 기본 문구", () => {
     const event = { ...turnResult(true) } as Extract<HarnessEvent, { type: "turn_result" }>;
     delete event.errorMessage;
-    expect(run([event]).items[0]).toMatchObject({ kind: "warning", text: "응답을 마치지 못했어요" });
+    expect(run([event]).items[0]).toMatchObject({ kind: "warning", text: { key: "turnFailed" } });
   });
 
   it("session_closed는 progress를 지운다", () => {
@@ -463,6 +463,6 @@ describe("reduceChat: 이어받은 글·넘김·그림", () => {
 
   it("greetingFailed는 다시 시도 경고를 붙인다", () => {
     const state = run([{ type: "greetingFailed" }]);
-    expect(state.items).toMatchObject([{ kind: "warning", text: "첫 인사를 받지 못했어요", retryGreeting: true }]);
+    expect(state.items).toMatchObject([{ kind: "warning", text: { key: "greetingFailed" }, retryGreeting: true }]);
   });
 });
