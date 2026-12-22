@@ -89,7 +89,7 @@ interface Overrides {
   route: Route;
   setTimer?: (fn: () => void, ms: number) => () => void;
   apiKeyChangedAt?: string;
-  appKey?: () => Promise<string>;
+  appKey?: () => Promise<string | undefined>;
 }
 
 function makeSync(o: Overrides) {
@@ -240,11 +240,70 @@ describe("createCostSync", () => {
     expect(warnings.some((w) => w.includes("쓰지 못했습니다"))).toBe(true);
   });
 
-  it("저장된 키 id가 있으면 목록을 부르지 않는다", async () => {
-    const { sync, fetch } = makeSync({ keyId: "apikey_77", route: route() });
+  it("저장된 키 id가 hint로 찾은 키와 같으면 그대로 쓰고 다시 저장하지 않는다", async () => {
+    const { sync, fetch, writeKeyId } = makeSync({ keyId: "apikey_01", route: route() });
     await sync.syncNow();
-    expect(urls(fetch).some((u) => u.pathname.endsWith("api_keys"))).toBe(false);
+    expect(writeKeyId).not.toHaveBeenCalled();
+    expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_01"]);
+    expect(sync.verifiedKeyId()).toBe("apikey_01");
+  });
+
+  it("저장된 키 id가 지금 앱 키와 다른 키면(키를 바꾸고 설정을 못 쓴 뒤 등) hint로 찾은 키로 바꾼다", async () => {
+    const { sync, fetch, writeKeyId } = makeSync({ keyId: "apikey_old", route: route() });
+    await sync.syncNow();
+    expect(writeKeyId).toHaveBeenCalledWith("apikey_01");
+    expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_01"]);
+    expect((await confirmedJson()).apiKeyId).toBe("apikey_01");
+  });
+
+  it("키 id를 바로잡았으면 바꾼 시각을 모르므로 이번 동기화 시각 앞은 확정으로 보지 않는다", async () => {
+    const { sync } = makeSync({
+      keyId: "apikey_old",
+      route: route(() => costPage([{ start: "2026-12-20T03:00:00Z", amount: "100" }])),
+    });
+    await sync.syncNow();
+    const file = await confirmedJson();
+    expect(Date.parse(file.coveredFrom)).toBeGreaterThanOrEqual(Date.parse(file.syncedAt));
+  });
+
+  it("바뀐 키 id를 저장하지 못하면 write이고 옛 키 id로 받지 않는다", async () => {
+    const { sync, fetch, writeKeyId } = makeSync({ keyId: "apikey_old", route: route() });
+    writeKeyId.mockRejectedValueOnce(new Error("잠금 실패"));
+    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "write" });
+    expect(costUrls(fetch)).toHaveLength(0);
+    expect(sync.verifiedKeyId()).toBeUndefined();
+  });
+
+  it("hint로 하나로 정해지지 않으면 저장된(직접 고른) 키 id를 쓴다", async () => {
+    const { sync, fetch, writeKeyId } = makeSync({
+      keyId: "apikey_77",
+      route: (url) => (url.pathname === "/v1/organizations/api_keys" ? keyList([{ id: "apikey_02", hint: "sk-ant-api03-ZZZ...abcd" }]) : costPage([])),
+    });
+    await sync.syncNow();
+    expect(writeKeyId).not.toHaveBeenCalled();
     expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_77"]);
+  });
+
+  it("앱 키를 읽지 못하면 저장된 키 id를 쓴다", async () => {
+    const { sync, fetch } = makeSync({
+      keyId: "apikey_77",
+      appKey: async () => undefined,
+      route: route(),
+    });
+    await sync.syncNow();
+    expect(costUrls(fetch)[0].searchParams.getAll("api_key_ids[]")).toEqual(["apikey_77"]);
+  });
+
+  it("확인한 키 id는 동기화 전에는 없고, 멈추거나 fail하면 지운다", async () => {
+    const { sync } = makeSync({ keyId: "apikey_01", route: route() });
+    expect(sync.verifiedKeyId()).toBeUndefined();
+    await sync.syncNow();
+    expect(sync.verifiedKeyId()).toBe("apikey_01");
+    sync.fail("write");
+    expect(sync.verifiedKeyId()).toBeUndefined();
+    await sync.syncNow();
+    sync.stop();
+    expect(sync.verifiedKeyId()).toBeUndefined();
   });
 
   it("범위를 31일씩 나누고 has_more·next_page를 따른다", async () => {
@@ -296,13 +355,14 @@ describe("createCostSync", () => {
   it("센트 문자열을 USD로 바꾸고 같은 묶음은 더하며, USD가 아닌 행은 버리고 한 번 경고", async () => {
     const { sync, warnings } = makeSync({
       keyId: "apikey_01",
-      route: () =>
+      route: route(() =>
         costPage([
           { start: "2026-12-10T01:00:00Z", amount: "41280.000000" },
           { start: "2026-12-10T01:00:00Z", amount: "20.5" },
           { start: "2026-12-10T02:00:00Z", amount: "999", currency: "EUR" },
           { start: "2026-12-10T03:00:00Z", amount: "1", currency: "EUR" },
         ]),
+      ),
     });
     await sync.syncNow();
     expect((await confirmedJson()).hours).toEqual({ "2026-12-10T01:00:00.000Z": 413.005 });
@@ -351,7 +411,7 @@ describe("createCostSync", () => {
     const { sync } = makeSync({
       keyId: "apikey_01",
       apiKeyChangedAt: "2026-12-15T09:20:00.000Z",
-      route: () => costPage([{ start: "2026-12-15T11:00:00Z", amount: "100" }]),
+      route: route(() => costPage([{ start: "2026-12-15T11:00:00Z", amount: "100" }])),
     });
     await sync.syncNow();
     const file = await confirmedJson();
@@ -449,7 +509,7 @@ describe("createCostSync", () => {
       coveredFrom: "2025-11-01T00:00:00.000Z",
       hours: { "2026-03-01T00:00:00.000Z": 7 },
     });
-    const { sync } = makeSync({ keyId: "apikey_01", route: () => costPage([{ start: "2026-12-10T01:00:00Z", amount: "100" }]) });
+    const { sync } = makeSync({ keyId: "apikey_01", route: route(() => costPage([{ start: "2026-12-10T01:00:00Z", amount: "100" }])) });
     await sync.syncNow();
     const file = await confirmedJson();
     expect(file.apiKeyId).toBe("apikey_01");
@@ -462,7 +522,7 @@ describe("createCostSync", () => {
     let gone = 0;
     const { sync, fetch } = makeSync({
       keyId: "apikey_01",
-      route: (url) => {
+      route: route((url) => {
         if (!url.searchParams.get("page")) {
           return costPage([{ start: "2026-12-10T01:00:00Z", amount: gone === 0 ? "100" : "300" }], { has_more: true, next_page: "p2" });
         }
@@ -471,7 +531,7 @@ describe("createCostSync", () => {
           return { status: 410, body: {} };
         }
         return costPage([{ start: "2026-12-11T01:00:00Z", amount: "200" }]);
-      },
+      }),
     });
     const status = await sync.syncNow();
     expect(status).not.toHaveProperty("lastError");

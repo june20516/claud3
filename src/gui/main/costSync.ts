@@ -69,6 +69,8 @@ export interface CostSync {
   stop(): void;
   /** 멈추고 상태를 그 실패로 둔다(API 키를 바꿨는데 키 id를 설정에서 지우지 못했을 때). 꺼져 있으면 그대로 */
   fail(code: CostSyncErrorCode): void;
+  /** 이번 실행에서 마지막으로 성공한 동기화가 쓴 키 id. 동기화 전·멈춘 뒤·실패 표시 뒤에는 undefined */
+  verifiedKeyId(): string | undefined;
   listAppKeys(): Promise<AppKeyChoice[]>;
   /** API·Admin 키를 저장하거나 지웠다 → 멈추고 키 상태에 따라 다시 시작 */
   keysChanged(): void;
@@ -102,7 +104,8 @@ export async function readConfirmed(dir: string, onWarning?: (text: string) => v
 
 /**
  * 화면 금액에 쓸 확정 파일(spec D12). Admin 키가 없거나(disabled) 키 id를 모르면(needsKeyChoice) 쓰지 않고,
- * 파일의 키 id가 지금 설정의 키 id와 다르면(키를 바꾼 뒤 다음 동기화 전) 옛 키의 파일이라 쓰지 않는다.
+ * 파일의 키 id가 이번 실행에서 지금 앱 키로 확인한 키 id(`verifiedKeyId`)와 다르면(키를 바꾼 뒤 다음 동기화 전,
+ * 시작 뒤 첫 동기화 전) 옛 키의 파일일 수 있어 쓰지 않는다.
  * 쓰기 실패(`lastError: "write"`)도 쓰지 않는다
  */
 export function usableConfirmed(
@@ -203,6 +206,7 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
   let epoch = 0;
   let cancelTimer: (() => void) | undefined;
   let warnedBrokenFile = false;
+  let verified: string | undefined;
   const warnedCurrencies = new Set<string>();
 
   function setStatus(next: CostSyncStatus): void {
@@ -297,22 +301,27 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
     if (myEpoch !== epoch) throw new StaleRunError();
   }
 
-  async function resolveKeyId(adminKey: string, myEpoch: number): Promise<string | undefined> {
+  /**
+   * 동기화할 키 id. 저장된 id가 있어도 지금 키체인의 앱 키와 hint로 맞춰 본다(키를 바꿨는데 설정에 옛 id가
+   * 남았을 때 옛 키로 받지 않게). hint로 하나가 정해지면 그 id이고, 저장된 것과 다르면 바꿔 저장한다(`replaced`).
+   * 하나로 정해지지 않거나 앱 키를 읽지 못하면 저장된(직접 고른) id, 그것도 없으면 고르게 한다
+   */
+  async function resolveKeyId(adminKey: string, myEpoch: number): Promise<{ id: string; replaced: boolean } | undefined> {
     const saved = deps.readKeyId();
-    if (saved) return saved;
-    // 앱 키를 읽지 못하면 hint로 찾을 수 없다. 키 id를 고르게 한다
     const appKey = await deps.appKey().catch(() => undefined);
-    if (appKey === undefined) return undefined;
+    if (appKey === undefined) return saved ? { id: saved, replaced: false } : undefined;
     const matches = (await fetchKeys(adminKey)).filter((key) => matchKeyHint(appKey, key.hint));
-    if (matches.length !== 1) return undefined;
+    if (matches.length !== 1) return saved ? { id: saved, replaced: false } : undefined;
+    const id = matches[0].id;
+    if (id === saved) return { id, replaced: false };
     // 기다리는 사이 키가 바뀌었으면 옛 키로 찾은 id를 남기지 않는다
     assertCurrent(myEpoch);
     try {
-      await deps.writeKeyId(matches[0].id);
+      await deps.writeKeyId(id);
     } catch {
       throw new CostApiError("write");
     }
-    return matches[0].id;
+    return { id, replaced: saved !== undefined };
   }
 
   function metaOf(source: { syncedAt?: string; refreshedAt?: string } | undefined): { syncedAt?: string; refreshedAt?: string } {
@@ -335,8 +344,9 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
       });
       meta = metaOf(previous);
       if (myEpoch === epoch) setStatus({ state: "running", ...meta });
-      const keyId = await resolveKeyId(adminKey, myEpoch);
-      if (!keyId) return { state: "needsKeyChoice" };
+      const resolved = await resolveKeyId(adminKey, myEpoch);
+      if (!resolved) return { state: "needsKeyChoice" };
+      const keyId = resolved.id;
       const now = deps.now().getTime();
       const keepFrom = now - KEEP_MS;
       const start = floorHour(Math.max(rangeStartLocal(await deps.startedOn(), deps.now()), keepFrom, EARLIEST_MS));
@@ -369,7 +379,8 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
       // 남긴 묶음은 keepFrom 뒤 정각부터라 받은 범위도 그보다 이르지 않다
       const joinedFrom = extended ? Math.max(Math.min(previousFrom, start), ceilHour(keepFrom)) : start;
       // API 키를 바꾼 시각 앞은 옛 키로 쓴 시간이다. 새 키의 빈 행으로 확정 0이 되지 않게 받은 범위에서 뺀다
-      const keyChangedAt = Date.parse(deps.apiKeyChangedAt?.() ?? "");
+      // 저장된 id를 바로잡았으면 바꾼 시각을 알 수 없으므로(설정 쓰기 실패 등) 이번 동기화 시각을 그 시각으로 본다
+      const keyChangedAt = resolved.replaced ? now : Date.parse(deps.apiKeyChangedAt?.() ?? "");
       const coveredFrom = Number.isNaN(keyChangedAt) ? joinedFrom : Math.max(joinedFrom, ceilHour(keyChangedAt));
       const file: ConfirmedFile = {
         apiKeyId: keyId,
@@ -388,6 +399,7 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
         deps.onWarning(`confirmed.json을 쓰지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
         throw new CostApiError("write");
       }
+      verified = keyId;
       return { state: "idle", syncedAt: file.syncedAt, refreshedAt: file.refreshedAt };
     } catch (error) {
       // 옛 시대의 결과는 상태에 반영하지 않으므로 지금 상태를 그대로 돌려준다
@@ -419,6 +431,7 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
 
   function stop(): void {
     epoch++;
+    verified = undefined;
     cancelTimer?.();
     cancelTimer = undefined;
   }
@@ -456,6 +469,7 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
     start,
     stop,
     fail,
+    verifiedKeyId: () => verified,
     listAppKeys,
     keysChanged: start,
   };
