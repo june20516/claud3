@@ -3,7 +3,7 @@
 import type { HarnessEvent } from "../../../harness/events.js";
 import { summarizeToolInput } from "../../../harness/toolSummary.js";
 import { t } from "../messages.js";
-import { isVisibleEntry, userText } from "../../../historyFilter.js";
+import { userText, visibleEntries } from "../../../historyFilter.js";
 import { TOOL_RESULT_MAX_CHARS } from "../../../harness/record/types.js";
 import type { RecordEntry } from "../../../harness/record/types.js";
 
@@ -198,7 +198,7 @@ function historyItems(state: ChatState, entries: readonly RecordEntry[]): ChatSt
     }
     return persona;
   };
-  for (const entry of entries.filter(isVisibleEntry)) {
+  for (const entry of visibleEntries(entries)) {
     if (entry.type === "user") {
       const text = userText(entry.text);
       if (text === undefined) continue;

@@ -168,6 +168,17 @@ describe("reduceChat", () => {
     expect(tools.tools[0]).toMatchObject({ toolUseId: "t", name: "Read", status: "ok", result: "내용" });
   });
 
+  it("history는 숨은 요약 턴의 응답을 뺀다", () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const entries: RecordEntry[] = [
+      { type: "user", id: "s", at, text: "요약해줘", source: "injected", tag: "carrySummary" },
+      { type: "assistant", id: "a", at, text: "요약" },
+      { type: "user", id: "u", at, text: "안녕", source: "human" },
+    ];
+    const state = run([{ type: "history", entries }]);
+    expect(state.items).toMatchObject([{ kind: "user", text: "안녕" }, { kind: "historyDivider" }]);
+  });
+
   it("history는 마지막 100개 항목만 남긴다", () => {
     const entries = Array.from({ length: 150 }, (_, i) => ({
       id: String(i), at: "t", type: "user", text: `m${i}`, source: "human",

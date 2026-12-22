@@ -104,7 +104,7 @@ function isSubagentDetail(event: HarnessEvent): boolean {
 }
 
 /** plain이 그리지 않는 이벤트. 입력은 readline이 이미 보였고, 생각·토큰 진행은 그리지 않는다. */
-const SILENT_EVENTS: readonly HarnessEvent["type"][] = ["input", "thinking_delta", "token_usage", "carry_over"];
+const SILENT_EVENTS: readonly HarnessEvent["type"][] = ["input", "thinking_delta", "token_usage"];
 
 function drawsNothing(event: HarnessEvent): boolean {
   if (event.type === "agent_end") return !event.isError;
@@ -129,6 +129,14 @@ export function agentPlaceOf(places: AgentPlaces, event: HarnessEvent): AgentPla
   if (agentId === undefined) return { depth: 0, label: "" };
   const place = places[agentId];
   return place === undefined ? { depth: 1, label: "" } : { depth: place.depth + 1, label: place.label };
+}
+
+const CARRY_OVER_PREVIEW_CHARS = 80;
+
+/** 다시 연 세션이 이어받은 글의 앞부분 한 줄 */
+export function formatCarryOver(event: Extract<HarnessEvent, { type: "carry_over" }>): string {
+  const oneLine = event.carryOver.text.replace(/\s+/g, " ").trim();
+  return `이어받은 대화: ${Array.from(oneLine).slice(0, CARRY_OVER_PREVIEW_CHARS).join("")}`;
 }
 
 /** 압축 완료 줄. 압축 후 토큰을 모르면 압축 전만 보인다. */
@@ -290,8 +298,10 @@ export function formatEvent(event: HarnessEvent, { width, depth = 0, label = "" 
     case "input":
     case "thinking_delta":
     case "token_usage":
-    case "carry_over":
       return "";
+    case "carry_over":
+      // notice와 같은 노란 한 줄
+      return `\n${styleText("yellow", formatCarryOver(event))}\n`;
     case "agent_end":
       return `${styleText("red", formatAgentErrorLine(AGENT_FAILED_TEXT, { depth, label }))}\n`;
     case "agent_start": {

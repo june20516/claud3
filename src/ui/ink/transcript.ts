@@ -8,6 +8,7 @@ import {
   CREDIT_HINT,
   agentPlaceOf,
   withAgentPlace,
+  formatCarryOver,
   formatCompactDone,
   formatCompactFailed,
   formatSessionClosed,
@@ -238,7 +239,6 @@ export function reduceTranscript(state: TranscriptState, event: HarnessEvent): T
     // 입력은 화면이 보낼 때 이미 그렸고, 생각과 성공한 서브에이전트 끝은 그리지 않는다.
     case "input":
     case "thinking_delta":
-    case "carry_over":
       return state;
     case "agent_end":
       if (!event.isError) return state;
@@ -325,6 +325,8 @@ export function reduceTranscript(state: TranscriptState, event: HarnessEvent): T
       );
     case "notice":
       return appendNotice(committed, "info", event.text);
+    case "carry_over":
+      return appendNotice(committed, "info", formatCarryOver(event));
     case "error":
       // 연결이 끊기면 turn_result 없이 턴이 끝난다.
       return appendNotice({ ...committed, turn: undefined }, "error", `오류: ${event.message}`);

@@ -47,6 +47,30 @@ describe("historyLines (기록 항목)", () => {
     expect(plain(lines)).toEqual(["> 남는 입력"]);
   });
 
+  it("숨은 요약 턴의 응답은 뺀다", () => {
+    const lines = historyLines([
+      { type: "user", id: "s", at: AT, text: "요약해줘", source: "injected", tag: "carrySummary" },
+      replyEntry("요약"),
+      userEntry("남는 입력"),
+    ]);
+    expect(plain(lines)).toEqual(["> 남는 입력"]);
+  });
+
+  it("그림을 붙인 입력은 그림 수를 덧붙이고, 글이 없으면 그림 수만 보인다", () => {
+    const withImages = (text: string): RecordEntry => ({ type: "user", id: "u", at: AT, text, source: "human", images: ["a.png", "b.png"] });
+
+    expect(plain(historyLines([withImages("이것 봐\n둘째 줄")]))).toEqual(["> 이것 봐", "둘째 줄 (그림 2장)"]);
+    expect(plain(historyLines([withImages("")]))).toEqual(["> (그림 2장)"]);
+  });
+
+  it("넘긴 자리는 받은 인격의 표시 이름(없으면 인격 이름) 구분선", () => {
+    const lines = historyLines([
+      { type: "handoff_out", id: "h1", at: AT, toPersona: "yuri", toDisplayName: "유리" },
+      { type: "handoff_out", id: "h2", at: AT, toPersona: "minjun" },
+    ]);
+    expect(plain(lines)).toEqual(["— 유리에게 넘겼어요 —", "", "— minjun에게 넘겼어요 —"]);
+  });
+
   it("마지막 limit 줄만 남기고(잘린 앞쪽의 빈 줄은 버림), 기본 줄 수는 100이다", () => {
     expect(plain(historyLines([userEntry("a"), userEntry("b")], 2))).toEqual(["> b"]);
     expect(plain(historyLines([userEntry("첫 입력"), replyEntry("1\n2\n3")], 3))).toEqual(["1", "2", "3"]);

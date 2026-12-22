@@ -85,6 +85,14 @@ describe("buildSegment", () => {
     expect(buildSegment(entries, null, "유리")?.lines).toEqual(["사용자: 진짜 입력"]);
   });
 
+  it("숨은 요약 턴의 응답과 도구는 빼고, 커서가 그 턴 안에 있어도 뺀다", () => {
+    const summaryRequest: RecordEntry = { type: "user", id: nextId(), at: AT, text: "요약해줘", source: "injected", tag: "carrySummary" };
+    const entries = [user("안녕"), reply("네"), summaryRequest, reply("요약"), toolCall("t1", "Read"), user("다음"), reply("응")];
+
+    expect(buildSegment(entries, null, "유리")?.lines).toEqual(["사용자: 안녕", "유리: 네", "사용자: 다음", "유리: 응"]);
+    expect(buildSegment(entries, summaryRequest.id, "유리")?.lines).toEqual(["사용자: 다음", "유리: 응"]);
+  });
+
   it("도구는 이름과 성공·실패만, 출력 본문은 넣지 않는다", () => {
     const entries = [
       user("해줘"),
