@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 
 import type { PermissionMode } from "../../../harness/events.js";
 import type { ModelOption } from "../../../harness/runner.js";
-import { PERMISSION_MODE_DESCRIPTIONS, PERMISSION_MODES, nextPermissionMode } from "../../../permissionModes.js";
-import type { CostBrief, WindowState } from "../../shared/ipc.js";
+import { PERMISSION_MODES, nextPermissionMode, type SelectablePermissionMode } from "../../../permissionModes.js";
+import type { CostBrief, PeriodCost, WindowState } from "../../shared/ipc.js";
 import { t } from "../messages.js";
 
 export interface StatusBarProps {
@@ -24,11 +24,39 @@ export function nextCycleMode(mode: PermissionMode): PermissionMode {
 
 const SELECTABLE_MODES = PERMISSION_MODES.filter((mode) => mode !== "bypass");
 
-/** 추정 금액 문구: "≈ $0.42", 음수면 "≈ -$1.00". 금액은 늘 추정이라 ≈를 붙인다 */
-export function formatApproxUsd(usd: number): string {
+const MODE_DESCRIPTION = {
+  default: "modeDescDefault",
+  acceptEdits: "modeDescAcceptEdits",
+  plan: "modeDescPlan",
+  auto: "modeDescAuto",
+  bypass: "modeDescBypass",
+} as const satisfies Record<SelectablePermissionMode, string>;
+
+/** 확정 금액 문구: "$0.42", 음수면 "-$1.00" */
+export function formatUsd(usd: number): string {
   const amount = Math.abs(usd).toFixed(2);
   const sign = usd < 0 && amount !== "0.00" ? "-" : "";
-  return `≈ ${sign}$${amount}`;
+  return `${sign}$${amount}`;
+}
+
+/** 추정 금액 문구: "≈ $0.42" */
+export function formatApproxUsd(usd: number): string {
+  return `≈ ${formatUsd(usd)}`;
+}
+
+/** 확정이 있고 추정이 없으면 기간 전체가 확정이다 */
+export function isFullyConfirmed(period: PeriodCost): boolean {
+  return period.confirmedUsd !== undefined && period.estimatedUsd === 0;
+}
+
+/** 기간 합계 한 값: 모두 확정이면 "$0.42", 추정이 섞였으면 "≈ $0.42" */
+export function formatPeriodTotal(period: PeriodCost): string {
+  return isFullyConfirmed(period) ? formatUsd(period.usd) : formatApproxUsd(period.usd);
+}
+
+/** 잔액 문구: 확정 금액을 반영했으면 ≈ 없이 */
+export function formatBalance(usd: number, confirmed: boolean): string {
+  return confirmed ? formatUsd(usd) : formatApproxUsd(usd);
 }
 
 type Menu = "mode" | "model" | undefined;
@@ -76,7 +104,10 @@ export function StatusBar({ state, cost, onOpenCost, onSetMode, onSetModel, list
       <span className="status-spacer" />
       <button type="button" className="status-cost" data-testid="status-cost" onClick={onOpenCost}
         {...(cost === undefined ? {} : {
-          title: t("statusCostTitle", { today: formatApproxUsd(cost.todayUsd), remaining: formatApproxUsd(cost.remainingUsd) }),
+          title: t("statusCostTitle", {
+            today: formatPeriodTotal(cost.today),
+            remaining: formatBalance(cost.remaining.usd, cost.remaining.confirmed),
+          }),
         })}>
         {formatApproxUsd(cost?.sessionUsd ?? 0)} ▸
       </button>
@@ -106,7 +137,7 @@ export function StatusBar({ state, cost, onOpenCost, onSetMode, onSetModel, list
               <li key={mode} role="none">
                 <button type="button" role="menuitem" onClick={() => { onSetMode(mode); setMenu(undefined); }}>
                   <span className="status-item-name">{mode}</span>
-                  <span className="status-item-desc">{PERMISSION_MODE_DESCRIPTIONS[mode]}</span>
+                  <span className="status-item-desc">{t(MODE_DESCRIPTION[mode])}</span>
                 </button>
               </li>
             ))}

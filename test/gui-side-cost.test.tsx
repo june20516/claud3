@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
-import { t } from "../src/gui/renderer/messages.js";
+import { setLanguage, t } from "../src/gui/renderer/messages.js";
 import { CostTab, formatTokens } from "../src/gui/renderer/side/CostTab.js";
 import { StartingCreditSheet, type SaveCreditResult } from "../src/gui/renderer/side/StartingCreditSheet.js";
 import { defaultPanels, type AppApi, type CostDetail, type MainToRenderer, type WindowState } from "../src/gui/shared/ipc.js";
+import { fakeManageApi } from "./fakeManageApi.js";
 import type { HarnessEvent } from "../src/harness/events.js";
 
 afterEach(cleanup);
@@ -21,22 +22,25 @@ function hhmm(iso: string): string {
 
 const detail = (over: Partial<CostDetail> = {}): CostDetail => ({
   sessionUsd: 0.42,
-  todayUsd: 3.1,
-  monthUsd: 12,
+  today: { usd: 3.1 },
+  month: { usd: 12 },
   startingCreditUsd: 100,
   remainingUsd: 81.2,
+  remainingConfirmed: false,
+  syncState: "disabled",
   startedOn: "2026-12-01",
   rows: [],
   readFailed: false,
   ...over,
 });
 
-type CostApi = Pick<AppApi, "costDetail" | "setStartingCredit">;
+type CostApi = Pick<AppApi, "costDetail" | "setStartingCredit" | "openManage">;
 
 function costApi(over: Partial<CostApi> = {}): CostApi {
   return {
     costDetail: vi.fn(async () => detail()),
     setStartingCredit: vi.fn(async () => ({ ok: true as const })),
+    openManage: vi.fn(async () => {}),
     ...over,
   };
 }
@@ -56,14 +60,64 @@ describe("formatTokens", () => {
 });
 
 describe("CostTab", () => {
-  it("열면 costDetail을 부르고 이 세션·오늘·이번 달 세 줄과 흐린 안내 줄을 보인다", async () => {
+  it("열면 costDetail을 부르고 이 세션·오늘·이번 달 세 줄을 보인다", async () => {
     const api = costApi();
     await renderTab(api);
     expect(api.costDetail).toHaveBeenCalledTimes(1);
     expect(screen.getByText("이 세션 ≈ $0.42")).toBeTruthy();
     expect(screen.getByText("오늘 ≈ $3.10")).toBeTruthy();
     expect(screen.getByText("이번 달 ≈ $12.00")).toBeTruthy();
-    expect(screen.getByText("확정 금액 맞추기는 다음 단계에서 설정과 함께 열려요")).toBeTruthy();
+  });
+
+  it("확정과 추정이 함께면 확정(기준 시각까지) + ≈, 추정이 0이면 $만, 세션은 늘 ≈", async () => {
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({
+      syncState: "ok",
+      today: { usd: 3.1, confirmedUsd: 3, estimatedUsd: 0.1, confirmedUntil: AT },
+      month: { usd: 12, confirmedUsd: 12, estimatedUsd: 0, confirmedUntil: AT },
+    })) }));
+    const date = new Date(AT);
+    const until = `${date.getMonth() + 1}/${date.getDate()} ${hhmm(AT)}`;
+    expect(screen.getByText(`오늘 확정 $3.00 (${until}까지) + ≈ $0.10`)).toBeTruthy();
+    expect(screen.getByText("이번 달 $12.00")).toBeTruthy();
+    expect(screen.getByText("이 세션 ≈ $0.42")).toBeTruthy();
+  });
+
+  it("기준 시각이 오늘이면 날짜 없이 시각만", async () => {
+    const now = new Date().toISOString();
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({
+      today: { usd: 1.5, confirmedUsd: 1, estimatedUsd: 0.5, confirmedUntil: now },
+    })) }));
+    expect(screen.getByText(`오늘 확정 $1.00 (${hhmm(now)}까지) + ≈ $0.50`)).toBeTruthy();
+  });
+
+  it("잔액에 확정을 반영했으면 ≈ 없이 보인다", async () => {
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({ remainingConfirmed: true })) }));
+    expect(screen.getByText("$81.20 남음 (시작 $100, 12월 1일부터)")).toBeTruthy();
+  });
+
+  it.each([
+    ["disabled", "확정 금액 동기화 · Admin 키 필요", "settings:keys"],
+    ["needsKeyChoice", "앱 키 선택 필요", "settings:keys"],
+    ["failed", "동기화 실패", "settings:cost"],
+  ] as const)("syncState %s면 안내와 설정 링크", async (syncState, notice, section) => {
+    const api = costApi({ costDetail: vi.fn(async () => detail({ syncState })) });
+    await renderTab(api);
+    expect(screen.getByText(notice)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "설정" }));
+    expect(api.openManage).toHaveBeenCalledWith(section);
+  });
+
+  it("설정 창을 열지 못하면 알린다", async () => {
+    const api = costApi({ openManage: vi.fn(async () => { throw new Error("x"); }) });
+    await renderTab(api);
+    expect(screen.queryByText("설정 창 열기 실패")).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "설정" })); });
+    expect(screen.getByText("설정 창 열기 실패")).toBeTruthy();
+  });
+
+  it("syncState ok면 동기화 안내가 없다", async () => {
+    await renderTab(costApi({ costDetail: vi.fn(async () => detail({ syncState: "ok" })) }));
+    expect(screen.queryByRole("button", { name: "설정" })).toBeNull();
   });
 
   it("잔액은 시작 금액·시작 날짜와 함께, 날짜가 없으면 시작 날짜 모름", async () => {
@@ -242,20 +296,32 @@ describe("StartingCreditSheet", () => {
     expect(screen.queryByText(t("creditInvalid"))).toBeNull();
   });
 
-  it("저장 실패면 시트 안에 이유를 보이고 닫지 않는다", async () => {
-    const props = sheet(vi.fn(async (_usd: number): Promise<SaveCreditResult> => ({ ok: false, message: "디스크가 가득 찼어요" })));
+  it("저장 실패면 시트 안에 사전 문구를 보이고 닫지 않는다", async () => {
+    const props = sheet(vi.fn(async (_usd: number): Promise<SaveCreditResult> => ({ ok: false, reason: "write" })));
     fireEvent.change(input(), { target: { value: "12.5" } });
     await act(async () => { fireEvent.click(save()); });
     expect(props.onSave).toHaveBeenCalledWith(12.5);
-    expect(screen.getByText(t("creditSaveFailed", { reason: "디스크가 가득 찼어요" }))).toBeTruthy();
+    expect(screen.getByText(t("creditSaveFailed"))).toBeTruthy();
     expect(props.onSaved).not.toHaveBeenCalled();
+  });
+
+  it("저장 실패 문구는 고른 언어를 따른다", async () => {
+    setLanguage("en");
+    try {
+      sheet(vi.fn(async (_usd: number): Promise<SaveCreditResult> => ({ ok: false, reason: "write" })));
+      fireEvent.change(input(), { target: { value: "1" } });
+      await act(async () => { fireEvent.click(save()); });
+      expect(screen.getByText("Couldn't save")).toBeTruthy();
+    } finally {
+      setLanguage("ko");
+    }
   });
 
   it("저장이 던져도 이유를 보인다", async () => {
     const props = sheet(vi.fn(async (_usd: number): Promise<SaveCreditResult> => { throw new Error("끊김"); }));
     fireEvent.change(input(), { target: { value: "1" } });
     await act(async () => { fireEvent.click(save()); });
-    expect(screen.getByText(t("creditSaveFailed", { reason: "끊김" }))).toBeTruthy();
+    expect(screen.getByText(t("creditSaveFailed"))).toBeTruthy();
     expect(props.onSaved).not.toHaveBeenCalled();
   });
 
@@ -338,6 +404,7 @@ function fakeApi(): FakeApi {
     retryGreeting: fn(undefined),
     prepareAttachment: fn({ ok: false, name: "", reason: "" }),
     attachmentThumb: fn(undefined),
+    ...fakeManageApi(),
     pathForFile: () => "",
   };
 }
@@ -379,16 +446,25 @@ describe("ChatWindow 비용", () => {
 
   it("cost:summary는 상태 줄과 요약 탭 비용 블록에 쓰인다", async () => {
     const api = await setupWindow();
-    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } });
+    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, today: { usd: 3.1 }, remaining: { usd: 81.2, confirmed: false } } });
     expect(screen.getByTestId("status-cost").textContent).toBe("≈ $0.42 ▸");
     expect(screen.getByTestId("status-cost").getAttribute("title")).toBe("오늘 ≈ $3.10 · 잔액 ≈ $81.20");
     expect(within(screen.getByTestId("summary-block-cost")).getByText("오늘 ≈ $3.10")).toBeTruthy();
   });
 
+  it("오늘이 모두 확정이면 요약 탭도 ≈ 없이 보인다", async () => {
+    const api = await setupWindow();
+    api.emit({
+      channel: "cost:summary",
+      cost: { sessionUsd: 0.42, today: { usd: 3.1, confirmedUsd: 3.1, estimatedUsd: 0 }, remaining: { usd: 81.2, confirmed: true } },
+    });
+    expect(within(screen.getByTestId("summary-block-cost")).getByText("오늘 $3.10")).toBeTruthy();
+  });
+
   it("conversation:reset이면 상태 줄 금액을 받기 전 모양으로 비우고, 열린 비용 탭은 다시 읽는다", async () => {
     const api = await setupWindow("cost");
     expect(api.costDetail).toHaveBeenCalledTimes(1);
-    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } });
+    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, today: { usd: 3.1 }, remaining: { usd: 81.2, confirmed: false } } });
     await act(async () => {});
     // 열린 탭은 cost:summary로 한 번 다시 읽었다
     expect(api.costDetail).toHaveBeenCalledTimes(2);
@@ -401,7 +477,7 @@ describe("ChatWindow 비용", () => {
   });
 
   it("비용 탭이 열려 있을 때만 cost:summary 뒤 costDetail을 다시 부른다", async () => {
-    const summary = { channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } } as const;
+    const summary = { channel: "cost:summary", cost: { sessionUsd: 0.42, today: { usd: 3.1 }, remaining: { usd: 81.2, confirmed: false } } } as const;
     const closed = await setupWindow("summary");
     closed.emit(summary);
     await act(async () => {});

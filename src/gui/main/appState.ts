@@ -1,13 +1,35 @@
 import { isRecord } from "../../harness/guards.js";
 import { readJsonFile, writeFileAtomic } from "../../harness/store/jsonFile.js";
-import { SIDE_TABS, defaultPanels, isFiniteNumber, isRatio, mergeSummaryBlocks, type MainToRenderer, type PanelsState } from "../shared/ipc.js";
+import {
+  MANAGE_SECTIONS,
+  SIDE_TABS,
+  defaultPanels,
+  isFiniteNumber,
+  isRatio,
+  mergeSummaryBlocks,
+  type MainToRenderer,
+  type ManageSection,
+  type PanelsState,
+} from "../shared/ipc.js";
+
+export interface Bounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 관리 창을 처음 열 때의 화면(spec 4.1) */
+export const DEFAULT_MANAGE_SECTION: ManageSection = "settings:keys";
 
 /** GUI만 쓰는 상태. 앱 설정 폴더의 `gui/state.json`에 저장한다(Electron을 모른다). */
 export interface AppState {
   recentProjects: { path: string; lastUsedAt: string; lastPersona?: string }[];
   lastPersona?: string;
   panels: PanelsState;
-  windowBounds?: { x: number; y: number; width: number; height: number };
+  windowBounds?: Bounds;
+  /** 관리 창의 마지막 화면과 창 크기 */
+  manage?: { section: ManageSection; bounds?: Bounds };
 }
 
 export const RECENT_PROJECT_LIMIT = 20;
@@ -57,19 +79,33 @@ export function parseAppState(raw: unknown, warn: (message: string) => void): Ap
     else if (portrait !== undefined) warn("초상화 위치가 맞지 않아 기본값을 씁니다");
   }
 
-  const bounds = raw.windowBounds;
-  if (
-    isRecord(bounds) &&
-    isFiniteNumber(bounds.x) &&
-    isFiniteNumber(bounds.y) &&
-    isFiniteNumber(bounds.width) &&
-    bounds.width > 0 &&
-    isFiniteNumber(bounds.height) &&
-    bounds.height > 0
-  ) {
-    state.windowBounds = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  const windowBounds = parseBounds(raw.windowBounds);
+  if (windowBounds !== undefined) state.windowBounds = windowBounds;
+
+  const { manage } = raw;
+  if (isRecord(manage)) {
+    const section = MANAGE_SECTIONS.find((known) => known === manage.section);
+    if (section === undefined) warn("관리 창 화면이 맞지 않아 기본값을 씁니다");
+    const bounds = parseBounds(manage.bounds);
+    state.manage = { section: section ?? DEFAULT_MANAGE_SECTION, ...(bounds === undefined ? {} : { bounds }) };
   }
   return state;
+}
+
+/** 폭·높이가 0보다 큰 창 크기. x·y는 음수도 받는다(왼쪽·위 화면) */
+function parseBounds(value: unknown): Bounds | undefined {
+  if (
+    isRecord(value) &&
+    isFiniteNumber(value.x) &&
+    isFiniteNumber(value.y) &&
+    isFiniteNumber(value.width) &&
+    value.width > 0 &&
+    isFiniteNumber(value.height) &&
+    value.height > 0
+  ) {
+    return { x: value.x, y: value.y, width: value.width, height: value.height };
+  }
+  return undefined;
 }
 
 export function createAppStateStore(params: { file: string; onWarning: (message: string) => void }): {
@@ -128,4 +164,9 @@ export function touchRecentProject(state: AppState, path: string, persona: strin
     recentProjects: [entry, ...others].slice(0, RECENT_PROJECT_LIMIT),
     lastPersona: persona,
   };
+}
+
+/** 관리 창 크기·위치를 남긴다. 처음이면 화면은 기본 화면 */
+export function withManageBounds(state: AppState, bounds: Bounds): AppState {
+  return { ...state, manage: { section: state.manage?.section ?? DEFAULT_MANAGE_SECTION, bounds } };
 }

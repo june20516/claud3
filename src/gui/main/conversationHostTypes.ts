@@ -11,6 +11,7 @@ import type { WorkspaceInfo } from "../../workspaceInfo.js";
 import type { CarryState, CostBrief, MainToRenderer } from "../shared/ipc.js";
 import type { AttachmentStore } from "./attachments.js";
 import type { PersonaCreator } from "./personaCreate.js";
+import type { UiSettings } from "./uiSettings.js";
 
 export interface ConversationHostDeps {
   windowId: number;
@@ -25,7 +26,8 @@ export interface ConversationHostDeps {
   readWorkspace(): Promise<WorkspaceInfo>;
   /** 파일 접근의 루트와 같은 프로젝트 루트(findProjectRoot). 화면의 파일 트리·상대 경로 기준 */
   projectRoot(): Promise<string>;
-  showThinking(): boolean;
+  /** 화면 설정(혼잣말·언어·단축키). main이 저장된 설정으로 만든다(`uiSettings`) */
+  settings(): UiSettings;
   /** 창의 이어가기 흐름 상태. 화면을 다시 불러오면 실패 시트·진행 표시를 다시 그리게 보낸다 */
   carryState(): CarryState;
   /** 세션을 바꾸는 명령·시트 동작은 창 쪽이 처리한다 */

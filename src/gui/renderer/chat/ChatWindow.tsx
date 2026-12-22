@@ -13,13 +13,14 @@ import {
   type UiOpenTarget,
   type WindowState,
 } from "../../shared/ipc.js";
+import { effectiveShortcuts, matchesKey } from "../../shared/shortcuts.js";
 import { kindOfPermission, reduceRequests, type PendingRequest } from "../cards/queue.js";
 import { PermissionCard } from "../cards/PermissionCard.js";
 import { PlanCard } from "../cards/PlanCard.js";
 import { QuestionCard } from "../cards/QuestionCard.js";
 import { InputBox } from "../input/InputBox.js";
 import { SLASH_COMMANDS } from "../input/slash.js";
-import { t } from "../messages.js";
+import { setLanguage, t, useLanguage } from "../messages.js";
 import { CarryFailedSheet } from "../sheets/CarryFailedSheet.js";
 import { CompactPopover } from "../sheets/CompactPopover.js";
 import { ConfirmStop } from "../sheets/ConfirmStop.js";
@@ -45,7 +46,7 @@ import { PersonaPanel } from "./PersonaPanel.js";
 import { initialChatState, reduceChat, type ChatAction, type ChatItem, type ChatState } from "./state.js";
 import { nextCycleMode, StatusBar } from "./StatusBar.js";
 
-/** 키를 받은 요소가 이 안이면 그 요소가 Esc·⇧Tab을 처리한다(창 전역 키와 이중 처리하지 않게) */
+/** 키를 받은 요소가 이 안이면 그 요소가 Esc·권한 모드 키를 처리한다(창 전역 키와 이중 처리하지 않게) */
 const OWN_KEYS_SELECTOR = ".sheet, .popover, .card, .find-bar, .status-bar";
 
 type SheetTarget = "persona" | "sessions";
@@ -138,10 +139,13 @@ function FindBar(props: {
 
 /** 대화 창: 메뉴 줄, 인격 패널, 대화·카드·입력창, 상태 줄을 조립하고 main과 메시지를 주고받는다 */
 export function ChatWindow({ api }: { api: AppApi }) {
+  useLanguage();
   const [chat, dispatchChat] = useReducer(chatReducer, undefined, initialChatState);
   const [windowState, setWindowState] = useState<WindowState | undefined>(undefined);
   const [display, setDisplay] = useState<PersonaDisplay | undefined>(undefined);
   const [showThinking, setShowThinking] = useState(true);
+  /** main의 `settings:changed`가 알려 주기 전에는 기본 단축키 */
+  const [shortcuts, setShortcuts] = useState(() => effectiveShortcuts());
   const [requests, setRequests] = useState<PendingRequest[]>([]);
   const [queued, setQueued] = useState<Queued | undefined>(undefined);
   /** 멈춤 확인으로 거둔 대기 말. 입력창이 쓰던 글 뒤에 되살린다 */
@@ -460,6 +464,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
         return;
       case "settings:changed":
         setShowThinking(message.settings.showThinking);
+        setLanguage(message.settings.language);
+        setShortcuts(message.settings.shortcuts);
         return;
       case "ui:open":
         uiOpen(message.target);
@@ -512,7 +518,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
     }
   };
 
-  /** 창 전역 키: Esc 중단(카드·시트가 없을 때), ⇧Tab 권한 모드 순환 */
+  /** 창 전역 키: Esc 중단(카드·시트가 없을 때), 설정한 키(기본 ⇧Tab)로 권한 모드 순환 */
   const onWindowKey = (event: KeyboardEvent): void => {
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     if (event.target instanceof Element && event.target.closest(OWN_KEYS_SELECTOR) !== null) return;
@@ -529,7 +535,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
       api.interrupt().catch(warn);
       return;
     }
-    if (event.key === "Tab" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (matchesKey(shortcuts.cyclePermissionMode, event)) {
       event.preventDefault();
       if (windowState !== undefined) api.setMode(nextCycleMode(windowState.mode)).catch(warn);
     }

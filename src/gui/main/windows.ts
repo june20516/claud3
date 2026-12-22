@@ -2,16 +2,14 @@
 import { BrowserWindow, shell } from "electron";
 import { join } from "node:path";
 import type { AppState } from "./appState.js";
-import { createReloadLimiter } from "./windowPolicy.js";
+import { createReloadLimiter, windowSize, type AppWindowKind } from "./windowPolicy.js";
 
-export type AppWindowKind = "start" | "chat";
+export type { AppWindowKind } from "./windowPolicy.js";
 
 /** 개발 서버 주소(electron-vite dev가 localhost로 넘겨 줌) */
 const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
 export const isDev = devServerUrl !== undefined;
 
-const DEFAULT_CHAT_SIZE = { width: 1100, height: 760 };
-const START_SIZE = { width: 720, height: 560 };
 /** 화면이 1분에 3번 넘게 죽으면 다시 불러오지 않는다 */
 const RELOAD_LIMIT = { max: 3, windowMs: 60_000 };
 
@@ -26,18 +24,17 @@ function openExternalIfWeb(url: string): void {
 export interface AppWindowOptions {
   kind: AppWindowKind;
   title: string;
-  /** 대화 창만 쓴다. 마지막으로 저장한 크기·위치 */
+  /** 대화·관리 창만 쓴다. 마지막으로 저장한 크기·위치 */
   bounds?: AppState["windowBounds"];
-  /** 대화 창의 크기·위치가 바뀌었다(움직임·크기 조절을 마쳤을 때, 닫기 직전) */
+  /** 대화·관리 창의 크기·위치가 바뀌었다(움직임·크기 조절을 마쳤을 때, 닫기 직전) */
   onBoundsChanged?: (bounds: NonNullable<AppState["windowBounds"]>) => void;
   /** 화면이 짧은 시간에 너무 자주 죽어 다시 불러오기를 멈췄다 */
   onReloadGaveUp?: () => void;
 }
 
 export function createAppWindow(options: AppWindowOptions): BrowserWindow {
-  const size = options.kind === "start" ? START_SIZE : (options.bounds ?? DEFAULT_CHAT_SIZE);
   const window = new BrowserWindow({
-    ...size,
+    ...windowSize(options.kind, options.bounds),
     title: options.title,
     show: false,
     webPreferences: {

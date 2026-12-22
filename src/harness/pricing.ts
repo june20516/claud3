@@ -20,6 +20,12 @@ export const DEFAULT_PRICE_TABLE: PriceTable = {
   "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
 };
 
+/** 기본 가격표의 복사본에 사용자가 고친 가격을 덮은 새 표 */
+export function resolvePriceTable(overrides: Record<string, ModelPrice> = {}): PriceTable {
+  const entries = Object.entries({ ...DEFAULT_PRICE_TABLE, ...overrides });
+  return Object.fromEntries(entries.map(([model, price]) => [model, { ...price }]));
+}
+
 /** 키 바로 뒤 글자가 숫자면 다른 모델(`claude-opus-5-50`)이라 접두어로 보지 않는다 */
 function isPrefixOfModel(key: string, model: string): boolean {
   return model.startsWith(key) && !/\d/.test(model.charAt(key.length));
@@ -89,15 +95,25 @@ export function estimateCostUsd(model: string, usage: TokenUsage, table: PriceTa
 }
 
 /** 모델마다 그 모델 가격으로 토큰 비용을 내고, 웹 검색 요청 비용을 더한다. 어림 이유는 maxPrice가 family보다 우선 */
-export function estimateModelUsageCost(usageByModel: UsageByModel, table: PriceTable = DEFAULT_PRICE_TABLE): CostEstimate {
+export function estimateModelUsageCostByModel(
+  usageByModel: UsageByModel,
+  table: PriceTable = DEFAULT_PRICE_TABLE,
+): CostEstimate & { byModel: Record<string, number> } {
   let usd = 0;
   let approx: CostApprox | undefined;
+  const byModel: Record<string, number> = {};
   for (const [model, usage] of Object.entries(usageByModel)) {
     const cost = estimateCost(model, usage, table);
-    usd += cost.usd + usage.webSearchRequests * WEB_SEARCH_USD_PER_REQUEST;
+    byModel[model] = cost.usd + usage.webSearchRequests * WEB_SEARCH_USD_PER_REQUEST;
+    usd += byModel[model];
     if (cost.approx === "maxPrice" || (cost.approx === "family" && approx === undefined)) approx = cost.approx;
   }
-  return approx === undefined ? { usd } : { usd, approx };
+  return approx === undefined ? { usd, byModel } : { usd, approx, byModel };
+}
+
+export function estimateModelUsageCost(usageByModel: UsageByModel, table: PriceTable = DEFAULT_PRICE_TABLE): CostEstimate {
+  const { byModel: _byModel, ...estimate } = estimateModelUsageCostByModel(usageByModel, table);
+  return estimate;
 }
 
 export function estimateModelUsageCostUsd(usageByModel: UsageByModel, table: PriceTable = DEFAULT_PRICE_TABLE): number {

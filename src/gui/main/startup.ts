@@ -3,10 +3,15 @@ import { MissingApiKeyError } from "../../auth.js";
 import type { UserConfig, UserConfigResult } from "../../userConfig.js";
 import type { ScreenErrorKind } from "../shared/ipc.js";
 
+/** 공용 기능에 넘기는 키 읽기. 시작 때 읽은 값이 아니라 부를 때마다 키체인을 읽는 함수다 */
+export interface StartupKeys {
+  api(): Promise<string>;
+}
+
 export interface StartupSteps<T> {
   readApiKey(): Promise<string>;
   readUserConfig(): Promise<UserConfigResult>;
-  create(apiKey: string, config: UserConfig): T;
+  create(keys: StartupKeys, config: UserConfig): T;
 }
 
 export type StartupResult<T> =
@@ -21,9 +26,9 @@ function errorText(error: unknown): string {
 
 /** 어느 단계가 던져도 오류 문구로 돌려준다(시작 창이 loading에 머물지 않게). 키는 문구에 넣지 않는다 */
 export async function loadAppServicesSteps<T>(steps: StartupSteps<T>): Promise<StartupResult<T>> {
-  let apiKey: string;
+  // 시작 때는 키가 있는지만 확인한다. 공용 기능은 쓸 때 다시 읽는다(관리 창에서 바꾼 키를 쓰기 위해)
   try {
-    apiKey = await steps.readApiKey();
+    await steps.readApiKey();
   } catch (error) {
     // 키가 없을 때만 시작 창이 키체인 등록 안내를 보인다
     if (error instanceof MissingApiKeyError) return { ok: false, message: error.message, kind: "apiKey" };
@@ -31,7 +36,7 @@ export async function loadAppServicesSteps<T>(steps: StartupSteps<T>): Promise<S
   }
   try {
     const { config, warnings } = await steps.readUserConfig();
-    return { ok: true, services: steps.create(apiKey, config), config, warnings };
+    return { ok: true, services: steps.create({ api: () => steps.readApiKey() }, config), config, warnings };
   } catch (error) {
     return { ok: false, message: `${START_FAILED_PREFIX}: ${errorText(error)}` };
   }

@@ -8,8 +8,10 @@ import {
   mergeSummaryBlocks,
   type AppApi,
   type MainToRenderer,
+  type ManageState,
   type WindowState,
 } from "../src/gui/shared/ipc.js";
+import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
 import { productName } from "../src/gui/shared/product.js";
 
 type InvokeName = keyof Omit<AppApi, "on" | "pathForFile">;
@@ -22,6 +24,19 @@ const state: WindowState = {
   mode: "default", phase: "chat", migrating: false, busy: false,
 };
 
+const manageState: ManageState = {
+  section: "settings:keys",
+  keys: { api: { registered: true, changedOn: "2026-12-22", check: "ok" }, admin: { registered: false } },
+  general: { permissionMode: "default", showThinking: true, theme: "system", uiLanguage: "system", rulebookNames: ["AGENTS.md"], holidays: [] },
+  prices: [{ model: "claude-haiku-5-5", price: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, isDefault: true }],
+  startingCredit: { usd: 10 },
+  sync: { state: "disabled" },
+  shortcuts: [{ action: "find", key: "CmdOrCtrl+F", defaultKey: "CmdOrCtrl+F", fixed: false }],
+  importPending: 0,
+};
+
+const settings = { showThinking: true, language: "ko" as const, shortcuts: effectiveShortcuts() };
+
 const samples: MainToRenderer[] = [
   { channel: "session:event", event: { type: "notice", text: "hi" } as never },
   { channel: "persona:display", display: state.persona },
@@ -31,12 +46,14 @@ const samples: MainToRenderer[] = [
   { channel: "request:cancel", id: 1 },
   { channel: "command:print", text: "t" },
   { channel: "window:state", state },
-  { channel: "settings:changed", settings: { showThinking: true } },
+  { channel: "settings:changed", settings },
+  { channel: "manage:state", state: manageState },
+  { channel: "manage:navigate", section: "settings:cost" },
   { channel: "ui:open", target: "find" },
   { channel: "find:result", matches: 3, active: 1 },
   { channel: "panels:state", panels: defaultPanels() },
   { channel: "tool:created", toolUseId: "t1" },
-  { channel: "cost:summary", cost: { sessionUsd: 0.1, todayUsd: 0.2, remainingUsd: 9 } },
+  { channel: "cost:summary", cost: { sessionUsd: 0.1, today: { usd: 0.2 }, remaining: { usd: 9, confirmed: false } } },
   { channel: "conversation:reset" },
   { channel: "conversation:resent", items: [{ text: "a" }, { text: "", images: ["/a.png"], imageIds: ["id1"] }] },
   { channel: "carry:state", state: { phase: "idle" } },
@@ -59,6 +76,9 @@ describe("IPC 계약", () => {
       "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
       "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment",
       "attachmentThumb",
+      "openManage", "manageState", "setManageSection", "saveKey", "deleteKey", "checkKey", "setGeneral",
+      "setPrice", "resetPrices", "syncCost", "listAppKeys", "setAppKeyId", "setShortcut", "forceShortcut",
+      "resetShortcuts", "setRecordingShortcut",
     ];
     expect([...INVOKE_CHANNELS].sort()).toEqual([...expected].sort());
     expect(new Set(INVOKE_CHANNELS).size).toBe(INVOKE_CHANNELS.length);
@@ -83,10 +103,46 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "panels:state", panels: { ...defaultPanels(), sideTab: "nope" } })).toBe(false);
     expect(isMainToRenderer({ channel: "tool:created" })).toBe(false);
     expect(isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1 } })).toBe(false);
+    expect(isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1, todayUsd: 2, remainingUsd: 3 } })).toBe(false);
+    expect(
+      isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1, today: { usd: 2 }, remaining: { usd: 3 } } }),
+    ).toBe(false);
+    const summary = (today: Record<string, unknown>) =>
+      isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1, today, remaining: { usd: 3, confirmed: true } } });
+    expect(summary({ usd: 2, confirmedUsd: 1, estimatedUsd: 1, confirmedUntil: "2026-12-22T09:00:00.000Z" })).toBe(true);
+    expect(summary({ usd: 2, confirmedUsd: "1" })).toBe(false);
+    expect(summary({ usd: 2, estimatedUsd: null })).toBe(false);
+    expect(summary({ usd: 2, confirmedUntil: 5 })).toBe(false);
     expect(isMainToRenderer({ channel: "ui:open", target: "toggleSidePanel" })).toBe(true);
     expect(isMainToRenderer(null)).toBe(false);
     expect(isMainToRenderer("window:state")).toBe(false);
     for (const sample of samples) expect(isMainToRenderer(sample)).toBe(true);
+  });
+
+  it("isMainToRenderer는 settings:changed의 새 모양만 받는다", () => {
+    const changed = (value: unknown): boolean => isMainToRenderer({ channel: "settings:changed", settings: value });
+    expect(changed({ ...settings, language: "en" })).toBe(true);
+    expect(changed({ showThinking: true })).toBe(false);
+    expect(changed({ ...settings, language: "system" })).toBe(false);
+    expect(changed({ ...settings, shortcuts: {} })).toBe(false);
+    expect(changed({ ...settings, shortcuts: { ...settings.shortcuts, find: 1 } })).toBe(false);
+  });
+
+  it("isMainToRenderer는 manage:state의 필수 필드를 본다", () => {
+    const manage = (value: unknown): boolean => isMainToRenderer({ channel: "manage:state", state: value });
+    expect(manage(manageState)).toBe(true);
+    expect(manage(undefined)).toBe(false);
+    expect(manage({ ...manageState, section: "settings:nope" })).toBe(false);
+    for (const key of ["keys", "general", "prices", "startingCredit", "sync", "shortcuts", "importPending"]) {
+      expect(manage({ ...manageState, [key]: undefined })).toBe(false);
+    }
+  });
+
+  it("isMainToRenderer는 manage:navigate의 화면 이름을 본다", () => {
+    const navigate = (value: unknown): boolean => isMainToRenderer({ channel: "manage:navigate", section: value });
+    expect(navigate("settings:keys")).toBe(true);
+    expect(navigate("settings:nope")).toBe(false);
+    expect(navigate(undefined)).toBe(false);
   });
 
   it("isMainToRenderer는 carry 메시지의 phase별 필수 필드를 본다", () => {
@@ -204,6 +260,22 @@ describe("preload", () => {
       retryGreeting: [],
       prepareAttachment: [{ name: "a.png", bytes: new Uint8Array([1]) }],
       attachmentThumb: ["/c/a.png"],
+      openManage: ["settings:cost"],
+      manageState: [],
+      setManageSection: ["persona"],
+      saveKey: ["api", "값"],
+      deleteKey: ["admin"],
+      checkKey: ["api"],
+      setGeneral: [{ showThinking: false }],
+      setPrice: ["claude-haiku-5-5", null],
+      resetPrices: [],
+      syncCost: [],
+      listAppKeys: [],
+      setAppKeyId: ["apikey_1"],
+      setShortcut: ["find", null],
+      forceShortcut: ["find", "CmdOrCtrl+J"],
+      resetShortcuts: [],
+      setRecordingShortcut: [true],
     };
     expect(Object.keys(table).sort()).toEqual([...INVOKE_CHANNELS].sort());
     for (const name of INVOKE_CHANNELS) {

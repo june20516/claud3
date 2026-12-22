@@ -34,6 +34,14 @@ export interface ModelClient {
   structured(request: StructuredRequest): Promise<StructuredResult>;
 }
 
+/** API 키를 읽지 못해 요청을 보내지 못했다. 보내지 않았으니 비용이 없다(기록 래퍼가 적지 않는다). 원래 오류는 `cause` */
+export class ModelKeyUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "ModelKeyUnavailableError";
+  }
+}
+
 /** 모델 호출이 결과를 못 냈을 때. 실패한 호출도 비용이 들므로 함께 담는다. */
 export class ModelCallError extends Error {
   constructor(

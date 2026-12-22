@@ -1,11 +1,13 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { KeyKind } from "../auth.js";
 import type { MigrationProgress } from "../commands.js";
-import { resolveHarnessConfig, type ResolvedHarnessConfig } from "../harness/config/resolve.js";
+import { resolveHarnessConfig, type HarnessUserConfig, type ResolvedHarnessConfig } from "../harness/config/resolve.js";
 import { allSources } from "../harness/import/sources/index.js";
 import { createRecordingModelClient } from "./recordingModelClient.js";
 import type { ModelClient } from "../harness/model/client.js";
 import { createAnthropicModelClient } from "../harness/model/anthropic.js";
+import { resolvePriceTable, type PriceTable } from "../harness/pricing.js";
 import { MIGRATE_FAILED_PREFIX, migrateSdkSessions, type MigrateResult } from "../harness/record/migrate.js";
 import { createRecordStore, type RecordStore } from "../harness/record/store.js";
 import type { Runner } from "../harness/runner.js";
@@ -17,7 +19,7 @@ import { createChatSdkRunner, createResearchSdkRunner } from "../runner/claudeSd
 import { createNoticeChannel, type NoticeChannel } from "../ui/notices.js";
 import { configDir as defaultConfigDir } from "../usageStore.js";
 import { recordCall, type UsageCall } from "../usageLog.js";
-import { userConfigAppSettings, type UserConfig } from "../userConfig.js";
+import { readUserConfig, userConfigAppSettings, type UserConfig, type UserConfigResult } from "../userConfig.js";
 
 export interface MigrationStatus extends MigrationProgress {
   done: Promise<void>;
@@ -64,8 +66,12 @@ export async function waitForMigrationBeforeExit(migration: MigrationProgress, p
 }
 
 export interface AppServicesOptions {
-  apiKey: string;
+  /** 키체인에서 API 키를 읽는다. 공용 기능이 기억해 두고 `keys.invalidate("api")` 뒤에 다시 부른다 */
+  apiKey: () => Promise<string>;
+  /** 시작 때 읽은 앱 설정. `reloadUserConfig`가 바꾼다 */
   userConfig: UserConfig;
+  /** 테스트용. 없으면 `configDir`의 `config.json`을 읽는다 */
+  readUserConfig?: () => Promise<UserConfigResult>;
   onWarning: (message: string) => void;
   homeDir?: string;
   configDir?: string;
@@ -76,9 +82,21 @@ export interface AppServicesOptions {
   modelClient?: ModelClient;
 }
 
+/** 키체인 키. 읽은 값을 기억하고, 관리 창에서 키를 바꾸면 `invalidate`로 지운다 */
+export interface AppKeys {
+  api(): Promise<string>;
+  invalidate(kind: KeyKind): void;
+}
+
 /** 프로세스당 한 번 만드는 공용 기능. 대화(창)마다 `openConversation`이 이것을 함께 쓴다. */
 export interface AppServices {
-  userConfig: UserConfig;
+  /** 지금의 앱 설정. 부를 때마다 읽어 관리 창에서 바꾼 값이 다음 연결부터 쓰이게 한다 */
+  userConfig(): UserConfig;
+  /** `config.json`을 다시 읽는다. 읽기 경고는 같은 문구 한 번(`configWarning`), 파일이 깨졌으면 들고 있던 값을 둔다 */
+  reloadUserConfig(): Promise<void>;
+  /** 기본 가격표에 앱 설정 `prices`를 덮은 표 */
+  priceTable(): PriceTable;
+  keys: AppKeys;
   harnessStore: HarnessStore;
   records: RecordStore;
   /** 호출마다 사용량을 기록하는 모델 클라이언트. 세션 id는 늦게 읽는다(인격이 세션보다 먼저 열린다) */
@@ -100,19 +118,46 @@ export interface AppServices {
   researchRunner(): Runner;
 }
 
+/**
+ * 읽은 키를 종류별로 기억한다. 읽기가 실패하면 기억하지 않아 다음 호출에서 다시 읽는다.
+ * 공용 기능이 읽는 키는 API 키뿐이다(Admin 키는 비용 동기화가 따로 읽는다)
+ */
+function createKeyCache(readApiKey: () => Promise<string>): AppKeys {
+  const cache = new Map<KeyKind, Promise<string>>();
+  return {
+    api() {
+      const cached = cache.get("api");
+      if (cached !== undefined) return cached;
+      const reading = readApiKey();
+      cache.set("api", reading);
+      reading.catch(() => {
+        if (cache.get("api") === reading) cache.delete("api");
+      });
+      return reading;
+    },
+    invalidate(kind) {
+      cache.delete(kind);
+    },
+  };
+}
+
 export function createAppServices(options: AppServicesOptions): AppServices {
-  const { apiKey, userConfig, onWarning } = options;
+  const { onWarning } = options;
   const homeDir = options.homeDir ?? homedir();
   const configDir = options.configDir ?? defaultConfigDir();
+  let userConfig = options.userConfig;
+  const readConfig = options.readUserConfig ?? (() => readUserConfig(configDir));
+  const keys = createKeyCache(options.apiKey);
+  const priceTable = (): PriceTable => resolvePriceTable(userConfig.prices);
   // 구성 경고는 세션 연결과 /permissions가 같은 거르기를 써서 같은 문구를 한 번만 낸다.
   const configWarning = createOnceWarning(onWarning);
   // 하네스 공통 저장소. 연결마다 구성을 다시 읽고(캐시하지 않음), "항상 허용" 규칙을 저장한다.
   const harnessStore = createHarnessStore({ configDir, onWarning });
-  // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다.
-  const innerModelClient = options.modelClient ?? createAnthropicModelClient({ apiKey });
+  // 인격 기능의 짧은 구조화 호출은 SDK 하위 프로세스 없이 Anthropic API를 직접 부른다. 키·가격표는 부를 때마다 읽는다.
+  const innerModelClient = options.modelClient ?? createAnthropicModelClient({ apiKey: keys.api, priceTable });
   const recordUsage = (call: UsageCall): Promise<void> => recordCall(call, configDir, onWarning);
   const modelClientFor = (sessionId: () => string | undefined): ModelClient =>
-    createRecordingModelClient(innerModelClient, { sessionId, record: recordUsage });
+    createRecordingModelClient(innerModelClient, { sessionId, record: recordUsage, priceTable });
   const records = createRecordStore({ configDir, onWarning });
   // 옮기기 경고는 끝난 뒤 한 줄로 화면에 보낸다. 화면이 닫힌 뒤면 종료 때 터미널에 낸다.
   const notices = createNoticeChannel();
@@ -127,19 +172,30 @@ export function createAppServices(options: AppServicesOptions): AppServices {
       }),
     (line) => notices.publish(line),
   );
-  const rulebookConfig = userConfig.rulebookNames === undefined ? {} : { rulebookNames: userConfig.rulebookNames };
+  // 룰북 이름은 연결마다 그때의 앱 설정에서 읽는다.
+  const rulebookConfig = (): HarnessUserConfig =>
+    userConfig.rulebookNames === undefined ? {} : { rulebookNames: userConfig.rulebookNames };
   // 어댑터·가져오기 경고는 알림 채널로 화면에 보낸다.
   const publishNotice = (line: string): void => notices.publish(line);
-  // 시스템 프롬프트·훅·하네스 도구·모델·권한 모드는 하네스 구성으로 실행기가 정한다. API 키는 env로만 넘긴다.
+  // 시스템 프롬프트·훅·하네스 도구·모델·권한 모드는 하네스 구성으로 실행기가 정한다. API 키는 연결마다 읽어 env로만 넘긴다.
   const executable = options.claudeExecutablePath === undefined ? {} : { claudeExecutablePath: options.claudeExecutablePath };
   const runners = options.runners ?? {
-    chat: () => createChatSdkRunner({ apiKey, ...executable }),
+    chat: () => createChatSdkRunner({ apiKey: keys.api, ...executable }),
     // 인격 조사 세션은 사용자 설정·인격 훅과 섞이지 않게 기본 옵션만 쓴다.
-    research: () => createResearchSdkRunner({ apiKey, ...executable }),
+    research: () => createResearchSdkRunner({ apiKey: keys.api, ...executable }),
   };
 
   return {
-    userConfig,
+    userConfig: () => userConfig,
+    async reloadUserConfig() {
+      const result = await readConfig();
+      // 깨진 파일은 빈 설정으로 읽힌다. 그 값으로 바꾸면 관리 창이 쓰기를 거절하기 전까지 모든 설정이 기본값이 된다
+      if (!result.broken) userConfig = result.config;
+      // 관리 창은 저장 한 번에 두 번 다시 읽는다. 같은 경고를 거듭 내지 않는다
+      for (const warning of result.warnings) configWarning(warning);
+    },
+    priceTable,
+    keys,
     harnessStore,
     records,
     modelClientFor,
@@ -151,7 +207,7 @@ export function createAppServices(options: AppServicesOptions): AppServices {
     configDir,
     homeDir,
     resolveConfig: (cwd) => (configOnWarning) =>
-      resolveHarnessConfig({ store: harnessStore, cwd, homeDir, userConfig: rulebookConfig, onWarning: configOnWarning }),
+      resolveHarnessConfig({ store: harnessStore, cwd, homeDir, userConfig: rulebookConfig(), onWarning: configOnWarning }),
     importDeps: (cwd) => ({
       store: harnessStore,
       sources: allSources({ homeDir, env: process.env, onWarning: publishNotice }),

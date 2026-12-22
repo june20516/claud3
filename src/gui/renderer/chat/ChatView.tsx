@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { PersonaDisplay } from "../../../persona/display.js";
-import { t } from "../messages.js";
+import { t, uiText } from "../messages.js";
 import { personaColorStyle } from "../personaColor.js";
 import { CarryCard } from "./CarryCard.js";
 import { Message, type LoadThumb } from "./Message.js";
@@ -99,7 +99,7 @@ function Item({ item, showThinking, persona, onRetry, onRetryGreeting, loadThumb
     case "warning":
       return (
         <div className="chat-warning" role="alert">
-          <span>{item.text}</span>
+          <span>{uiText(item.text)}</span>
           {(item.retryText !== undefined || item.retryImageIds !== undefined) && (
             <button type="button" onClick={() => onRetry(item.retryText ?? "", item.retryImageIds ?? [])}>{t("retrySend")}</button>
           )}
@@ -109,7 +109,7 @@ function Item({ item, showThinking, persona, onRetry, onRetryGreeting, loadThumb
     case "print":
       return <pre className="chat-print">{item.text}</pre>;
     case "notice":
-      return <div className={`chat-notice ${item.level}`}>{item.text}</div>;
+      return <div className={`chat-notice ${item.level}`}>{uiText(item.text)}</div>;
     case "questionCancelled":
       return <div className="chat-notice info">{t("questionCancelled")}</div>;
     case "historyDivider":

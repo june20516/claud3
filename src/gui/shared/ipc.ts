@@ -1,10 +1,14 @@
 // main ↔ 화면 메시지 계약 (I/O 없음). 화면이 import하므로 하네스 모듈은 타입으로만 가져온다.
+import type { KeyKind } from "../../auth.js";
 import type { HarnessEvent, PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, PermissionRequest, UserQuestionAnswers, UserQuestionRequest } from "../../harness/prompts.js";
 import type { ModelOption } from "../../harness/runner.js";
 import type { PersonaDisplay } from "../../persona/display.js";
-import type { CostApprox } from "../../harness/pricing.js";
+import type { CostApprox, ModelPrice } from "../../harness/pricing.js";
+import type { SelectablePermissionMode } from "../../permissionModes.js";
+import type { GuiTheme, UiLanguage } from "../../userConfig.js";
 import { isRecord } from "../../harness/guards.js";
+import { SHORTCUT_ACTIONS, type ShortcutAction } from "./shortcuts.js";
 
 export type PermissionCardRequest = Omit<PermissionRequest, "signal">;
 export type QuestionSource = "ask_user" | "command" | "startup";
@@ -143,8 +147,14 @@ export function defaultPanels(): PanelsState {
 
 export const DEFAULT_PANELS: PanelsState = defaultPanels();
 
+/** 시작 잔액 바꾸기 결과. 실패는 코드만 담고 화면이 사전 문구로 보인다 */
+export type SetStartingCreditResult = { ok: true } | { ok: false; reason: "write" };
+
 /** 시작 잔액 상한(달러). 화면의 시트와 main의 인자 검사(`setStartingCredit`)가 함께 쓴다 */
 export const CREDIT_MAX_USD = 1_000_000;
+
+/** 가격표에 둘 수 있는 모델 이름. 화면의 모델 추가와 main의 인자 검사(`setPrice`)가 함께 쓴다 */
+export const MODEL_NAME_PATTERN = /^[a-z0-9.-]{1,100}$/;
 
 /** 저장된 요약 블록을 정리한다: 모르는 id·중복은 버리고 빠진 id는 기본 순서대로 끝에 붙인다 */
 export function mergeSummaryBlocks(saved: unknown): SummaryBlockState[] {
@@ -194,12 +204,29 @@ export interface CostRow {
   persona?: { count: number; usd: number; byPurpose: { purpose: string; count: number; usd: number }[] };
 }
 
+/** 기간 금액(spec D8). 확정이 없으면 `usd`(추정)만 */
+export interface PeriodCost {
+  usd: number;
+  confirmedUsd?: number;
+  /** 확정 기준 시각(`data_refreshed_at`을 UTC 정각으로 내린 ISO 시각) */
+  confirmedUntil?: string;
+  estimatedUsd?: number;
+}
+
+/** 확정 금액 동기화 상태를 비용 패널에 보일 만큼 줄인 값 */
+export type CostSyncState = "disabled" | "needsKeyChoice" | "ok" | "failed";
+
 export interface CostDetail {
+  /** 늘 추정(spec D9) */
   sessionUsd: number;
-  todayUsd: number;
-  monthUsd: number;
+  today: PeriodCost;
+  month: PeriodCost;
   startingCreditUsd: number;
   remainingUsd: number;
+  /** 잔액에서 뺀 사용분이 모두 확정분인지(spec D23). 추정이 섞이면 거짓 */
+  remainingConfirmed: boolean;
+  confirmedUntil?: string;
+  syncState: CostSyncState;
   startedOn?: string;
   rows: CostRow[];
   readFailed: boolean;
@@ -207,9 +234,93 @@ export interface CostDetail {
 
 export interface CostBrief {
   sessionUsd: number;
-  todayUsd: number;
-  remainingUsd: number;
+  today: PeriodCost;
+  remaining: { usd: number; confirmed: boolean };
 }
+
+/** 동기화 실패 이유. 화면이 사전으로 문구를 고른다 */
+export type CostSyncErrorCode = "auth" | "network" | "format" | "write";
+
+/** 확정 금액 동기화 상태(spec 4.3). Admin 키가 없으면 disabled, 앱 키 id를 못 정하면 needsKeyChoice */
+export type CostSyncStatus =
+  | { state: "disabled" }
+  | { state: "needsKeyChoice" }
+  | { state: "idle" | "running"; syncedAt?: string; refreshedAt?: string; lastError?: CostSyncErrorCode };
+
+/** 앱 키 id를 고를 때 보이는 Admin API 키 목록 한 줄 */
+export interface AppKeyChoice {
+  id: string;
+  name: string;
+  hint: string;
+  createdAt: string;
+}
+
+export const MANAGE_SECTIONS = [
+  "persona",
+  "harness:rulebook",
+  "harness:skills",
+  "harness:mcp",
+  "harness:hooks",
+  "harness:permissions",
+  "harness:generated",
+  "harness:import",
+  "settings:keys",
+  "settings:general",
+  "settings:cost",
+  "settings:shortcuts",
+] as const;
+
+/** 관리 창의 화면 */
+export type ManageSection = (typeof MANAGE_SECTIONS)[number];
+
+/**
+ * 키 저장·삭제 실패. invalid는 저장할 수 없는 키 글, keychain은 키체인 명령 실패,
+ * configBroken·configWrite는 키는 바꿨지만 변경 날짜(API 키면 키 id 지우기)를 설정 파일에 쓰지 못함
+ */
+export type KeyErrorCode = "invalid" | "keychain" | "configBroken" | "configWrite";
+
+/** 키 한 종류의 상태. 키 값은 싣지 않는다 */
+export interface KeyStatus {
+  registered: boolean;
+  changedOn?: string;
+  /** 연결 확인 결과 */
+  check?: "ok" | "unauthorized" | "failed";
+  checkedAt?: string;
+  error?: KeyErrorCode;
+}
+
+export interface GeneralSettings {
+  permissionMode: SelectablePermissionMode;
+  showThinking: boolean;
+  theme: GuiTheme;
+  uiLanguage: UiLanguage;
+  rulebookNames: string[];
+  holidays: string[];
+}
+
+/** 관리 창이 그리는 상태 전부 */
+export interface ManageState {
+  section: ManageSection;
+  keys: { api: KeyStatus; admin: KeyStatus; apiKeyId?: string };
+  general: GeneralSettings;
+  prices: { model: string; price: ModelPrice; isDefault: boolean; defaultPrice?: ModelPrice }[];
+  startingCredit: { usd: number; startedOn?: string };
+  sync: CostSyncStatus;
+  shortcuts: { action: ShortcutAction; key: string; defaultKey: string; fixed: boolean }[];
+  importPending: number;
+}
+
+/**
+ * 단축키를 바꾼 결과. conflict는 그 키를 이미 쓰는 동작, reject는 줄 수 없는 키(invalid는 읽을 수 없는 키 글이나
+ * 바꿀 수 없는 동작), configBroken은 설정 파일이 깨져 저장하지 않음
+ */
+export type ShortcutResult =
+  | { ok: true }
+  | { ok: false; reason: "configBroken" }
+  | { conflict: ShortcutAction }
+  | { reject: "reserved" | "needsModifier" | "invalid" };
+
+export type SettingsResult = { ok: true } | { ok: false; reason: "configBroken" | "keychain" | "invalid" };
 
 export type UiOpenTarget =
   | "sessionSheet" | "newConversation" | "newWindow" | "compact" | "find" | "focusInput" | "togglePersonaPanel" | "toggleSidePanel";
@@ -223,7 +334,17 @@ export type MainToRenderer =
   | { channel: "request:cancel"; id: number }
   | { channel: "command:print"; text: string }
   | { channel: "window:state"; state: WindowState }
-  | { channel: "settings:changed"; settings: { showThinking: boolean } }
+  | {
+      channel: "settings:changed";
+      settings: { showThinking: boolean; language: "ko" | "en"; shortcuts: Record<ShortcutAction, string> };
+    }
+  /** 관리 창 상태 */
+  | { channel: "manage:state"; state: ManageState }
+  /**
+   * 관리 창을 그 화면으로 연다(메뉴·비용 탭 링크 등 열기 요청). 화면은 이것과 첫 `manage:state`에서만 화면을 바꾸고,
+   * 그 밖의 `manage:state`의 section은 따르지 않는다(화면 저장이 실패해도 고른 화면을 되돌리지 않게)
+   */
+  | { channel: "manage:navigate"; section: ManageSection }
   | { channel: "ui:open"; target: UiOpenTarget }
   | { channel: "find:result"; matches: number; active: number }
   /** 앱 상태에 기억한 패널 폭·접힘. 대화 창이 ready()를 부르면 main이 보낸다 */
@@ -284,10 +405,30 @@ export interface AppApi {
   revealPath(path: string): Promise<boolean>;
   pathsExist(paths: string[]): Promise<boolean[]>;
   costDetail(): Promise<CostDetail>;
-  setStartingCredit(usd: number): Promise<{ ok: true } | { ok: false; message: string }>;
+  setStartingCredit(usd: number): Promise<SetStartingCreditResult>;
   /** webContents.findInPage, 결과는 find:result */
   findInPage(text: string, forward: boolean): Promise<void>;
   stopFindInPage(): Promise<void>;
+  /** 관리 창을 연다(이미 있으면 앞으로) */
+  openManage(section?: ManageSection): Promise<void>;
+  manageState(): Promise<ManageState>;
+  setManageSection(section: ManageSection): Promise<void>;
+  saveKey(kind: KeyKind, value: string): Promise<KeyStatus>;
+  deleteKey(kind: KeyKind): Promise<KeyStatus>;
+  checkKey(kind: KeyKind): Promise<KeyStatus>;
+  setGeneral(patch: Partial<GeneralSettings>): Promise<SettingsResult>;
+  /** price가 null이면 그 모델의 고친 가격을 지운다 */
+  setPrice(model: string, price: ModelPrice | null): Promise<SettingsResult>;
+  resetPrices(): Promise<SettingsResult>;
+  syncCost(): Promise<CostSyncStatus>;
+  listAppKeys(): Promise<AppKeyChoice[]>;
+  setAppKeyId(id: string): Promise<void>;
+  setShortcut(action: ShortcutAction, key: string | null): Promise<ShortcutResult>;
+  /** 겹치는 동작의 단축키를 비우고 바꾼다 */
+  forceShortcut(action: ShortcutAction, key: string): Promise<ShortcutResult>;
+  resetShortcuts(): Promise<SettingsResult>;
+  /** 단축키를 기록하는 동안 메뉴 단축키를 멈춘다 */
+  setRecordingShortcut(on: boolean): Promise<void>;
   /** webUtils.getPathForFile */
   pathForFile(file: File): string;
 }
@@ -303,6 +444,9 @@ export const INVOKE_CHANNELS = [
   "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
   "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment",
   "attachmentThumb",
+  "openManage", "manageState", "setManageSection", "saveKey", "deleteKey", "checkKey", "setGeneral",
+  "setPrice", "resetPrices", "syncCost", "listAppKeys", "setAppKeyId", "setShortcut", "forceShortcut",
+  "resetShortcuts", "setRecordingShortcut",
 ] as const satisfies readonly InvokeName[];
 
 /** invoke 채널 이름은 `app:<메서드 이름>` */
@@ -341,6 +485,37 @@ function isCarryState(value: unknown): value is CarryState {
   }
 }
 
+function isSettings(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.showThinking !== "boolean") return false;
+  if (value.language !== "ko" && value.language !== "en") return false;
+  const { shortcuts } = value;
+  return isRecord(shortcuts) && SHORTCUT_ACTIONS.every((spec) => typeof shortcuts[spec.action] === "string");
+}
+
+function isManageState(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    (MANAGE_SECTIONS as readonly unknown[]).includes(value.section) &&
+    isRecord(value.keys) &&
+    isRecord(value.general) &&
+    Array.isArray(value.prices) &&
+    isRecord(value.startingCredit) &&
+    isRecord(value.sync) &&
+    Array.isArray(value.shortcuts) &&
+    typeof value.importPending === "number"
+  );
+}
+
+function isPeriodCost(value: unknown): value is PeriodCost {
+  if (!isRecord(value) || typeof value.usd !== "number") return false;
+  const optionalNumber = (field: unknown) => field === undefined || typeof field === "number";
+  return (
+    optionalNumber(value.confirmedUsd) &&
+    optionalNumber(value.estimatedUsd) &&
+    (value.confirmedUntil === undefined || typeof value.confirmedUntil === "string")
+  );
+}
+
 /**
  * 계약의 메시지인지 얕게 판단한다: channel이 계약의 것이고, 그 채널의 필수 필드가 있고
  * 기본형(문자열·숫자·객체)이 맞으면 통과. 하네스 이벤트·카드 내부 같은 깊은 모양은 보지 않는다.
@@ -364,7 +539,11 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
     case "window:state":
       return isRecord(value.state) && (value.state.errorKind === undefined || value.state.errorKind === "apiKey");
     case "settings:changed":
-      return isRecord(value.settings) && typeof value.settings.showThinking === "boolean";
+      return isSettings(value.settings);
+    case "manage:state":
+      return isManageState(value.state);
+    case "manage:navigate":
+      return (MANAGE_SECTIONS as readonly unknown[]).includes(value.section);
     case "ui:open":
       return typeof value.target === "string" && UI_OPEN_TARGETS.includes(value.target);
     case "find:result":
@@ -392,8 +571,10 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
       return (
         isRecord(value.cost) &&
         typeof value.cost.sessionUsd === "number" &&
-        typeof value.cost.todayUsd === "number" &&
-        typeof value.cost.remainingUsd === "number"
+        isPeriodCost(value.cost.today) &&
+        isRecord(value.cost.remaining) &&
+        typeof value.cost.remaining.usd === "number" &&
+        typeof value.cost.remaining.confirmed === "boolean"
       );
     case "carry:state":
       return isCarryState(value.state);

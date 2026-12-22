@@ -52,6 +52,19 @@ describe("usageLog", () => {
     expect(r.consumed).toBe(Buffer.byteLength(text));
   });
 
+  it("modelUsd는 숫자가 아닌 값의 키만 버리고, 객체가 아니거나 남는 것이 없으면 뺀다", () => {
+    const onBroken = vi.fn();
+    const lines = [
+      { ...call(), modelUsd: { a: 0.1, b: "1", c: null } },
+      { ...call(), modelUsd: [1] },
+      { ...call(), modelUsd: { a: "x" } },
+    ];
+    const r = parseUsageLines(lines.map((line) => `${JSON.stringify(line)}\n`).join(""), onBroken);
+    expect(r.calls.map((item) => item.modelUsd)).toEqual([{ a: 0.1 }, undefined, undefined]);
+    expect(r.calls.every((item, i) => i === 0 || !("modelUsd" in item))).toBe(true);
+    expect(onBroken).not.toHaveBeenCalled();
+  });
+
   it("반쯤 쓴 끝 줄은 consumed에 넣지 않고 경고하지 않는다", () => {
     const onBroken = vi.fn();
     const line = JSON.stringify(call()) + "\n";
@@ -85,9 +98,14 @@ describe("usageLog", () => {
   });
 
   it("recordCall은 usage.json 누적에도 더하고 startedOn을 지킨다", async () => {
-    await resetStartingCredit(50, "2026-12-01", dir);
+    await resetStartingCredit(50, "2026-12-01", dir, new Date("2026-12-01T00:00:00Z"));
     await recordCall(call({ usd: 1.5 }), dir, vi.fn());
-    expect(await readUsage(dir)).toEqual({ startingCreditUsd: 50, spentUsd: 1.5, startedOn: "2026-12-01" });
+    expect(await readUsage(dir)).toEqual({
+      startingCreditUsd: 50,
+      spentUsd: 1.5,
+      startedOn: "2026-12-01",
+      startedAt: "2026-12-01T00:00:00.000Z",
+    });
   });
 
   it("옛 usage.json(날짜 없음)에 더해도 날짜가 생기지 않는다", async () => {

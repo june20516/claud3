@@ -2,10 +2,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { setLanguage } from "../src/gui/renderer/messages.js";
 import { StartWindow } from "../src/gui/renderer/start/StartWindow.js";
 import type { AppApi, MainToRenderer, RecentProject, WindowState } from "../src/gui/shared/ipc.js";
+import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
+import { fakeManageApi } from "./fakeManageApi.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setLanguage("ko");
+});
 
 const baseState: WindowState = {
   windowId: 1,
@@ -73,8 +79,9 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     openPath: stub(false),
     revealPath: stub(false),
     pathsExist: stub([]),
-    costDetail: stub({ sessionUsd: 0, todayUsd: 0, monthUsd: 0, startingCreditUsd: 0, remainingUsd: 0, rows: [], readFailed: false }),
+    costDetail: stub({ sessionUsd: 0, today: { usd: 0 }, month: { usd: 0 }, startingCreditUsd: 0, remainingUsd: 0, remainingConfirmed: false, syncState: "disabled", rows: [], readFailed: false }),
     setStartingCredit: stub({ ok: true }),
+    ...fakeManageApi(),
     pathForFile: () => "/p",
     ...overrides,
   };
@@ -189,9 +196,34 @@ describe("StartWindow", () => {
     await waitFor(() => expect(api.retryApiKey).toHaveBeenCalledTimes(1));
   });
 
+  it("키 오류 화면의 키 등록은 관리 창 연동과 키를 연다", () => {
+    const openManage = vi.fn(async () => {});
+    const { api } = setup({}, { openManage });
+    api.emit({ channel: "window:state", state: { ...baseState, phase: "error", errorKind: "apiKey", errorMessage: "키 없음" } });
+    fireEvent.click(screen.getByRole("button", { name: "키 등록" }));
+    expect(openManage).toHaveBeenCalledWith("settings:keys");
+  });
+
+  it("키 오류가 아닌 오류 화면에는 키 등록이 없다", () => {
+    const { api } = setup();
+    api.emit({ channel: "window:state", state: { ...baseState, phase: "error", errorMessage: "설정 오류" } });
+    expect(screen.queryByRole("button", { name: "키 등록" })).toBeNull();
+  });
+
   it("알림은 아래 글로 보인다", () => {
     const { api } = setup();
     api.emit({ channel: "notice", text: "아직 시작하는 중이에요. 잠시 뒤 다시 해 주세요", level: "info" });
     expect(screen.getByText("아직 시작하는 중이에요. 잠시 뒤 다시 해 주세요")).toBeTruthy();
+  });
+});
+
+describe("StartWindow 언어", () => {
+  it("settings:changed의 언어로 문구를 다시 그린다", () => {
+    const api = fakeApi();
+    render(<StartWindow api={api} />);
+    api.emit({ channel: "window:state", state: baseState });
+    expect(screen.getByText("최근 프로젝트")).toBeTruthy();
+    api.emit({ channel: "settings:changed", settings: { showThinking: true, language: "en", shortcuts: effectiveShortcuts() } });
+    expect(screen.getByText("Recent projects")).toBeTruthy();
   });
 });

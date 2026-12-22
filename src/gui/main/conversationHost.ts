@@ -38,7 +38,7 @@ function errorText(error: unknown): string {
 
 export function createConversationHost(deps: ConversationHostDeps): ConversationHost {
   const { services, cwd, post } = deps;
-  const initialMode: PermissionMode = resolvePermissionMode(undefined, services.userConfig);
+  const initialMode: PermissionMode = resolvePermissionMode(undefined, services.userConfig());
   // 창을 닫으면 시작 질문·명령의 중단 신호가 abort된다.
   const closing = new AbortController();
   const requests = createRequestBridge(post, () => deps.nextRequestId());
@@ -364,7 +364,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     ready() {
       postState();
       postPersona();
-      post({ channel: "settings:changed", settings: { showThinking: deps.showThinking() } });
+      post({ channel: "settings:changed", settings: deps.settings() });
       post({ channel: "carry:state", state: deps.carryState() });
       // 기다리던 요청을 id 순서대로 다시 보낸다.
       requests.resend();

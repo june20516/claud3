@@ -5,6 +5,8 @@ import {
   estimateCost,
   estimateCostUsd,
   estimateModelUsageCost,
+  estimateModelUsageCostByModel,
+  resolvePriceTable,
   estimateModelUsageCostUsd,
 } from "../src/harness/pricing.js";
 import type { TokenUsage } from "../src/harness/events.js";
@@ -139,5 +141,42 @@ describe("estimateModelUsageCost", () => {
   it("어림이 family뿐이면 family, 없으면 이유 없음", () => {
     expect(estimateModelUsageCost({ "claude-opus-9": m(1, 0, 0) }).approx).toBe("family");
     expect(estimateModelUsageCost({ "claude-opus-5-5": m(1, 0, 0) }).approx).toBeUndefined();
+  });
+});
+
+describe("resolvePriceTable", () => {
+  const sonnet = { input: 2.4, output: 10, cacheRead: 0.1, cacheWrite: 2.5 };
+  const mine = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
+
+  it("덮은 모델만 바꾸고 새 모델을 더하며 기본 표는 그대로 둔다", () => {
+    const table = resolvePriceTable({ "claude-sonnet-5-5": sonnet, "my-model": mine });
+    expect(table["claude-sonnet-5-5"].input).toBe(2.4);
+    expect(table["claude-opus-5-5"]).toEqual(DEFAULT_PRICE_TABLE["claude-opus-5-5"]);
+    expect(table["my-model"].output).toBe(2);
+    expect(DEFAULT_PRICE_TABLE["claude-sonnet-5-5"].input).toBe(2);
+    expect(DEFAULT_PRICE_TABLE["my-model"]).toBeUndefined();
+  });
+
+  it("덮을 것이 없으면 기본 표의 복사본이다", () => {
+    const table = resolvePriceTable();
+    expect(table).toEqual(DEFAULT_PRICE_TABLE);
+    expect(table).not.toBe(DEFAULT_PRICE_TABLE);
+    table["claude-opus-5-5"].input = 99;
+    expect(DEFAULT_PRICE_TABLE["claude-opus-5-5"].input).toBe(4);
+  });
+});
+
+describe("estimateModelUsageCostByModel", () => {
+  const usage = (webSearchRequests: number) => ({ input: 1_000_000, cacheRead: 0, cacheWrite: 0, output: 0, webSearchRequests });
+
+  it("모델별 금액(웹 검색 포함)의 합이 전체 금액이다", () => {
+    const result = estimateModelUsageCostByModel(
+      { "claude-opus-5-5": usage(2), "claude-haiku-5-5": usage(0) },
+      DEFAULT_PRICE_TABLE,
+    );
+    expect(result.byModel["claude-opus-5-5"]).toBeCloseTo(4.02);
+    expect(result.byModel["claude-haiku-5-5"]).toBeCloseTo(0.1);
+    expect(result.usd).toBe(result.byModel["claude-opus-5-5"] + result.byModel["claude-haiku-5-5"]);
+    expect(result.approx).toBeUndefined();
   });
 });

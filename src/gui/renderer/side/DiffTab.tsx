@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 
 import { editDiff } from "../../../diffModel.js";
 import { DiffView } from "../chat/DiffView.js";
-import { t } from "../messages.js";
+import { dateLocale, t } from "../messages.js";
 import { relativePath } from "./fileTree.js";
 import type { SideOpenRequest } from "./layout.js";
 import { editedFiles, editsOf, type SidePanelState } from "./state.js";
 
 function timeLabel(at: number): string {
-  return new Date(at).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+  return new Date(at).toLocaleTimeString(dateLocale(), { hour: "numeric", minute: "2-digit" });
 }
 
 /** 고른 수정. path가 없으면 가장 최근 파일, toolUseId가 없으면 그 파일의 가장 최근 수정 */

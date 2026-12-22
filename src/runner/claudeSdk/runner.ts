@@ -48,6 +48,11 @@ export interface ClaudeSdkRunnerDeps {
   baseOptions: Options;
   /** 입력의 그림 파일 읽기. 기본은 디스크에서 읽는다 */
   readFile?: ReadFile;
+  /**
+   * 연결(처음·재연결)마다 불러 SDK `options.env`로 쓴다(baseOptions의 env를 대체한다). API 키를 바꾸면 다음 연결부터
+   * 새 키를 쓰게 하기 위해서다. 없으면 baseOptions의 env를 그대로 쓴다
+   */
+  env?: () => Promise<Record<string, string | undefined>>;
 }
 
 type ReadFile = (path: string) => Promise<Buffer | Uint8Array>;
@@ -131,6 +136,37 @@ function modelUsageBaselineOf(state: RunnerState | undefined): UsageByModel | un
   if (resumeIdOf(state) === undefined) return {};
   return isRecord(state?.value) ? readUsageByModel(state.value.modelUsage) : undefined;
 }
+
+/** 연결을 열지 못해(env 읽기 실패 등) 그 연결에 보낸 조작이 실패했다. 연결이 끊긴 처리가 오류를 알린다 */
+class ConnectionOpenError extends Error {
+  constructor(cause: unknown) {
+    super(errorText(cause), { cause });
+    this.name = "ConnectionOpenError";
+  }
+}
+
+/**
+ * 아직 열리지 않은 query를 기다렸다가 넘기는 query. env를 읽는 동안에도 세션이 query를 쥐고 있게 한다.
+ * 열기가 실패하면 반복이 그 오류로 던져 연결이 끊긴 것으로 처리되고, 기다리던 조작은 `ConnectionOpenError`로 던진다
+ */
+function deferredQuery(ready: Promise<SdkQuery>): SdkQuery {
+  const control = ready.catch((error: unknown) => {
+    throw new ConnectionOpenError(error);
+  });
+  // 조작을 하나도 보내지 않았을 때 처리되지 않은 거절이 되지 않게 한다
+  control.catch(() => undefined);
+  return {
+    async *[Symbol.asyncIterator]() {
+      yield* await ready;
+    },
+    interrupt: async () => (await control).interrupt(),
+    setModel: async (model) => (await control).setModel(model),
+    supportedModels: async () => (await control).supportedModels(),
+    setPermissionMode: async (mode) => (await control).setPermissionMode(mode),
+  };
+}
+
+const CLOSED_BEFORE_CONNECT_MESSAGE = "연결하기 전에 세션이 닫혔습니다";
 
 /** 같은 지점은 baseOptions 훅을 먼저 두고 하네스 훅을 뒤에 붙인다. */
 function mergeHooks(base: SdkHooks | undefined, harness: SdkHooks): SdkHooks {
@@ -343,6 +379,8 @@ class ClaudeSdkSession implements RunnerSession {
       if (query === this.query) this.sdkMode = wanted;
       return true;
     } catch (error) {
+      // 연결을 열지 못했으면 끊긴 처리가 그 오류를 한 줄로 알린다. 열리지 않은 연결은 도구를 쓸 수 없어 안전하다
+      if (error instanceof ConnectionOpenError) return true;
       this.emit({ type: "error", message: `권한 모드를 바꾸지 못했습니다: ${errorText(error)}` });
       return wanted === "auto";
     }
@@ -367,7 +405,19 @@ class ClaudeSdkSession implements RunnerSession {
     this.warnedMcpServers = new Set();
     this.mapper = createEventMapper({ modelUsageBaseline: this.modelUsageBaseline });
     this.sdkMode = sdkModeOf(this.params.permissionMode());
-    const query = this.deps.queryFn({ prompt: this.input, options: this.buildOptions(resume) });
+    const prompt = this.input;
+    const options = this.buildOptions(resume);
+    const { env } = this.deps;
+    const query =
+      env === undefined
+        ? this.deps.queryFn({ prompt, options })
+        : deferredQuery(
+            env().then((values) => {
+              // 닫힌 세션은 SDK 하위 프로세스를 띄우지 않는다. 이 오류는 consume이 닫힌 세션이라 무시한다
+              if (this.closed) throw new Error(CLOSED_BEFORE_CONNECT_MESSAGE);
+              return this.deps.queryFn({ prompt, options: { ...options, env: values } });
+            }),
+          );
     this.query = query;
     void this.consume(query, hasReconnected);
     return query;

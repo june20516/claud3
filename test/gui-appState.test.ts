@@ -8,6 +8,7 @@ import {
   panelsStateMessage,
   parseAppState,
   touchRecentProject,
+  withManageBounds,
   type AppState,
 } from "../src/gui/main/appState.js";
 import { defaultPanels } from "../src/gui/shared/ipc.js";
@@ -64,6 +65,51 @@ describe("parseAppState 보조 패널 항목", () => {
     expect(parseAppState({ panels: { summaryBlocks: "x" } }, (m) => blocks.push(m)).panels.summaryBlocks).toEqual(defaultPanels().summaryBlocks);
     expect(blocks).toHaveLength(1);
     expect(parseAppState({ panels: { portrait: { x: Number.NaN, y: 0 } } }, () => undefined).panels.portrait).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("withManageBounds", () => {
+  const bounds = { x: 1, y: 2, width: 900, height: 600 };
+
+  it("관리 창 기록이 없으면 기본 화면과 함께 창 크기를 남긴다", () => {
+    const state = parseAppState({}, () => undefined);
+    expect(withManageBounds(state, bounds).manage).toEqual({ section: "settings:keys", bounds });
+  });
+
+  it("마지막 화면은 두고 창 크기만 바꾼다", () => {
+    const state = parseAppState({ manage: { section: "settings:cost" } }, () => undefined);
+    const next = withManageBounds(state, bounds);
+    expect(next.manage).toEqual({ section: "settings:cost", bounds });
+    expect(state.manage).toEqual({ section: "settings:cost" });
+  });
+});
+
+describe("parseAppState 관리 창", () => {
+  it("화면과 창 크기를 읽는다", () => {
+    const state = parseAppState(
+      { manage: { section: "settings:cost", bounds: { x: 1, y: 2, width: 900, height: 600 } } },
+      () => undefined,
+    );
+    expect(state.manage).toEqual({ section: "settings:cost", bounds: { x: 1, y: 2, width: 900, height: 600 } });
+  });
+
+  it("목록 밖 화면은 기본값(연동과 키)이고 맞는 창 크기는 남긴다", () => {
+    const warn: string[] = [];
+    const state = parseAppState(
+      { manage: { section: "settings:nope", bounds: { x: 0, y: 0, width: 800, height: 500 } } },
+      (m) => warn.push(m),
+    );
+    expect(state.manage).toEqual({ section: "settings:keys", bounds: { x: 0, y: 0, width: 800, height: 500 } });
+    expect(warn.length).toBe(1);
+  });
+
+  it("틀린 창 크기만 버린다", () => {
+    const state = parseAppState({ manage: { section: "persona", bounds: { x: 0, y: 0, width: 0, height: 1 } } }, () => undefined);
+    expect(state.manage).toEqual({ section: "persona" });
+  });
+
+  it("없으면 manage도 없다", () => {
+    expect(parseAppState({}, () => undefined).manage).toBeUndefined();
   });
 });
 

@@ -6,6 +6,14 @@ import {
   parseCompactArgs,
   parseContinueWithPersonaArgs,
   parseFindArgs,
+  parseGeneralPatch,
+  parseKeyKind,
+  parseKeyValue,
+  parseManageSection,
+  parsePriceArgs,
+  parseShortcutArgs,
+  parseAppKeyIdArg,
+  parseRecordingArg,
   parseModeArgs,
   parseNewConversationArgs,
   parseOpenProjectArgs,
@@ -150,5 +158,97 @@ describe("IPC 인자 좁히기", () => {
     expect(parseFindArgs(["x", true])).toEqual({ text: "x", forward: true });
     expect(parseFindArgs(["", true])).toBeUndefined();
     expect(parseFindArgs(["x", 1])).toBeUndefined();
+  });
+
+  it("parseKeyKind: api·admin만", () => {
+    expect(parseKeyKind(["api"])).toBe("api");
+    expect(parseKeyKind(["admin"])).toBe("admin");
+    expect(parseKeyKind(["other"])).toBeUndefined();
+    expect(parseKeyKind([])).toBeUndefined();
+  });
+
+  it("parseKeyValue: saveKey의 둘째 인자를 다듬고 줄바꿈이 남으면 거절한다", () => {
+    expect(parseKeyValue(["api", "  sk-ant-x\"y\\z \n"])).toBe('sk-ant-x"y\\z');
+    expect(parseKeyValue(["api", "sk-ant\nrm"])).toBeUndefined();
+    expect(parseKeyValue(["api", "   "])).toBeUndefined();
+    expect(parseKeyValue(["api", "a".repeat(501)])).toBeUndefined();
+    expect(parseKeyValue(["api", 1])).toBeUndefined();
+    expect(parseKeyValue(["api"])).toBeUndefined();
+  });
+
+  it("parseGeneralPatch: 아는 키만 남기고 타입이 틀리면 거절한다", () => {
+    const full = {
+      permissionMode: "plan",
+      showThinking: false,
+      theme: "dark",
+      uiLanguage: "en",
+      rulebookNames: ["AGENTS.md"],
+      holidays: ["2026-12-25"],
+    };
+    expect(parseGeneralPatch([full])).toStrictEqual(full);
+    expect(parseGeneralPatch([{}])).toStrictEqual({});
+    expect(parseGeneralPatch([{ showThinking: true, apiKey: "x" }])).toStrictEqual({ showThinking: true });
+    for (const bad of [
+      { permissionMode: "yolo" },
+      { showThinking: "true" },
+      { theme: "pink" },
+      { uiLanguage: "jp" },
+      { rulebookNames: "AGENTS.md" },
+      { rulebookNames: [1] },
+      { holidays: [null] },
+      { showThinking: undefined },
+    ]) {
+      expect(parseGeneralPatch([bad])).toBeUndefined();
+    }
+    expect(parseGeneralPatch(["x"])).toBeUndefined();
+    expect(parseGeneralPatch([[]])).toBeUndefined();
+  });
+
+  it("parsePriceArgs: 모델 이름과 네 칸 0~1000, 또는 null", () => {
+    const price = { input: 0, output: 1000, cacheRead: 0.5, cacheWrite: 1 };
+    expect(parsePriceArgs(["claude-opus-5.5", price])).toEqual({ model: "claude-opus-5.5", price });
+    expect(parsePriceArgs(["m", null])).toEqual({ model: "m", price: null });
+    expect(parsePriceArgs(["a".repeat(100), null])?.model).toHaveLength(100);
+    expect(parsePriceArgs(["a".repeat(101), null])).toBeUndefined();
+    for (const model of ["", "Claude", "a b", "a_b", "a/b", 1]) expect(parsePriceArgs([model, null])).toBeUndefined();
+    for (const input of [1000.0001, -1, Number.NaN, Number.POSITIVE_INFINITY, "1", undefined]) {
+      expect(parsePriceArgs(["m", { ...price, input }])).toBeUndefined();
+    }
+    expect(parsePriceArgs(["m"])).toBeUndefined();
+    expect(parsePriceArgs(["m", { input: 1 }])).toBeUndefined();
+  });
+
+  it("parseShortcutArgs: 바꿀 수 있는 동작과 키 글(또는 null). 키 글의 뜻은 처리기가 본다", () => {
+    expect(parseShortcutArgs(["find", "CmdOrCtrl+J"])).toEqual({ action: "find", key: "CmdOrCtrl+J" });
+    expect(parseShortcutArgs(["find", "CmdOrCtrl+Q"])).toEqual({ action: "find", key: "CmdOrCtrl+Q" });
+    expect(parseShortcutArgs(["cyclePermissionMode", null])).toEqual({ action: "cyclePermissionMode", key: null });
+    for (const action of ["quit", "closeWindow", "interrupt", "nope", 1]) {
+      expect(parseShortcutArgs([action, "CmdOrCtrl+J"])).toBeUndefined();
+    }
+    for (const key of [1, undefined, "x".repeat(101)]) {
+      expect(parseShortcutArgs(["find", key])).toBeUndefined();
+    }
+  });
+
+  it("parseAppKeyIdArg: 비어 있지 않은 200자 이하 글", () => {
+    expect(parseAppKeyIdArg(["apikey_01abc"])).toBe("apikey_01abc");
+    for (const value of ["", "x".repeat(201), 1, undefined]) {
+      expect(parseAppKeyIdArg([value])).toBeUndefined();
+    }
+  });
+
+  it("parseRecordingArg: 불리언만", () => {
+    expect(parseRecordingArg([true])).toBe(true);
+    expect(parseRecordingArg([false])).toBe(false);
+    expect(parseRecordingArg(["true"])).toBeUndefined();
+    expect(parseRecordingArg([])).toBeUndefined();
+  });
+
+  it("parseManageSection: 관리 창의 화면 이름만", () => {
+    expect(parseManageSection(["persona"])).toBe("persona");
+    expect(parseManageSection(["harness:mcp"])).toBe("harness:mcp");
+    expect(parseManageSection(["settings:shortcuts"])).toBe("settings:shortcuts");
+    expect(parseManageSection(["settings"])).toBeUndefined();
+    expect(parseManageSection([])).toBeUndefined();
   });
 });

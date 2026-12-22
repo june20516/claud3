@@ -16,6 +16,7 @@ import { isMainToRenderer, type MainToRenderer } from "../src/gui/shared/ipc.js"
 import type { PersonaCreateIo } from "../src/persona/create.js";
 import type { RunnerEvent } from "../src/harness/events.js";
 import { onUsageCall, type UsageCall } from "../src/usageLog.js";
+import type { UserConfig } from "../src/userConfig.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
 const tempDirs: string[] = [];
@@ -31,15 +32,15 @@ function fakeRunner(): Runner {
   };
 }
 
-function makeServices(research: () => Runner = fakeRunner): AppServices {
+function makeServices(research: () => Runner = fakeRunner, userConfig: UserConfig = {}): AppServices {
   const dir = (prefix: string): string => {
     const path = mkdtempSync(join(tmpdir(), prefix));
     tempDirs.push(path);
     return path;
   };
   const services = createAppServices({
-    apiKey: "sk-test",
-    userConfig: {},
+    apiKey: async () => "sk-test",
+    userConfig,
     onWarning: () => undefined,
     homeDir: dir("pc-home-"),
     configDir: dir("pc-config-"),
@@ -194,6 +195,14 @@ describe("standalonePersonaCreator 사용량 기록", () => {
     expect(research).toHaveLength(1);
     expect(research[0]?.sessionId).toBeUndefined();
     expect(research[0]?.usd).toBeCloseTo(0.5);
+    expect(research[0]?.modelUsd).toEqual({ "claude-opus-5-5": research[0]?.usd });
+  });
+
+  it("조사 금액은 앱 설정의 가격표(services.priceTable)로 계산한다", async () => {
+    const prices = { "claude-opus-5-5": { input: 4, output: 40, cacheRead: 0.2, cacheWrite: 5 } };
+    const calls = await runAndCollect(makeServices(oneTurnRunner, { prices }), "나루토");
+    const research = calls.filter((call) => call.kind === "personaResearch");
+    expect(research[0]?.usd).toBeCloseTo(1);
   });
 
   it("생성 호출은 sessionId 없는 persona·personaGenerate로 기록한다", async () => {

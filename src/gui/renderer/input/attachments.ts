@@ -1,12 +1,12 @@
 /** 입력창 첨부 칩: 파일 분류와 그림 바이트 읽기 */
 
 import { ATTACHMENT_MAX_SOURCE_BYTES, type AttachmentResult } from "../../shared/ipc.js";
-import { t } from "../messages.js";
+import type { UiText } from "../messages.js";
 import type { ConvertToPng } from "./imageConvert.js";
 
 export interface Attachment {
   key: number;
-  name: string;
+  name: UiText;
   kind: "image" | "path";
   state: "preparing" | "ready" | "failed";
   /** 준비된 그림 */
@@ -15,7 +15,7 @@ export interface Attachment {
   /** 경로 칩 */
   path?: string;
   /** 실패 사유 */
-  reason?: string;
+  reason?: UiText;
 }
 
 export type ImageType = "png" | "jpeg" | "gif" | "webp";
@@ -38,9 +38,9 @@ export async function prepareImage(
     convertToPng: ConvertToPng;
     prepareAttachment(input: { name?: string; bytes: Uint8Array }): Promise<AttachmentResult>;
   },
-): Promise<AttachmentResult> {
+): Promise<AttachmentResult | { ok: false; reason: UiText }> {
   // 원본이 상한을 넘으면 읽지도 바꾸지도 않는다(바꾸면 작아져서 main의 거절을 피해 간다)
-  if (file.size > ATTACHMENT_MAX_SOURCE_BYTES) return { ok: false, name: name ?? t("pastedImage"), reason: t("imageTooLarge") };
+  if (file.size > ATTACHMENT_MAX_SOURCE_BYTES) return { ok: false, reason: { key: "imageTooLarge" } };
   const type = imageType(file);
   const convert = type === "gif" || type === "webp";
   const bytes = convert ? await deps.convertToPng(file) : new Uint8Array(await file.arrayBuffer());

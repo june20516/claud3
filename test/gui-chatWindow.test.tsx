@@ -4,9 +4,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HarnessEvent } from "../src/harness/events.js";
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
+import { setLanguage } from "../src/gui/renderer/messages.js";
 import { DEFAULT_PANELS, type AppApi, type CarryState, type MainToRenderer, type PersonaCard, type WindowState } from "../src/gui/shared/ipc.js";
+import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
+import { fakeManageApi } from "./fakeManageApi.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setLanguage("ko");
+});
 
 const baseState: WindowState = {
   windowId: 1,
@@ -20,6 +26,8 @@ const baseState: WindowState = {
 };
 
 const card = (name: string): PersonaCard => ({ name, displayName: name, summary: "", color: "#000", face: "(-_-)" });
+
+const settings = { showThinking: true, language: "ko" as const, shortcuts: effectiveShortcuts() };
 
 interface FakeApi extends AppApi {
   emit(message: MainToRenderer): void;
@@ -78,8 +86,9 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     openPath: track("openPath", false),
     revealPath: track("revealPath", false),
     pathsExist: track("pathsExist", []),
-    costDetail: track("costDetail", { sessionUsd: 0, todayUsd: 0, monthUsd: 0, startingCreditUsd: 0, remainingUsd: 0, rows: [], readFailed: false }),
+    costDetail: track("costDetail", { sessionUsd: 0, today: { usd: 0 }, month: { usd: 0 }, startingCreditUsd: 0, remainingUsd: 0, remainingConfirmed: false, syncState: "disabled", rows: [], readFailed: false }),
     setStartingCredit: track("setStartingCredit", { ok: true }),
+    ...fakeManageApi(),
     pathForFile: () => "",
     ...overrides,
   };
@@ -199,14 +208,35 @@ describe("ChatWindow", () => {
     const api = setup({ busy: true });
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(api.interrupt).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", shiftKey: true });
     expect(api.setMode).toHaveBeenCalledWith("acceptEdits");
+  });
+
+  it("settings:changed의 단축키 표로 권한 모드를 바꾼다", () => {
+    const api = setup();
+    const shortcuts = effectiveShortcuts({ cyclePermissionMode: "Shift+Alt+M" });
+    api.emit({ channel: "settings:changed", settings: { ...settings, shortcuts } });
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", shiftKey: true });
+    expect(api.setMode).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Â", code: "KeyM", shiftKey: true, altKey: true, isComposing: true });
+    expect(api.setMode).not.toHaveBeenCalled();
+    const handled = !fireEvent.keyDown(document.body, { key: "Â", code: "KeyM", shiftKey: true, altKey: true });
+    expect(handled).toBe(true);
+    expect(api.setMode).toHaveBeenCalledWith("acceptEdits");
+  });
+
+  it("권한 모드 단축키를 해제했으면 ⇧Tab은 아무것도 하지 않는다", () => {
+    const api = setup();
+    api.emit({ channel: "settings:changed", settings: { ...settings, shortcuts: effectiveShortcuts({ cyclePermissionMode: "" }) } });
+    const handled = !fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", shiftKey: true });
+    expect(handled).toBe(false);
+    expect(api.setMode).not.toHaveBeenCalled();
   });
 
   it("한글 조합 중 Esc·⇧Tab은 무시한다", () => {
     const api = setup({ busy: true });
     fireEvent.keyDown(document.body, { key: "Escape", isComposing: true });
-    fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true, keyCode: 229 });
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab", shiftKey: true, keyCode: 229 });
     expect(api.interrupt).not.toHaveBeenCalled();
     expect(api.setMode).not.toHaveBeenCalled();
   });
@@ -225,10 +255,10 @@ describe("ChatWindow", () => {
     event(api, { type: "thinking_delta", text: "음 이건 어렵네" });
     expect(screen.getAllByText("음 이건 어렵네")).toHaveLength(2);
     expect(screen.getByTestId("monologue-bubble")).toBeTruthy();
-    api.emit({ channel: "settings:changed", settings: { showThinking: false } });
+    api.emit({ channel: "settings:changed", settings: { ...settings, showThinking: false } });
     expect(screen.queryByText("음 이건 어렵네")).toBeNull();
     expect(screen.queryByTestId("monologue-bubble")).toBeNull();
-    api.emit({ channel: "settings:changed", settings: { showThinking: true } });
+    api.emit({ channel: "settings:changed", settings: { ...settings, showThinking: true } });
     expect(screen.getAllByText("음 이건 어렵네")).toHaveLength(2);
   });
 
@@ -877,5 +907,80 @@ describe("ChatWindow: 그림", () => {
     await waitFor(() => expect(document.querySelectorAll(".message.user img").length).toBe(2));
     expect(attachmentThumb).toHaveBeenCalledTimes(1);
     expect(attachmentThumb).toHaveBeenCalledWith("/a.png");
+  });
+});
+
+describe("ChatWindow 언어", () => {
+  it("창이 열린 동안 언어가 바뀌면 메뉴 줄·입력창·권한 모드 설명을 다시 그린다", async () => {
+    const api = fakeApi();
+    render(<ChatWindow api={api} />);
+    api.emit({ channel: "window:state", state: baseState });
+    fireEvent.click(screen.getByTestId("mode-button"));
+    expect(screen.getByRole("button", { name: "이전 세션" })).toBeTruthy();
+    api.emit({ channel: "settings:changed", settings: { ...settings, language: "en" } });
+    expect(screen.getByRole("button", { name: "Past sessions" })).toBeTruthy();
+    expect(screen.getByPlaceholderText("Type a message")).toBeTruthy();
+    expect(screen.getByText("Ask before risky tools")).toBeTruthy();
+    api.emit({ channel: "settings:changed", settings });
+    expect(screen.getByRole("button", { name: "이전 세션" })).toBeTruthy();
+    expect(screen.getByText("위험한 도구는 매번 묻기")).toBeTruthy();
+    await act(async () => {});
+  });
+});
+
+describe("ChatWindow 이미 생긴 줄의 언어", () => {
+  const toEnglish = (api: FakeApi): void => api.emit({ channel: "settings:changed", settings: { ...settings, language: "en" } });
+
+  const open = (overrides: Partial<AppApi> = {}): FakeApi => {
+    const api = fakeApi(overrides);
+    render(<ChatWindow api={api} />);
+    api.emit({ channel: "window:state", state: baseState });
+    return api;
+  };
+
+  const drop = (file: File): void => {
+    const box = document.querySelector(".input-box");
+    if (box === null) throw new Error("입력창이 없다");
+    fireEvent.drop(box, { dataTransfer: { files: [file] } });
+  };
+
+  it("첫 인사 실패 경고의 본문과 버튼이 함께 바뀐다", async () => {
+    const api = open();
+    api.emit({ channel: "greeting:failed" });
+    expect(screen.getByRole("alert").textContent).toContain("첫 인사를 받지 못했어요");
+    toEnglish(api);
+    expect(screen.getByRole("alert").textContent).toBe("No greeting receivedRetry");
+    await act(async () => {});
+  });
+
+  it("오류 문구 없는 턴 실패 경고가 바뀐다", async () => {
+    const api = open();
+    api.emit({
+      channel: "session:event",
+      event: { type: "turn_result", isError: true, usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, model: "m", costUsd: 0, totalCostUsd: 0 },
+    });
+    toEnglish(api);
+    expect(screen.getByRole("alert").textContent).toContain("Response failed");
+    await act(async () => {});
+  });
+
+  it("너무 큰 그림 칩의 이름과 사유가 바뀐다", async () => {
+    const api = open();
+    const file = new File(["x"], "image.png", { type: "image/png" });
+    Object.defineProperty(file, "size", { value: 21 * 1024 * 1024 });
+    const box = screen.getByPlaceholderText("메시지를 입력하세요");
+    fireEvent.paste(box, { clipboardData: { getData: () => "", files: [file] } });
+    await screen.findByText("그림이 너무 커요");
+    toEnglish(api);
+    expect(screen.getByText("Image is too large")).toBeTruthy();
+    expect(screen.getByText("Pasted image")).toBeTruthy();
+  });
+
+  it("읽지 못한 그림 칩의 사유가 바뀐다", async () => {
+    const api = open({ prepareAttachment: async () => { throw new Error("x"); } });
+    drop(new File(["x"], "a.png", { type: "image/png" }));
+    await screen.findByText("읽을 수 없는 그림이에요");
+    toEnglish(api);
+    expect(screen.getByText("Unreadable image")).toBeTruthy();
   });
 });

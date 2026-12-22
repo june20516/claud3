@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { personaCreator } from "../src/app/personaCreator.js";
+import { personaCreator, researchUsageCall } from "../src/app/personaCreator.js";
 import type { Runner } from "../src/harness/runner.js";
 import { fakeModelClient } from "./fakeModelClient.js";
 
@@ -43,5 +43,20 @@ describe("personaCreator", () => {
     });
     expect(asked).toEqual(["참고 자료"]);
     expect(printed.at(-1)).toBe("인격 만들기를 취소했습니다");
+  });
+});
+
+describe("researchUsageCall", () => {
+  const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, webSearchRequests: 1 };
+
+  it("모델이 하나면 그 모델의 금액이 전체 금액이다", () => {
+    const call = researchUsageCall({ "claude-opus-5-5": usage }, 0.3);
+    expect(call).toMatchObject({ kind: "personaResearch", usd: 0.3, modelUsd: { "claude-opus-5-5": 0.3 } });
+  });
+
+  it("모델이 여럿이면 모델별 금액을 모르니 modelUsd를 넣지 않는다(전체 금액이 모델마다 두 번 잡히지 않게)", () => {
+    const call = researchUsageCall({ "claude-opus-5-5": usage, "claude-haiku-5-5": usage }, 0.3);
+    expect(call.usd).toBe(0.3);
+    expect(call).not.toHaveProperty("modelUsd");
   });
 });

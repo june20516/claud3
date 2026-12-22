@@ -178,6 +178,7 @@ interface SetupOptions {
   model?: string;
   callbacks?: Partial<RunnerCallbacks>;
   readFile?: ClaudeSdkRunnerDeps["readFile"];
+  env?: ClaudeSdkRunnerDeps["env"];
 }
 
 function setup(options: SetupOptions = {}) {
@@ -188,6 +189,7 @@ function setup(options: SetupOptions = {}) {
   const runner = createClaudeSdkRunner({
     queryFn: sdk.queryFn,
     ...(options.readFile === undefined ? {} : { readFile: options.readFile }),
+    ...(options.env === undefined ? {} : { env: options.env }),
     baseOptions: options.baseOptions ?? {
       cwd: "/base",
       settingSources: ["user", "project", "local"],
@@ -892,6 +894,89 @@ describe("createClaudeSdkRunner", () => {
       await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
       expect(ofType(events, "error").map((event) => event.message)).toContain("다시 연결할 구성을 읽지 못했습니다: 구성 실패");
       expect(sdk.last.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "# 인격" });
+    });
+
+    it("env가 있으면 연결할 때 불러 options.env로 쓰고, 재연결 때 다시 불러 새 키를 쓴다", async () => {
+      let key = "k1";
+      const env = vi.fn(async () => ({ ANTHROPIC_API_KEY: key }));
+      const { sdk, session, events } = setup({ env });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(1));
+      expect(sdk.calls[0]?.options.env).toEqual({ ANTHROPIC_API_KEY: "k1" });
+      session.send({ text: "a", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      key = "k2";
+      sdk.failOnNextInput(new Error("died"));
+      session.send({ text: "b", source: "human" });
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(2));
+      expect(sdk.calls.map((call) => call.options.env?.ANTHROPIC_API_KEY)).toEqual(["k1", "k2"]);
+      expect(env).toHaveBeenCalledTimes(2);
+      session.send({ text: "c", source: "human" });
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(3));
+      expect(sdk.calls[1]?.prompts).toEqual(["c"]);
+    });
+
+    it("env를 기다리는 동안 보낸 입력과 모델 바꾸기는 열린 연결로 간다", async () => {
+      let release: () => void = () => {};
+      const env = vi.fn(
+        () =>
+          new Promise<Record<string, string | undefined>>((resolve) => {
+            release = () => resolve({ ANTHROPIC_API_KEY: "k" });
+          }),
+      );
+      const { sdk, session, events } = setup({ env });
+      session.send({ text: "a", source: "human" });
+      const setModel = session.setModel("m2");
+      expect(sdk.calls).toHaveLength(0);
+      release();
+      await setModel;
+      await vi.waitFor(() => expect(ofType(events, "turn_end")).toHaveLength(1));
+      expect(sdk.calls).toHaveLength(1);
+      expect(sdk.last.prompts).toEqual(["a"]);
+      expect(sdk.last.setModel).toHaveBeenCalledWith("m2");
+    });
+
+    it("env가 던지면 error를 내고(SDK 세션 id가 없으면) 이벤트를 끝낸다", async () => {
+      const env = vi.fn(async (): Promise<Record<string, string | undefined>> => {
+        throw new Error("키를 읽지 못함");
+      });
+      const { sdk, events, isEnded } = setup({ env });
+      await vi.waitFor(() => expect(isEnded()).toBe(true));
+      expect(sdk.calls).toHaveLength(0);
+      expect(ofType(events, "error").map((event) => event.message)).toEqual(["키를 읽지 못함"]);
+    });
+
+    it("env가 던질 때 기다리던 모드 바꾸기는 오류를 따로 내지 않는다(연결 실패 한 줄만)", async () => {
+      let fail: () => void = () => {};
+      let calls = 0;
+      const env = () => {
+        calls += 1;
+        // 처음 열기만 실패하고, 이어 열 SDK 세션 id가 있어 다시 열면 성공한다
+        if (calls > 1) return Promise.resolve({ ANTHROPIC_API_KEY: "k" });
+        return new Promise<Record<string, string | undefined>>((_resolve, reject) => {
+          fail = () => reject(new Error("키를 읽지 못함"));
+        });
+      };
+      const { sdk, session, events, setMode } = setup({ env, resume: { runnerId: "claude-sdk", value: { sdkSessionId: "s1" } } });
+      setMode("auto");
+      session.permissionModeChanged();
+      fail();
+      await vi.waitFor(() => expect(sdk.calls).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(ofType(events, "error").map((event) => event.message)).toEqual(["키를 읽지 못함"]);
+    });
+
+    it("env를 기다리는 동안 닫으면 연결을 열지 않는다", async () => {
+      let release: () => void = () => {};
+      const env = () =>
+        new Promise<Record<string, string | undefined>>((resolve) => {
+          release = () => resolve({ ANTHROPIC_API_KEY: "k" });
+        });
+      const { sdk, session, events } = setup({ env });
+      await session.close();
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(sdk.calls).toHaveLength(0);
+      expect(ofType(events, "error")).toEqual([]);
     });
 
     it("SDK 세션 id를 모르면 다시 열지 않고 이벤트를 끝낸다", async () => {

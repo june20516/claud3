@@ -19,6 +19,7 @@ import type { StartupIo } from "../src/ui/runOptions.js";
 import type { UsageCall } from "../src/usageLog.js";
 import { addUsage, readUsage } from "../src/usageStore.js";
 import { fakeModelClient } from "./fakeModelClient.js";
+import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
 
 const profile = JSON.parse(
   readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),
@@ -49,7 +50,7 @@ function tempDir(prefix: string): string {
 const openedServices: AppServices[] = [];
 function makeServices(): AppServices {
   const services = createAppServices({
-    apiKey: "sk-test",
+    apiKey: async () => "sk-test",
     userConfig: {},
     onWarning: () => undefined,
     homeDir: tempDir("host-home-"),
@@ -203,8 +204,8 @@ async function setup(options: FakeOptions = {}) {
   const cost = {
     brief: vi.fn(async (sessionId: string | undefined): Promise<CostBrief> => ({
       sessionUsd: sessionId === undefined ? 0 : 0.42,
-      todayUsd: 3.1,
-      remainingUsd: 81.2,
+      today: { usd: 3.1 },
+      remaining: { usd: 81.2, confirmed: false },
     })),
     subscribe: (listener: (call: UsageCall) => void) => {
       usageListeners.add(listener);
@@ -233,7 +234,8 @@ async function setup(options: FakeOptions = {}) {
     readWorkspace: async () => ({ directory: "~/proj", branch: "main" }),
     // 파일 접근과 같은 findProjectRoot 결과(시험은 cwd 위 폴더)
     projectRoot: async () => "/work",
-    showThinking: () => true,
+    // main이 저장된 언어·단축키로 만든 설정(기본값과 다르게 두어 덮어쓰지 않는지 본다)
+    settings: () => ({ showThinking: false, language: "en", shortcuts: effectiveShortcuts({ find: "CmdOrCtrl+G" }) }),
     carryState: () => ({ phase: "idle" }),
     // 저장소가 아는 id는 id1 하나
     attachments: { resolve: (id) => (id === "id1" ? image : undefined) },
@@ -566,7 +568,7 @@ describe("createConversationHost", () => {
     expect(resent).toMatchObject({ id: 1, request: { toolName: "Bash" } });
     expect(after.find((message) => message.channel === "settings:changed")).toEqual({
       channel: "settings:changed",
-      settings: { showThinking: true },
+      settings: { showThinking: false, language: "en", shortcuts: effectiveShortcuts({ find: "CmdOrCtrl+G" }) },
     });
     await vi.waitFor(() =>
       expect(ctx.of("session:event").some((message) => message.event.type === "history")).toBe(true),
@@ -891,7 +893,7 @@ describe("비용 요약 알림", () => {
     expect(ctx.of("cost:summary")).toHaveLength(before);
     await vi.advanceTimersByTimeAsync(1);
     expect(ctx.of("cost:summary")).toHaveLength(before + 1);
-    expect(ctx.of("cost:summary").at(-1)?.cost).toEqual({ sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 });
+    expect(ctx.of("cost:summary").at(-1)?.cost).toEqual({ sessionUsd: 0.42, today: { usd: 3.1 }, remaining: { usd: 81.2, confirmed: false } });
     expect(ctx.cost.brief).toHaveBeenLastCalledWith("s1");
     await vi.advanceTimersByTimeAsync(5000);
     expect(ctx.of("cost:summary")).toHaveLength(before + 1);

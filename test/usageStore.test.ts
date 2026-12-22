@@ -86,12 +86,14 @@ describe("usageStore", () => {
 
   it("resetStartingCredit은 잔액·누적·날짜를 새로 쓴다", async () => {
     await addUsage(3, dir);
-    expect(await resetStartingCredit(20, "2026-12-17", dir)).toEqual({
+    const expected = {
       startingCreditUsd: 20,
       spentUsd: 0,
       startedOn: "2026-12-17",
-    });
-    expect(await readUsage(dir)).toEqual({ startingCreditUsd: 20, spentUsd: 0, startedOn: "2026-12-17" });
+      startedAt: "2026-12-17T05:30:00.000Z",
+    };
+    expect(await resetStartingCredit(20, "2026-12-17", dir, new Date("2026-12-17T05:30:00Z"))).toEqual(expected);
+    expect(await readUsage(dir)).toEqual(expected);
   });
 
   it("resetStartingCredit은 날짜 형식이 틀리면 거절한다", async () => {
@@ -102,5 +104,26 @@ describe("usageStore", () => {
     await expect(resetStartingCredit(-1, "2026-12-17", dir)).rejects.toThrow();
     await expect(resetStartingCredit(Number.NaN, "2026-12-17", dir)).rejects.toThrow();
     await expect(resetStartingCredit(Number.POSITIVE_INFINITY, "2026-12-17", dir)).rejects.toThrow();
+  });
+
+  it("resetStartingCredit은 시각을 주지 않으면 지금 시각을 startedAt에 쓴다", async () => {
+    const before = Date.now();
+    const { startedAt } = await resetStartingCredit(20, "2026-12-17", dir);
+    expect(Date.parse(startedAt ?? "")).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(startedAt ?? "")).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("addUsage는 startedAt을 보존한다", async () => {
+    await resetStartingCredit(20, "2026-12-22", dir, new Date("2026-12-22T05:30:00Z"));
+    expect((await addUsage(1, dir)).startedAt).toBe("2026-12-22T05:30:00.000Z");
+  });
+
+  it.each(["어제", "2026-12-22", 5])("ISO 시각이 아닌 startedAt %j은 그 키만 버린다", async (startedAt) => {
+    await writeFile(
+      join(dir, "usage.json"),
+      JSON.stringify({ startingCreditUsd: 50, spentUsd: 1, startedOn: "2026-12-01", startedAt }),
+      "utf8",
+    );
+    expect(await readUsage(dir)).toEqual({ startingCreditUsd: 50, spentUsd: 1, startedOn: "2026-12-01" });
   });
 });

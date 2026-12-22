@@ -2,8 +2,14 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import type { TokenUsage } from "../events.js";
 import { isRecord } from "../guards.js";
-import { estimateCostUsd } from "../pricing.js";
-import { ModelCallError, type ModelClient, type StructuredRequest, type StructuredResult } from "./client.js";
+import { estimateCostUsd, type PriceTable } from "../pricing.js";
+import {
+  ModelCallError,
+  ModelKeyUnavailableError,
+  type ModelClient,
+  type StructuredRequest,
+  type StructuredResult,
+} from "./client.js";
 
 export type MessagesCreate = (
   body: MessageCreateParamsNonStreaming,
@@ -91,13 +97,34 @@ function createDefaultMessagesCreate(apiKey: string): MessagesCreate {
   return (body, options) => client.messages.create(body, options);
 }
 
-export function createAnthropicModelClient(deps: { apiKey: string; createMessage?: MessagesCreate }): ModelClient {
-  // 기본 클라이언트는 첫 호출 때 한 번만 만든다(주입된 테스트에서는 만들지 않음)
-  let createMessage = deps.createMessage;
+export function createAnthropicModelClient(deps: {
+  /** 부를 때마다 읽는다. 키를 바꾸면 다음 호출부터 새 키로 부른다 */
+  apiKey: () => Promise<string>;
+  /** 테스트용. 있으면 키를 읽지 않고 이것으로 부른다 */
+  createMessage?: MessagesCreate;
+  /** 테스트용. 키로 클라이언트를 만든다. 없으면 `@anthropic-ai/sdk` 클라이언트 */
+  createClient?: (apiKey: string) => MessagesCreate;
+  /** 비용 추정 가격표. 호출마다 읽는다. 없으면 기본 가격표 */
+  priceTable?: () => PriceTable;
+}): ModelClient {
+  const createClient = deps.createClient ?? createDefaultMessagesCreate;
+  // 키가 바뀔 때만 클라이언트를 새로 만든다
+  let current: { apiKey: string; create: MessagesCreate } | undefined;
+  async function messagesCreate(): Promise<MessagesCreate> {
+    if (deps.createMessage !== undefined) return deps.createMessage;
+    let apiKey: string;
+    try {
+      apiKey = await deps.apiKey();
+    } catch (error) {
+      throw new ModelKeyUnavailableError(error);
+    }
+    if (current?.apiKey !== apiKey) current = { apiKey, create: createClient(apiKey) };
+    return current.create;
+  }
 
   return {
     async structured(request: StructuredRequest): Promise<StructuredResult> {
-      createMessage ??= createDefaultMessagesCreate(deps.apiKey);
+      const createMessage = await messagesCreate();
       const body: MessageCreateParamsNonStreaming = {
         model: request.model,
         max_tokens: request.maxTokens,
@@ -108,7 +135,7 @@ export function createAnthropicModelClient(deps: { apiKey: string; createMessage
       const message = await createMessage(body, request.signal === undefined ? undefined : { signal: request.signal });
 
       const usage = toTokenUsage(message.usage);
-      const costUsd = estimateCostUsd(request.model, usage);
+      const costUsd = estimateCostUsd(request.model, usage, deps.priceTable?.());
       if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") {
         throw new ModelCallError(message.stop_reason, costUsd, usage);
       }

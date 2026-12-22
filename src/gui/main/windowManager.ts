@@ -1,4 +1,4 @@
-// 창 관리자: 열린 창을 기억하고, 같은 인격은 한 창에서만 쓰게 잠근다. Electron을 모른다.
+// 창 관리자: 열린 창을 기억하고, 같은 인격은 한 창에서만 쓰게 잠근다. 관리 창(앱에 하나)은 따로 기억한다. Electron을 모른다.
 // 창은 인격을 잡거나(지금 쓰는 인격) 예약한다(곧 바꿀 인격). 다른 창에게는 둘 다 쓰는 중이다.
 
 export interface ManagedWindow {
@@ -34,12 +34,16 @@ export interface WindowManager {
   setSession(id: number, sessionId: string | undefined): void;
   /** 이미 열린 창이 있으면 focus()하고 true */
   focusIfOpen(target: { persona?: string; sessionId?: string }, exceptId?: number): boolean;
+  /** 열린 관리 창. 인격 잠금·대화 창 목록과 상관없다 */
+  manageWindowId(): number | undefined;
+  setManageWindow(id: number | undefined): void;
 }
 
 export function createWindowManager(): WindowManager {
   const windows = new Map<number, ManagedWindow>();
   /** 창 id → 예약한 인격 */
   const reservations = new Map<number, string>();
+  let manageId: number | undefined;
 
   const find = (
     match: (window: ManagedWindow) => boolean,
@@ -69,6 +73,7 @@ export function createWindowManager(): WindowManager {
     remove(id) {
       windows.delete(id);
       reservations.delete(id);
+      if (manageId === id) manageId = undefined;
     },
     get: (id) => windows.get(id),
     chatWindows: () => [...windows.values()].filter((window) => window.kind === "chat"),
@@ -109,6 +114,10 @@ export function createWindowManager(): WindowManager {
       if (!found) return false;
       found.focus();
       return true;
+    },
+    manageWindowId: () => manageId,
+    setManageWindow(id) {
+      manageId = id;
     },
   };
 }

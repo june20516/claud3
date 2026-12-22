@@ -2,8 +2,11 @@
 import type { MenuItemConstructorOptions } from "electron";
 import type { GuiTheme } from "../../userConfig.js";
 import type { MainToRenderer, UiOpenTarget } from "../shared/ipc.js";
+import type { ShortcutAction } from "../shared/shortcuts.js";
+import { MENU_LABELS, type MenuLabelKey } from "./menuLabels.js";
 
 export interface MenuActions {
+  openManage(): void;
   newConversation(): void;
   newWindow(): void;
   openProject(): void;
@@ -35,47 +38,58 @@ export function menuActionToMessage(action: UiMenuAction): MainToRenderer {
   return { channel: "ui:open", target: UI_TARGETS[action] };
 }
 
-const THEME_CHOICES: readonly { theme: GuiTheme; label: string }[] = [
-  { theme: "system", label: "시스템 설정 따름" },
-  { theme: "light", label: "밝게" },
-  { theme: "dark", label: "어둡게" },
+const THEME_CHOICES: readonly { theme: GuiTheme; labelKey: MenuLabelKey }[] = [
+  { theme: "system", labelKey: "themeSystem" },
+  { theme: "light", labelKey: "themeLight" },
+  { theme: "dark", labelKey: "themeDark" },
 ];
 
 export function buildMenuTemplate(params: {
   productName: string;
   showThinking: boolean;
   theme: GuiTheme;
+  language: "ko" | "en";
+  /** 동작별 accelerator. 빈 글은 단축키 없음 */
+  shortcuts: Record<ShortcutAction, string>;
   actions: MenuActions;
 }): MenuItemConstructorOptions[] {
   const { actions } = params;
+  const labels = MENU_LABELS[params.language];
+  /** 라벨과, 해제하지 않았으면 accelerator */
+  const named = (labelKey: MenuLabelKey, action: ShortcutAction): MenuItemConstructorOptions => {
+    const accelerator = params.shortcuts[action];
+    return accelerator === "" ? { label: labels[labelKey] } : { label: labels[labelKey], accelerator };
+  };
   return [
     {
       label: params.productName,
       submenu: [
         { role: "about" },
         { type: "separator" },
+        { ...named("manage", "openManage"), click: () => actions.openManage() },
+        { type: "separator" },
         { role: "hide" },
         { role: "hideOthers" },
         { role: "unhide" },
         { type: "separator" },
         // 종료는 before-quit에서 대화를 닫고 옮기기를 기다린다
-        { label: "종료", role: "quit", accelerator: "CmdOrCtrl+Q" },
+        { ...named("quit", "quit"), role: "quit" },
       ],
     },
     {
-      label: "파일",
+      label: labels.file,
       submenu: [
-        { label: "새 대화", accelerator: "CmdOrCtrl+N", click: () => actions.newConversation() },
-        { label: "새 창", accelerator: "Shift+CmdOrCtrl+N", click: () => actions.newWindow() },
-        { label: "프로젝트 열기…", accelerator: "CmdOrCtrl+O", click: () => actions.openProject() },
-        { label: "이전 세션…", accelerator: "CmdOrCtrl+K", click: () => actions.openSessions() },
+        { ...named("newConversation", "newConversation"), click: () => actions.newConversation() },
+        { ...named("newWindow", "newWindow"), click: () => actions.newWindow() },
+        { ...named("openProject", "openProject"), click: () => actions.openProject() },
+        { ...named("openSessions", "openSessions"), click: () => actions.openSessions() },
         { type: "separator" },
-        { label: "창 닫기", accelerator: "CmdOrCtrl+W", click: () => actions.closeWindow() },
+        { ...named("closeWindow", "closeWindow"), click: () => actions.closeWindow() },
       ],
     },
     {
       // macOS는 편집 메뉴의 역할이 있어야 입력창에서 복사·붙여넣기 단축키가 동작한다(기본 단축키는 역할이 정함)
-      label: "편집",
+      label: labels.edit,
       submenu: [
         { role: "undo" },
         { role: "redo" },
@@ -85,33 +99,33 @@ export function buildMenuTemplate(params: {
         { role: "paste" },
         { role: "selectAll" },
         { type: "separator" },
-        { label: "찾기", accelerator: "CmdOrCtrl+F", click: () => actions.find() },
+        { ...named("find", "find"), click: () => actions.find() },
       ],
     },
     {
-      label: "보기",
+      label: labels.view,
       submenu: [
-        { label: "인격 패널", accelerator: "CmdOrCtrl+B", click: () => actions.togglePersonaPanel() },
-        { label: "보조 패널", accelerator: "Alt+CmdOrCtrl+B", click: () => actions.toggleSidePanel() },
-        { label: "입력창으로", accelerator: "CmdOrCtrl+L", click: () => actions.focusInput() },
-        { label: "혼잣말 보이기", type: "checkbox", checked: params.showThinking, click: () => actions.toggleShowThinking() },
+        { ...named("personaPanel", "togglePersonaPanel"), click: () => actions.togglePersonaPanel() },
+        { ...named("sidePanel", "toggleSidePanel"), click: () => actions.toggleSidePanel() },
+        { ...named("focusInput", "focusInput"), click: () => actions.focusInput() },
+        { label: labels.showThinking, type: "checkbox", checked: params.showThinking, click: () => actions.toggleShowThinking() },
         {
-          label: "화면 밝기",
-          submenu: THEME_CHOICES.map(({ theme, label }) => ({
-            label,
+          label: labels.theme,
+          submenu: THEME_CHOICES.map(({ theme, labelKey }) => ({
+            label: labels[labelKey],
             type: "radio" as const,
             checked: params.theme === theme,
             click: () => actions.setTheme(theme),
           })),
         },
         { type: "separator" },
-        { label: "글자 크게", accelerator: "CmdOrCtrl+Plus", click: () => actions.zoom("in") },
-        { label: "글자 작게", accelerator: "CmdOrCtrl+-", click: () => actions.zoom("out") },
-        { label: "글자 원래 크기", accelerator: "CmdOrCtrl+0", click: () => actions.zoom("reset") },
+        { ...named("zoomIn", "zoomIn"), click: () => actions.zoom("in") },
+        { ...named("zoomOut", "zoomOut"), click: () => actions.zoom("out") },
+        { ...named("zoomReset", "zoomReset"), click: () => actions.zoom("reset") },
       ],
     },
     {
-      label: "창",
+      label: labels.window,
       submenu: [{ role: "minimize" }, { role: "front" }],
     },
   ];
