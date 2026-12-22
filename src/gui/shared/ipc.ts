@@ -194,12 +194,29 @@ export interface CostRow {
   persona?: { count: number; usd: number; byPurpose: { purpose: string; count: number; usd: number }[] };
 }
 
+/** 기간 금액(spec D8). 확정이 없으면 `usd`(추정)만 */
+export interface PeriodCost {
+  usd: number;
+  confirmedUsd?: number;
+  /** 확정 기준 시각(`data_refreshed_at`을 UTC 정각으로 내린 ISO 시각) */
+  confirmedUntil?: string;
+  estimatedUsd?: number;
+}
+
+/** 확정 금액 동기화 상태를 비용 패널에 보일 만큼 줄인 값 */
+export type CostSyncState = "disabled" | "needsKeyChoice" | "ok" | "failed";
+
 export interface CostDetail {
+  /** 늘 추정(spec D9) */
   sessionUsd: number;
-  todayUsd: number;
-  monthUsd: number;
+  today: PeriodCost;
+  month: PeriodCost;
   startingCreditUsd: number;
   remainingUsd: number;
+  /** 잔액에 확정 금액을 반영했는지(spec D23) */
+  remainingConfirmed: boolean;
+  confirmedUntil?: string;
+  syncState: CostSyncState;
   startedOn?: string;
   rows: CostRow[];
   readFailed: boolean;
@@ -207,8 +224,8 @@ export interface CostDetail {
 
 export interface CostBrief {
   sessionUsd: number;
-  todayUsd: number;
-  remainingUsd: number;
+  today: PeriodCost;
+  remaining: { usd: number; confirmed: boolean };
 }
 
 /** 동기화 실패 이유. 화면이 사전으로 문구를 고른다 */
@@ -409,8 +426,11 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
       return (
         isRecord(value.cost) &&
         typeof value.cost.sessionUsd === "number" &&
-        typeof value.cost.todayUsd === "number" &&
-        typeof value.cost.remainingUsd === "number"
+        isRecord(value.cost.today) &&
+        typeof value.cost.today.usd === "number" &&
+        isRecord(value.cost.remaining) &&
+        typeof value.cost.remaining.usd === "number" &&
+        typeof value.cost.remaining.confirmed === "boolean"
       );
     case "carry:state":
       return isCarryState(value.state);

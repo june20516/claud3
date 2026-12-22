@@ -78,7 +78,7 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     openPath: track("openPath", false),
     revealPath: track("revealPath", false),
     pathsExist: track("pathsExist", []),
-    costDetail: track("costDetail", { sessionUsd: 0, todayUsd: 0, monthUsd: 0, startingCreditUsd: 0, remainingUsd: 0, rows: [], readFailed: false }),
+    costDetail: track("costDetail", { sessionUsd: 0, today: { usd: 0 }, month: { usd: 0 }, startingCreditUsd: 0, remainingUsd: 0, remainingConfirmed: false, syncState: "disabled", rows: [], readFailed: false }),
     setStartingCredit: track("setStartingCredit", { ok: true }),
     pathForFile: () => "",
     ...overrides,

@@ -7,8 +7,10 @@ import {
   type PriceTable,
 } from "../../harness/pricing.js";
 import { parseUsageLines, usageLogPath, type UsageCall } from "../../usageLog.js";
-import { readUsage, remainingCreditUsd } from "../../usageStore.js";
+import { readUsage, remainingCreditUsd, type UsageSnapshot } from "../../usageStore.js";
 import type { CostBrief, CostDetail, CostRow } from "../shared/ipc.js";
+import { periodCost } from "./confirmedCost.js";
+import type { ConfirmedFile } from "./costSync.js";
 
 export interface CostFs {
   stat(path: string): Promise<{ size: number }>;
@@ -44,6 +46,10 @@ interface CostReaderParams {
   fs?: CostFs;
   /** 모델별 금액이 없는 옛 줄을 어림하는 가격표. 계산할 때마다 읽는다. 없으면 기본 가격표 */
   priceTable?: () => PriceTable;
+  /** 확정 금액(`confirmed.json`). 없거나 던지면 추정만 쓴다. 경고는 부르는 쪽 몫 */
+  readConfirmed?: () => Promise<ConfirmedFile | undefined>;
+  /** 비용 패널에 보일 동기화 상태. 없으면 disabled */
+  syncState?: () => CostDetail["syncState"];
 }
 
 export interface CostReader {
@@ -74,6 +80,27 @@ function sortByAt(calls: UsageCall[]): UsageCall[] {
     .sort((a, b) => a.key - b.key)
     .map((entry) => entry.call);
 }
+
+/** 잔액에 확정을 쓰기 시작하는 시각(spec D23): startedAt, 없으면 startedOn 다음 날 로컬 0시 */
+function balanceStart(usage: UsageSnapshot): { at: Date; exact: boolean } | undefined {
+  if (usage.startedAt) return { at: new Date(usage.startedAt), exact: true };
+  const match = usage.startedOn ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(usage.startedOn) : null;
+  if (!match) return undefined;
+  return { at: new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + 1), exact: false };
+}
+
+/** from이 든 달부터 to가 든 달까지 각 달의 1일 */
+function monthsBetween(from: Date, to: Date): Date[] {
+  const months: Date[] = [];
+  for (let month = new Date(from.getFullYear(), from.getMonth(), 1); month <= to; ) {
+    months.push(month);
+    month = new Date(month.getFullYear(), month.getMonth() + 1, 1);
+  }
+  return months;
+}
+
+/** 기록 파일의 시각 범위 끝으로 쓸 먼 미래 */
+const FAR_FUTURE = new Date(8.64e15);
 
 function sum(calls: UsageCall[]): number {
   return calls.reduce((total, call) => total + call.usd, 0);
@@ -176,32 +203,73 @@ export function createCostReader(params: CostReaderParams): CostReader {
     }
   }
 
+  async function readConfirmedSafely(): Promise<ConfirmedFile | undefined> {
+    try {
+      return await params.readConfirmed?.();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * 잔액(spec D23). 확정이 없거나 시작점을 모르면 `usage.json` 그대로. startedAt이면 그 시각부터 확정+추정,
+   * startedOn만 있으면 그 다음 날 0시부터의 추정을 확정+추정으로 바꾸고 그 전은 spentUsd로 둔다.
+   */
+  async function remaining(
+    usage: UsageSnapshot,
+    confirmed: ConfirmedFile | undefined,
+    now: Date,
+  ): Promise<{ usd: number; confirmed: boolean; failed: boolean }> {
+    const base = { usd: remainingCreditUsd(usage), confirmed: false, failed: false };
+    const start = balanceStart(usage);
+    if (!confirmed || !start || Number.isNaN(start.at.getTime()) || start.at > now) return base;
+    const files = await Promise.all(monthsBetween(start.at, now).map((month) => load(usageLogPath(params.dir, month))));
+    const calls = files.flatMap((file) => file.calls);
+    const failed = files.some((file) => file.failed);
+    const since = periodCost({ from: start.at, to: FAR_FUTURE, calls, confirmed });
+    if (since.confirmedUsd === undefined) return { ...base, failed };
+    const spent = start.exact
+      ? since.usd
+      : usage.spentUsd - periodCost({ from: start.at, to: FAR_FUTURE, calls }).usd + since.usd;
+    return { usd: Math.max(0, usage.startingCreditUsd - spent), confirmed: true, failed };
+  }
+
   async function compute(sessionId: string | undefined): Promise<CostDetail> {
     const now = params.now();
     const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const [previous, current, usage] = await Promise.all([
+    const [previous, current, usage, confirmed] = await Promise.all([
       sessionId === undefined ? { calls: [], failed: false } : load(usageLogPath(params.dir, previousMonth)),
       load(usageLogPath(params.dir, now)),
       readUsage(params.dir),
+      readConfirmedSafely(),
     ]);
-    const today = dayKey(now);
-    const todayCalls = current.calls.filter((call) => {
-      const at = new Date(call.at);
-      return !Number.isNaN(at.getTime()) && dayKey(at) === today;
-    });
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const tomorrowStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const today = periodCost({ from: todayStart, to: tomorrowStart, calls: current.calls, confirmed });
+    // 확정이 없으면 이번 달은 지금처럼 이번 달 파일 전부(시각을 읽을 수 없는 줄 포함)
+    const month = confirmed
+      ? periodCost({ from: monthStart, to: nextMonthStart, calls: current.calls, confirmed })
+      : { usd: sum(current.calls) };
+    const balance = await remaining(usage, confirmed, now);
     const sessionCalls =
       sessionId === undefined
         ? []
         : [...previous.calls, ...current.calls].filter((call) => call.sessionId === sessionId);
+    const confirmedUntil = today.confirmedUntil ?? month.confirmedUntil;
     return {
       sessionUsd: sum(sessionCalls),
-      todayUsd: sum(todayCalls),
-      monthUsd: sum(current.calls),
+      today,
+      month,
       startingCreditUsd: usage.startingCreditUsd,
-      remainingUsd: remainingCreditUsd(usage),
+      remainingUsd: balance.usd,
+      remainingConfirmed: balance.confirmed,
+      ...(confirmedUntil ? { confirmedUntil } : {}),
+      syncState: params.syncState?.() ?? "disabled",
       ...(usage.startedOn ? { startedOn: usage.startedOn } : {}),
       rows: buildRows(sortByAt(sessionCalls), params.priceTable?.()),
-      readFailed: previous.failed || current.failed,
+      readFailed: previous.failed || current.failed || balance.failed,
     };
   }
 
@@ -218,8 +286,12 @@ export function createCostReader(params: CostReaderParams): CostReader {
   return {
     detail: serialized,
     async brief(sessionId) {
-      const { sessionUsd, todayUsd, remainingUsd } = await serialized(sessionId);
-      return { sessionUsd, todayUsd, remainingUsd };
+      const detail = await serialized(sessionId);
+      return {
+        sessionUsd: detail.sessionUsd,
+        today: detail.today,
+        remaining: { usd: detail.remainingUsd, confirmed: detail.remainingConfirmed },
+      };
     },
   };
 }

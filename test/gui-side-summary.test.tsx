@@ -155,7 +155,7 @@ describe("요약 탭", () => {
   });
 
   it("비용 블록은 두 줄을 보이고 없으면 '아직 없어요'", () => {
-    setup({ cost: { sessionUsd: 1.234, todayUsd: 5.6, remainingUsd: 10 } });
+    setup({ cost: { sessionUsd: 1.234, today: { usd: 5.6 }, remaining: { usd: 10, confirmed: false } } });
     const cost = block("cost");
     expect(within(cost).getByText(t("summaryCostSession", { amount: "≈ $1.23" }))).toBeTruthy();
     expect(within(cost).getByText(t("summaryCostToday", { amount: "≈ $5.60" }))).toBeTruthy();

@@ -144,8 +144,8 @@ export function CostTab({ api, refreshKey }: CostTabProps) {
           {detail.readFailed && <p className="side-notice">{t("costReadFailed")}</p>}
           <section className="side-section cost-totals">
             <p className="cost-total">{t("costSession", { amount: formatApproxUsd(detail.sessionUsd) })}</p>
-            <p className="cost-total">{t("costToday", { amount: formatApproxUsd(detail.todayUsd) })}</p>
-            <p className="cost-total">{t("costMonth", { amount: formatApproxUsd(detail.monthUsd) })}</p>
+            <p className="cost-total">{t("costToday", { amount: formatApproxUsd(detail.today.usd) })}</p>
+            <p className="cost-total">{t("costMonth", { amount: formatApproxUsd(detail.month.usd) })}</p>
             <p className="cost-dim">{t("costConfirmLater")}</p>
           </section>
           <section className="side-section">

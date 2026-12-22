@@ -73,7 +73,7 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     openPath: stub(false),
     revealPath: stub(false),
     pathsExist: stub([]),
-    costDetail: stub({ sessionUsd: 0, todayUsd: 0, monthUsd: 0, startingCreditUsd: 0, remainingUsd: 0, rows: [], readFailed: false }),
+    costDetail: stub({ sessionUsd: 0, today: { usd: 0 }, month: { usd: 0 }, startingCreditUsd: 0, remainingUsd: 0, remainingConfirmed: false, syncState: "disabled", rows: [], readFailed: false }),
     setStartingCredit: stub({ ok: true }),
     pathForFile: () => "/p",
     ...overrides,

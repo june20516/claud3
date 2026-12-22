@@ -21,10 +21,12 @@ function hhmm(iso: string): string {
 
 const detail = (over: Partial<CostDetail> = {}): CostDetail => ({
   sessionUsd: 0.42,
-  todayUsd: 3.1,
-  monthUsd: 12,
+  today: { usd: 3.1 },
+  month: { usd: 12 },
   startingCreditUsd: 100,
   remainingUsd: 81.2,
+  remainingConfirmed: false,
+  syncState: "disabled",
   startedOn: "2026-12-01",
   rows: [],
   readFailed: false,
@@ -379,7 +381,7 @@ describe("ChatWindow 비용", () => {
 
   it("cost:summary는 상태 줄과 요약 탭 비용 블록에 쓰인다", async () => {
     const api = await setupWindow();
-    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } });
+    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, today: { usd: 3.1 }, remaining: { usd: 81.2, confirmed: false } } });
     expect(screen.getByTestId("status-cost").textContent).toBe("≈ $0.42 ▸");
     expect(screen.getByTestId("status-cost").getAttribute("title")).toBe("오늘 ≈ $3.10 · 잔액 ≈ $81.20");
     expect(within(screen.getByTestId("summary-block-cost")).getByText("오늘 ≈ $3.10")).toBeTruthy();
@@ -388,7 +390,7 @@ describe("ChatWindow 비용", () => {
   it("conversation:reset이면 상태 줄 금액을 받기 전 모양으로 비우고, 열린 비용 탭은 다시 읽는다", async () => {
     const api = await setupWindow("cost");
     expect(api.costDetail).toHaveBeenCalledTimes(1);
-    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } });
+    api.emit({ channel: "cost:summary", cost: { sessionUsd: 0.42, today: { usd: 3.1 }, remaining: { usd: 81.2, confirmed: false } } });
     await act(async () => {});
     // 열린 탭은 cost:summary로 한 번 다시 읽었다
     expect(api.costDetail).toHaveBeenCalledTimes(2);
@@ -401,7 +403,7 @@ describe("ChatWindow 비용", () => {
   });
 
   it("비용 탭이 열려 있을 때만 cost:summary 뒤 costDetail을 다시 부른다", async () => {
-    const summary = { channel: "cost:summary", cost: { sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 } } as const;
+    const summary = { channel: "cost:summary", cost: { sessionUsd: 0.42, today: { usd: 3.1 }, remaining: { usd: 81.2, confirmed: false } } } as const;
     const closed = await setupWindow("summary");
     closed.emit(summary);
     await act(async () => {});

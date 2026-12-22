@@ -36,7 +36,7 @@ const samples: MainToRenderer[] = [
   { channel: "find:result", matches: 3, active: 1 },
   { channel: "panels:state", panels: defaultPanels() },
   { channel: "tool:created", toolUseId: "t1" },
-  { channel: "cost:summary", cost: { sessionUsd: 0.1, todayUsd: 0.2, remainingUsd: 9 } },
+  { channel: "cost:summary", cost: { sessionUsd: 0.1, today: { usd: 0.2 }, remaining: { usd: 9, confirmed: false } } },
   { channel: "conversation:reset" },
   { channel: "conversation:resent", items: [{ text: "a" }, { text: "", images: ["/a.png"], imageIds: ["id1"] }] },
   { channel: "carry:state", state: { phase: "idle" } },
@@ -83,6 +83,10 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "panels:state", panels: { ...defaultPanels(), sideTab: "nope" } })).toBe(false);
     expect(isMainToRenderer({ channel: "tool:created" })).toBe(false);
     expect(isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1 } })).toBe(false);
+    expect(isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1, todayUsd: 2, remainingUsd: 3 } })).toBe(false);
+    expect(
+      isMainToRenderer({ channel: "cost:summary", cost: { sessionUsd: 1, today: { usd: 2 }, remaining: { usd: 3 } } }),
+    ).toBe(false);
     expect(isMainToRenderer({ channel: "ui:open", target: "toggleSidePanel" })).toBe(true);
     expect(isMainToRenderer(null)).toBe(false);
     expect(isMainToRenderer("window:state")).toBe(false);

@@ -203,8 +203,8 @@ async function setup(options: FakeOptions = {}) {
   const cost = {
     brief: vi.fn(async (sessionId: string | undefined): Promise<CostBrief> => ({
       sessionUsd: sessionId === undefined ? 0 : 0.42,
-      todayUsd: 3.1,
-      remainingUsd: 81.2,
+      today: { usd: 3.1 },
+      remaining: { usd: 81.2, confirmed: false },
     })),
     subscribe: (listener: (call: UsageCall) => void) => {
       usageListeners.add(listener);
@@ -891,7 +891,7 @@ describe("비용 요약 알림", () => {
     expect(ctx.of("cost:summary")).toHaveLength(before);
     await vi.advanceTimersByTimeAsync(1);
     expect(ctx.of("cost:summary")).toHaveLength(before + 1);
-    expect(ctx.of("cost:summary").at(-1)?.cost).toEqual({ sessionUsd: 0.42, todayUsd: 3.1, remainingUsd: 81.2 });
+    expect(ctx.of("cost:summary").at(-1)?.cost).toEqual({ sessionUsd: 0.42, today: { usd: 3.1 }, remaining: { usd: 81.2, confirmed: false } });
     expect(ctx.cost.brief).toHaveBeenLastCalledWith("s1");
     await vi.advanceTimersByTimeAsync(5000);
     expect(ctx.of("cost:summary")).toHaveLength(before + 1);

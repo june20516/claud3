@@ -76,7 +76,7 @@ export function StatusBar({ state, cost, onOpenCost, onSetMode, onSetModel, list
       <span className="status-spacer" />
       <button type="button" className="status-cost" data-testid="status-cost" onClick={onOpenCost}
         {...(cost === undefined ? {} : {
-          title: t("statusCostTitle", { today: formatApproxUsd(cost.todayUsd), remaining: formatApproxUsd(cost.remainingUsd) }),
+          title: t("statusCostTitle", { today: formatApproxUsd(cost.today.usd), remaining: formatApproxUsd(cost.remaining.usd) }),
         })}>
         {formatApproxUsd(cost?.sessionUsd ?? 0)} ▸
       </button>

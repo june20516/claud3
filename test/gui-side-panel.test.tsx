@@ -240,7 +240,7 @@ function fakeApi(): FakeApi {
     openPath: fn(false),
     revealPath: fn(false),
     pathsExist: fn([]),
-    costDetail: fn({ sessionUsd: 0, todayUsd: 0, monthUsd: 0, startingCreditUsd: 0, remainingUsd: 0, rows: [], readFailed: false }),
+    costDetail: fn({ sessionUsd: 0, today: { usd: 0 }, month: { usd: 0 }, startingCreditUsd: 0, remainingUsd: 0, remainingConfirmed: false, syncState: "disabled", rows: [], readFailed: false }),
     setStartingCredit: fn({ ok: true }),
     pathForFile: () => "",
   };

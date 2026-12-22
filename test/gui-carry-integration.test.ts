@@ -122,7 +122,7 @@ function setup() {
         openSession: async () => undefined,
         openSessionSheet: () => undefined,
       },
-      cost: { brief: async () => ({ sessionUsd: 0, todayUsd: 0, remainingUsd: 0 }), subscribe: () => () => undefined },
+      cost: { brief: async () => ({ sessionUsd: 0, today: { usd: 0 }, remaining: { usd: 0, confirmed: false } }), subscribe: () => () => undefined },
       nextRequestId: () => ++requestId,
     });
   let host = makeHost("rapi");

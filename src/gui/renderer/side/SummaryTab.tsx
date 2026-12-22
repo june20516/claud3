@@ -83,7 +83,7 @@ function blockBody(id: SummaryBlockId, state: SidePanelState, cost: CostBrief | 
       return (
         <>
           <p className="summary-line">{t("summaryCostSession", { amount: formatApproxUsd(cost.sessionUsd) })}</p>
-          <p className="summary-line">{t("summaryCostToday", { amount: formatApproxUsd(cost.todayUsd) })}</p>
+          <p className="summary-line">{t("summaryCostToday", { amount: formatApproxUsd(cost.today.usd) })}</p>
         </>
       );
     case "generated": {
