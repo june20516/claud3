@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CostApiError,
   SYNC_INTERVAL_MS,
   createCostSync,
   matchKeyHint,
@@ -217,6 +218,24 @@ describe("createCostSync", () => {
     ]);
   });
 
+  it("listAppKeys 실패는 code를 가진 CostApiError이고 키 값을 담지 않는다", async () => {
+    const { sync } = makeSync({ route: () => ({ status: 401, body: { error: { message: ADMIN_KEY } } }) });
+    const error: unknown = await sync.listAppKeys().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CostApiError);
+    expect((error as CostApiError).code).toBe("auth");
+    expect(String((error as Error).message)).not.toContain("TOPSECRET");
+
+    const broken = makeSync({ route: () => ({ status: 200, body: { data: 1 } }) });
+    await expect(broken.sync.listAppKeys()).rejects.toMatchObject({ code: "format" });
+  });
+
+  it("confirmed.json을 쓰지 못하면 write이고 경고한다", async () => {
+    await mkdir(join(dir, "usage", "confirmed.json"), { recursive: true });
+    const { sync, warnings } = makeSync({ keyId: "apikey_01", route: () => costPage([]) });
+    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "write" });
+    expect(warnings.some((w) => w.includes("쓰지 못했습니다"))).toBe(true);
+  });
+
   it("저장된 키 id가 있으면 목록을 부르지 않는다", async () => {
     const { sync, fetch } = makeSync({ keyId: "apikey_77", route: route() });
     await sync.syncNow();
@@ -350,15 +369,15 @@ describe("createCostSync", () => {
     expect((await confirmedJson()).hours).toEqual({ "2026-12-10T01:00:00.000Z": 3, "2026-12-11T01:00:00.000Z": 2 });
   });
 
-  it("두 번째 410은 연결 실패", async () => {
+  it("두 번째 410은 network", async () => {
     const { sync } = makeSync({
       keyId: "apikey_01",
       route: (url) => (url.searchParams.get("page") ? { status: 410, body: {} } : costPage([], { has_more: true, next_page: "p2" })),
     });
-    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "연결 실패" });
+    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "network" });
   });
 
-  it("401은 '인증 실패', 5xx·예외는 '연결 실패', 형식이 틀리면 '응답 형식 오류', 앞의 confirmed.json은 그대로", async () => {
+  it("401·403은 auth, 5xx·예외는 network, 형식이 틀리면 format, 앞의 confirmed.json은 그대로", async () => {
     const before: ConfirmedFile = {
       apiKeyId: "apikey_01",
       refreshedAt: "2026-12-20T00:00:00Z",
@@ -366,12 +385,12 @@ describe("createCostSync", () => {
       hours: { "2026-12-10T01:00:00.000Z": 5 },
     };
     const cases: Array<[Route, string]> = [
-      [() => ({ status: 401, body: {} }), "인증 실패"],
-      [() => ({ status: 403, body: {} }), "인증 실패"],
-      [() => ({ status: 503, body: {} }), "연결 실패"],
-      [() => { throw new Error("ECONNRESET"); }, "연결 실패"],
-      [() => ({ status: 200, body: { data: "nope" } }), "응답 형식 오류"],
-      [() => costPage([{ start: "2026-12-10T01:00:00Z", amount: "abc" }]), "응답 형식 오류"],
+      [() => ({ status: 401, body: {} }), "auth"],
+      [() => ({ status: 403, body: {} }), "auth"],
+      [() => ({ status: 503, body: {} }), "network"],
+      [() => { throw new Error("ECONNRESET"); }, "network"],
+      [() => ({ status: 200, body: { data: "nope" } }), "format"],
+      [() => costPage([{ start: "2026-12-10T01:00:00Z", amount: "abc" }]), "format"],
     ];
     for (const [r, error] of cases) {
       await writeConfirmed(before);
@@ -383,7 +402,7 @@ describe("createCostSync", () => {
 
   it("키 목록을 받지 못해도 같은 실패 이유를 쓴다", async () => {
     const { sync } = makeSync({ route: () => ({ status: 401, body: {} }) });
-    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "인증 실패" });
+    expect(await sync.syncNow()).toMatchObject({ state: "idle", lastError: "auth" });
   });
 
   it("오류 문구·경고에 Admin 키 값이 없다", async () => {

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { isRecord } from "../../harness/guards.js";
 import { readJsonFile, writeFileAtomic } from "../../harness/store/jsonFile.js";
-import type { AppKeyChoice, CostSyncStatus } from "../shared/ipc.js";
+import type { AppKeyChoice, CostSyncErrorCode, CostSyncStatus } from "../shared/ipc.js";
 import { ANTHROPIC_API_BASE, ANTHROPIC_VERSION, isUnauthorized, type FetchLike } from "./keyCheck.js";
 
 /** 자동 동기화 간격(spec D11) */
@@ -17,19 +17,11 @@ const KEEP_MS = 365 * DAY_MS;
 const EARLIEST_MS = Date.parse("2026-01-01T00:00:00Z");
 const COST_BETA = "analytics-usage-cost-2026-08-24";
 
-/** 실패 이유(spec 5.3·6.4). 키 값은 담지 않는다 */
-const SYNC_ERRORS = {
-  auth: "인증 실패",
-  network: "연결 실패",
-  format: "응답 형식 오류",
-  write: "저장 실패",
-} as const;
-type SyncErrorKind = keyof typeof SYNC_ERRORS;
-
-class SyncError extends Error {
-  constructor(readonly kind: SyncErrorKind) {
-    super(SYNC_ERRORS[kind]);
-    this.name = "SyncError";
+/** 비용·키 목록 API 실패. code만 담고 키 값·서버 응답 글은 담지 않는다 */
+export class CostApiError extends Error {
+  constructor(readonly code: CostSyncErrorCode) {
+    super(`비용 API 호출 실패: ${code}`);
+    this.name = "CostApiError";
   }
 }
 
@@ -128,18 +120,18 @@ interface CostPage {
 }
 
 function parseCostPage(body: unknown): CostPage {
-  if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") throw new SyncError("format");
+  if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") throw new CostApiError("format");
   const refreshed = body.data_refreshed_at ?? null;
-  if (refreshed !== null && typeof refreshed !== "string") throw new SyncError("format");
+  if (refreshed !== null && typeof refreshed !== "string") throw new CostApiError("format");
   const next = body.next_page ?? null;
-  if (next !== null && typeof next !== "string") throw new SyncError("format");
-  if (body.has_more && next === null) throw new SyncError("format");
+  if (next !== null && typeof next !== "string") throw new CostApiError("format");
+  if (body.has_more && next === null) throw new CostApiError("format");
   const rows = body.data.map((row: unknown) => {
-    if (!isRecord(row) || !isRecord(row.cost) || typeof row.starting_at !== "string") throw new SyncError("format");
+    if (!isRecord(row) || !isRecord(row.cost) || typeof row.starting_at !== "string") throw new CostApiError("format");
     const { amount, currency } = row.cost;
     const start = Date.parse(row.starting_at);
     const cents = typeof amount === "string" && amount.trim() !== "" ? Number(amount) : Number.NaN;
-    if (!Number.isFinite(cents) || Number.isNaN(start) || typeof currency !== "string") throw new SyncError("format");
+    if (!Number.isFinite(cents) || Number.isNaN(start) || typeof currency !== "string") throw new CostApiError("format");
     return { hour: new Date(start).toISOString(), cents, currency };
   });
   return { rows, refreshedAt: refreshed, nextPage: body.has_more ? next : null };
@@ -152,9 +144,9 @@ interface KeyPage {
 }
 
 function parseKeyPage(body: unknown): KeyPage {
-  if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") throw new SyncError("format");
+  if (!isRecord(body) || !Array.isArray(body.data) || typeof body.has_more !== "boolean") throw new CostApiError("format");
   const keys = body.data.map((row: unknown): AppKeyChoice => {
-    if (!isRecord(row) || typeof row.id !== "string" || typeof row.partial_key_hint !== "string") throw new SyncError("format");
+    if (!isRecord(row) || typeof row.id !== "string" || typeof row.partial_key_hint !== "string") throw new CostApiError("format");
     return {
       id: row.id,
       name: typeof row.name === "string" ? row.name : row.id,
@@ -197,15 +189,15 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
         headers: { "x-api-key": adminKey, "anthropic-version": ANTHROPIC_VERSION, "anthropic-beta": COST_BETA },
       });
     } catch {
-      throw new SyncError("network");
+      throw new CostApiError("network");
     }
-    if (isUnauthorized(response.status)) throw new SyncError("auth");
+    if (isUnauthorized(response.status)) throw new CostApiError("auth");
     if (response.status === 410) throw new PageGoneError();
-    if (response.status < 200 || response.status >= 300) throw new SyncError("network");
+    if (response.status < 200 || response.status >= 300) throw new CostApiError("network");
     try {
       return await response.json();
     } catch {
-      throw new SyncError("format");
+      throw new CostApiError("format");
     }
   }
 
@@ -219,7 +211,7 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
       try {
         page = parseKeyPage(await getJson(`${ANTHROPIC_API_BASE}/v1/organizations/api_keys?${params}`, adminKey));
       } catch (error) {
-        throw error instanceof PageGoneError ? new SyncError("network") : error;
+        throw error instanceof PageGoneError ? new CostApiError("network") : error;
       }
       keys.push(...page.keys);
       if (!page.hasMore) return keys;
@@ -234,7 +226,7 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
         return await fetchChunkOnce(adminKey, keyId, start, end);
       } catch (error) {
         if (!(error instanceof PageGoneError)) throw error;
-        if (attempt >= 1) throw new SyncError("network");
+        if (attempt >= 1) throw new CostApiError("network");
       }
     }
   }
@@ -328,12 +320,12 @@ export function createCostSync(deps: CostSyncDeps): CostSync {
         await writeFileAtomic(confirmedPath(deps.dir), `${JSON.stringify(file, null, 2)}\n`);
       } catch (error) {
         deps.onWarning(`confirmed.json을 쓰지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
-        throw new SyncError("write");
+        throw new CostApiError("write");
       }
       return { state: "idle", syncedAt: file.syncedAt, refreshedAt: file.refreshedAt };
     } catch (error) {
-      const kind: SyncErrorKind = error instanceof SyncError ? error.kind : "network";
-      return { state: "idle", ...meta, lastError: SYNC_ERRORS[kind] };
+      const code: CostSyncErrorCode = error instanceof CostApiError ? error.code : "network";
+      return { state: "idle", ...meta, lastError: code };
     }
   }
 

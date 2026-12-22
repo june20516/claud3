@@ -211,11 +211,14 @@ export interface CostBrief {
   remainingUsd: number;
 }
 
+/** 동기화 실패 이유. 화면이 사전으로 문구를 고른다 */
+export type CostSyncErrorCode = "auth" | "network" | "format" | "write";
+
 /** 확정 금액 동기화 상태(spec 4.3). Admin 키가 없으면 disabled, 앱 키 id를 못 정하면 needsKeyChoice */
 export type CostSyncStatus =
   | { state: "disabled" }
   | { state: "needsKeyChoice" }
-  | { state: "idle" | "running"; syncedAt?: string; refreshedAt?: string; lastError?: string };
+  | { state: "idle" | "running"; syncedAt?: string; refreshedAt?: string; lastError?: CostSyncErrorCode };
 
 /** 앱 키 id를 고를 때 보이는 Admin API 키 목록 한 줄 */
 export interface AppKeyChoice {
