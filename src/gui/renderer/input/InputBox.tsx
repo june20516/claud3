@@ -196,6 +196,8 @@ export function InputBox(props: InputBoxProps) {
 
   // 클립보드 그림의 파일 이름("image.png")은 뜻이 없어 넘기지 않는다
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    // 표·문서를 복사하면 글과 그 모습을 그린 그림이 함께 온다. 글이 있으면 글을 붙인다
+    if (e.clipboardData.getData("text/plain") !== "") return;
     const images = Array.from(e.clipboardData.files).filter((file) => imageType(file) !== undefined);
     if (images.length === 0) return;
     e.preventDefault();

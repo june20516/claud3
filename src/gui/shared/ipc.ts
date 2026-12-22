@@ -42,6 +42,8 @@ export interface SessionCard {
 
 /** 그림 원본 하나의 크기 상한 */
 export const ATTACHMENT_MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+/** 저장하는 그림의 긴 변 상한(px) */
+export const ATTACHMENT_MAX_EDGE = 1568;
 /** 한 메시지에 싣는 그림 수 상한 */
 export const ATTACHMENT_MAX_PER_MESSAGE = 5;
 

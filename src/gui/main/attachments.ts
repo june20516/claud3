@@ -5,7 +5,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { InputImage } from "../../harness/runner.js";
 import { writeFileAtomic } from "../../harness/store/jsonFile.js";
-import { ATTACHMENT_MAX_PER_MESSAGE, ATTACHMENT_MAX_SOURCE_BYTES, type AttachmentResult } from "../shared/ipc.js";
+import { ATTACHMENT_MAX_EDGE, ATTACHMENT_MAX_PER_MESSAGE, ATTACHMENT_MAX_SOURCE_BYTES, type AttachmentResult } from "../shared/ipc.js";
 import { isWithin } from "./fileAccess.js";
 
 export type { AttachmentResult };
@@ -34,7 +34,7 @@ export interface AttachmentStore {
 export const ATTACHMENT_LIMITS = {
   maxSourceBytes: ATTACHMENT_MAX_SOURCE_BYTES,
   maxPerMessage: ATTACHMENT_MAX_PER_MESSAGE,
-  maxEdge: 1568,
+  maxEdge: ATTACHMENT_MAX_EDGE,
   maxStoredBytes: 3_932_160,
   jpegQuality: 80,
   thumbEdge: 160,

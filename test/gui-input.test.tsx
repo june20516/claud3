@@ -39,7 +39,8 @@ function drop(box: HTMLTextAreaElement, files: File[]) {
 }
 
 /** 기본 동작(글 붙여넣기)을 막았으면 false */
-const paste = (box: HTMLTextAreaElement, files: File[]) => fireEvent.paste(box, { clipboardData: { files } });
+const paste = (box: HTMLTextAreaElement, files: File[], text = "") =>
+  fireEvent.paste(box, { clipboardData: { files, getData: (type: string) => (type === "text/plain" ? text : "") } });
 
 const thumbs = () => document.querySelectorAll(".input-chip img");
 const enter = (box: HTMLTextAreaElement) => fireEvent.keyDown(box, { key: "Enter" });
@@ -165,6 +166,12 @@ describe("InputBox", () => {
     const { props, box } = setup();
     expect(paste(box, [])).toBe(true);
     expect(props.prepareAttachment).not.toHaveBeenCalled();
+  });
+  it("글과 그림이 함께 있는 붙여넣기는 글만 붙이고 그림은 붙이지 않는다", () => {
+    const { props, box } = setup();
+    expect(paste(box, [png()], "셀 1\t셀 2")).toBe(true);
+    expect(props.prepareAttachment).not.toHaveBeenCalled();
+    expect(document.querySelectorAll(".input-chip").length).toBe(0);
   });
   it("gif·webp는 png로 바꿔 넘기고, 변환에 실패하면 실패 칩이 된다", async () => {
     const convertToPng = vi.fn(async (file: Blob) => {

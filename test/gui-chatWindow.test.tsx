@@ -693,7 +693,7 @@ describe("ChatWindow: 그림", () => {
 
   it("붙여넣은 그림은 id로 보내고, 실패한 턴의 다시 보내기도 같은 id를 보낸다", async () => {
     const api = setup({}, { prepareAttachment: vi.fn(async () => ready) });
-    fireEvent.paste(textarea(), { clipboardData: { files: [image()] } });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
     await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
     fireEvent.keyDown(textarea(), { key: "Enter" });
     await waitFor(() => expect(api.send).toHaveBeenCalledWith("", [], ["id1"]));
@@ -706,7 +706,7 @@ describe("ChatWindow: 그림", () => {
 
   it("응답 중에 붙인 그림은 대기했다가 턴이 끝나면 보낸다", async () => {
     const api = setup({ busy: true }, { prepareAttachment: vi.fn(async () => ready) });
-    fireEvent.paste(textarea(), { clipboardData: { files: [image()] } });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
     await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
     type("이거");
     expect(api.send).not.toHaveBeenCalled();
