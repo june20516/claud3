@@ -21,8 +21,10 @@ export interface InputBoxProps {
   blocked?: boolean;
   hint?: "question" | "permission" | "plan";
   queued?: string;
-  /** 쓰던 글 뒤에 줄을 바꿔 잇고, 첨부는 칩으로 되살린다 */
+  /** 쓰던 글 뒤에 줄을 바꿔 잇고(명령을 쓰던 중이면 앞에), 첨부는 칩으로 되살린다 */
   restore?: RestoredInput;
+  /** 대화에 안내 한 줄을 낸다(되돌리지 못한 그림 장수 등) */
+  onNotice?(text: string): void;
   /** busy면 부모가 대기 메시지로 들고 있다. */
   onSubmit(text: string, files: string[], imageIds: string[]): void;
   /** undefined = 대기 취소 */
@@ -43,6 +45,12 @@ const HINT_KEYS = { question: "answerToQuestion", permission: "answerToPermissio
 
 function baseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
+}
+
+/** 되돌린 글을 쓰던 글과 줄바꿈으로 잇는다. 쓰던 글이 명령이면 되돌린 글을 앞에 둔다 */
+function joinRestored(current: string, restored: string): string {
+  if (current === "") return restored;
+  return current.startsWith("/") ? `${restored}\n${current}` : `${current}\n${restored}`;
 }
 
 export function InputBox(props: InputBoxProps) {
@@ -134,18 +142,20 @@ export function InputBox(props: InputBoxProps) {
     }
   };
 
-  /** 되돌린 말: 글은 쓰던 글 뒤에 줄을 바꿔 잇고, 경로·그림은 칩으로 다시 단다(그림 장수 상한을 넘는 것은 뺀다) */
+  /**
+   * 되돌린 말: 글은 쓰던 글 뒤에 줄을 바꿔 잇고(쓰던 글이 명령이면 합친 글이 명령으로 읽히지 않게 앞에 둔다),
+   * 경로·그림은 칩으로 다시 단다. 그림 장수 상한을 넘는 것은 달지 않고 몇 장인지 알린다
+   */
   const restoreInput = (restored: RestoredInput) => {
-    if (restored.text !== "") setText((current) => (current === "" ? restored.text : `${current}\n${restored.text}`));
+    if (restored.text !== "") setText((current) => joinRestored(current, restored.text));
     const chips: Attachment[] = restored.files.map((path) => ({
       key: nextKey.current++, name: baseName(path), kind: "path", state: "ready", path,
     }));
-    let imageCount = attachmentsRef.current.filter((a) => a.kind === "image" && a.state !== "failed").length;
-    for (const id of restored.imageIds) {
-      if (imageCount >= ATTACHMENT_MAX_PER_MESSAGE) {
-        setOverLimit(true);
-        break;
-      }
+    const imageCount = attachmentsRef.current.filter((a) => a.kind === "image" && a.state !== "failed").length;
+    const room = Math.max(ATTACHMENT_MAX_PER_MESSAGE - imageCount, 0);
+    const dropped = restored.imageIds.length - room;
+    if (dropped > 0) props.onNotice?.(t("restoreImagesDropped", { count: dropped, max: ATTACHMENT_MAX_PER_MESSAGE }));
+    for (const id of restored.imageIds.slice(0, room)) {
       const known = preparedImages.current.get(id);
       chips.push({
         key: nextKey.current++,
@@ -155,7 +165,6 @@ export function InputBox(props: InputBoxProps) {
         id,
         ...(known?.thumb === undefined ? {} : { thumb: known.thumb }),
       });
-      imageCount += 1;
     }
     if (chips.length > 0) commitAttachments([...attachmentsRef.current, ...chips]);
   };

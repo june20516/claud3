@@ -679,6 +679,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
                 {...(hint === undefined ? {} : { hint })}
                 {...(queued === undefined ? {} : { queued: queuedLabel(queued) })}
                 {...(restored === undefined ? {} : { restore: restored })}
+                onNotice={(text) => dispatchChat({ type: "notice", text, level: "warn" })}
                 onSubmit={submit}
                 onEditQueued={(text) => commitQueued(text === undefined || queued === undefined ? undefined : { ...queued, text })}
                 onInterrupt={() => { api.interrupt().catch(warn); }}

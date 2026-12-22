@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HarnessEvent } from "../src/harness/events.js";
@@ -707,6 +707,35 @@ describe("ChatWindow 이어가기", () => {
     expect(textarea().value).toBe("쓰던 글\n대기 말");
   });
 
+  it("멈추고 시작할 때 입력창에 명령을 쓰던 중이면 대기 말을 그 앞에 두어 명령으로 읽히지 않게 한다", async () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    fireEvent.change(textarea(), { target: { value: "/cost" } });
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(textarea().value).toBe("대기 말\n/cost");
+  });
+
+  it("멈추고 시작하면 대기시킨 파일 경로 칩도 돌아와 다시 보낼 때 실린다", async () => {
+    const api = setup({ busy: true }, { pathForFile: () => "/x/b.txt" });
+    const area = textarea().parentElement as HTMLElement;
+    const dropped = createEvent.drop(area);
+    Object.defineProperty(dropped, "dataTransfer", { value: { files: [new File(["x"], "b.txt")] } });
+    fireEvent(area, dropped);
+    expect(screen.getByText("b.txt")).toBeTruthy();
+    type("봐 줘");
+    expect(screen.queryByText("b.txt")).toBeNull();
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(screen.getByText("b.txt")).toBeTruthy();
+    api.emit({ channel: "window:state", state: { ...baseState, busy: false } });
+    fireEvent.click(within(screen.getByTestId("persona-sheet")).getByRole("button", { name: "닫기" }));
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("봐 줘", ["/x/b.txt"], []));
+  });
+
   it("이어가기가 시작되면 대기시킨 말을 거둔다", () => {
     const api = setup({ busy: true });
     type("대기 말");
@@ -804,6 +833,22 @@ describe("ChatWindow: 그림", () => {
     fireEvent.click(within(screen.getByTestId("persona-sheet")).getByRole("button", { name: "닫기" }));
     fireEvent.keyDown(textarea(), { key: "Enter" });
     await waitFor(() => expect(api.send).toHaveBeenCalledWith("이거", [], ["id1"]));
+  });
+
+  it("되돌릴 그림이 5장 제한을 넘으면 넘는 것은 칩으로 달지 않고 몇 장인지 알린다", async () => {
+    let next = 0;
+    const prepareAttachment = vi.fn(async () => ({ ...ready, id: `id${next++}` }));
+    const api = setup({ busy: true }, { prepareAttachment });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image(), image(), image(), image(), image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelectorAll(".input-chip.ready").length).toBe(5));
+    type("많이");
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelectorAll(".input-chip.ready").length).toBe(1));
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    await screen.findByTestId("persona-sheet");
+    expect(document.querySelectorAll(".input-chip.ready").length).toBe(5);
+    expect(screen.getByText("그림 1장은 5장 제한을 넘어 되돌리지 못했어요. 다시 붙여 주세요")).toBeTruthy();
   });
 
   it("응답 중에 붙인 그림은 대기했다가 턴이 끝나면 보낸다", async () => {

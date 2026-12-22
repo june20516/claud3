@@ -20,6 +20,7 @@ export const M = {
   stop: "중단",
   queuedLabel: "대기 중",
   queuedImages: "그림 {count}장",
+  restoreImagesDropped: "그림 {count}장은 {max}장 제한을 넘어 되돌리지 못했어요. 다시 붙여 주세요",
   cancelQueued: "대기 취소",
   removeFile: "첨부 빼기",
   needMessage: "메시지를 함께 써 주세요",

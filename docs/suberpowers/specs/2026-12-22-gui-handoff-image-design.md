@@ -136,7 +136,7 @@ export type CarryOver = {
 
 **같은 인격 이어받기** (`newConversation(persona === 지금, carry: true)`)
 
-1. 턴 중이면 화면이 먼저 `ConfirmStop`으로 멈춘다(3a와 같음). 멈추고 시작을 고르면 화면은 대기시킨 말을 보내지 않고 입력창으로 되돌린다(멈춘 턴 끝에 보내지면 흐름이 바쁨으로 실패한다). 글은 입력창에 쓰던 글이 있으면 그 뒤에 줄을 바꿔 잇고, 첨부(파일 경로·준비된 그림)는 입력창 칩으로 되살린다. 세션에 기록이 없으면(`window:state`의 `hasRecord` 거짓) 이어받기는 비활성이고, 그래도 이어받기 요청이 오면 main은 이어받지 않는 새 대화로 연다. 이어가기가 도는 동안 main은 같은 창의 새 대화·세션 열기를 무시한다.
+1. 턴 중이면 화면이 먼저 `ConfirmStop`으로 멈춘다(3a와 같음). 멈추고 시작을 고르면 화면은 대기시킨 말을 보내지 않고 입력창으로 되돌린다(멈춘 턴 끝에 보내지면 흐름이 바쁨으로 실패한다). 글은 입력창에 쓰던 글이 있으면 그 뒤에 줄을 바꿔 잇고(쓰던 글이 `/`로 시작하는 명령이면 합친 글이 명령으로 읽히지 않게 대기 말을 앞에 둔다), 첨부(파일 경로·준비된 그림)는 입력창 칩으로 되살린다. 입력창에 이미 붙인 그림과 합쳐 5장 상한을 넘는 그림은 칩으로 달지 않고 "그림 N장은 5장 제한을 넘어 되돌리지 못했어요. 다시 붙여 주세요" 안내를 낸다. 세션에 기록이 없으면(`window:state`의 `hasRecord` 거짓) 이어받기는 비활성이고, 그래도 이어받기 요청이 오면 main은 이어받지 않는 새 대화로 연다. 이어가기가 도는 동안 main은 같은 창의 새 대화·세션 열기를 무시한다.
 2. 호스트를 "숨은 턴" 상태로 두고 `carry:state { phase: "summarizing" }`을 보낸다. 이 동안 호스트는 이 세션의 `session:event`를 화면에 보내지 않는다(비용 기록·인격 런타임은 그대로 받음).
 3. `runInjectedTurn(SUMMARY_REQUEST, { tag: "carrySummary", blockTools: true })`.
 4. 성공하면 `conversation:reset`을 보낸 뒤 `replaceSession(undefined, { carryOver: { kind: "summary", fromSessionId, text } })`. 새 세션이 `carry_over`를 내고 화면은 맨 위에 "이전 대화 요약" 카드를 그린다. 인격은 첫 마디를 하지 않는다. `carry:state { phase: "idle" }`.
