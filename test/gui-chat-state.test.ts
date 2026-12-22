@@ -16,7 +16,7 @@ import {
 function run(actions: (ChatAction | HarnessEvent)[], start: ChatState = initialChatState()): ChatState {
   return actions.reduce<ChatState>((state, action) => {
     const isAction =
-      ["event", "print", "questionCancelled", "userSent", "reset", "handoffDone", "greetingFailed"].includes(action.type) || (action.type === "notice" && "level" in action);
+      ["event", "print", "questionCancelled", "userSent", "sendFailed", "reset", "handoffDone", "greetingFailed"].includes(action.type) || (action.type === "notice" && "level" in action);
     const wrapped: ChatAction = isAction ? (action as ChatAction) : { type: "event", event: action as HarnessEvent };
     return reduceChat(state, wrapped, 1000);
   }, start);
@@ -433,6 +433,20 @@ describe("reduceChat: 이어받은 글·넘김·그림", () => {
     expect(usersOf(resent)[0]).not.toHaveProperty("awaitingImages");
     const late = run([inputEvent("", ["/a/1.png"])], resent);
     expect(usersOf(late)).toHaveLength(1);
+  });
+
+  it("보내기에 실패하면 그 항목은 그림을 기다리지 않아 다음 그림이 옛 항목에 붙지 않는다", () => {
+    const state = run([
+      { type: "userSent", text: "", imageIds: ["a"] },
+      { type: "sendFailed" },
+      { type: "userSent", text: "", imageIds: ["b"] },
+      inputEvent("", ["/b.png"]),
+    ]);
+    const users = usersOf(state);
+    expect(users).toHaveLength(2);
+    expect(users[0]).not.toHaveProperty("awaitingImages");
+    expect(users[0]).not.toHaveProperty("images");
+    expect(users[1]).toMatchObject({ images: ["/b.png"] });
   });
 
   it("앱이 넣은 입력(인수인계 턴) 뒤 실패하면 사용자의 이전 말을 다시 보내지 않는다", () => {

@@ -56,6 +56,8 @@ export type ChatAction =
   | { type: "questionCancelled" }
   /** imageIds: 그림과 함께 보냈다(경로는 main의 input이 알려 준다). images: 이미 아는 그림 경로(교체 뒤 다시 그린 말) */
   | { type: "userSent"; text: string; imageIds?: string[]; images?: string[] }
+  /** 마지막 보내기가 main에 닿지 않았다: 그 말은 그림 경로를 받지 못한다 */
+  | { type: "sendFailed" }
   /** 다른 인격에게 넘겼다(main의 carry:handoffDone) */
   | { type: "handoffDone"; toDisplayName: string }
   /** 새 인격의 첫 마디를 받지 못했다(main의 greeting:failed) */
@@ -251,6 +253,20 @@ function attachImages(state: ChatState, text: string, images: string[]): ChatSta
       if (at !== index || item.kind !== "user") return item;
       const { awaitingImages: _awaiting, ...rest } = item;
       return { ...rest, images };
+    }),
+  };
+}
+
+/** 그림을 기다리는 가장 최근 항목의 표시를 지운다(input이 오지 않을 말이 다음 그림을 가로채지 않게) */
+function stopAwaitingImages(state: ChatState): ChatState {
+  const index = state.items.findLastIndex((item) => item.kind === "user" && item.awaitingImages === true);
+  if (index === -1) return state;
+  return {
+    ...state,
+    items: state.items.map((item, at): ChatItem => {
+      if (at !== index || item.kind !== "user") return item;
+      const { awaitingImages: _awaiting, ...rest } = item;
+      return rest;
     }),
   };
 }
@@ -453,6 +469,8 @@ export function reduceChat(state: ChatState, action: ChatAction, now: number): C
         progress: { startedAt: now, tokens: 0, compacting: false },
       };
     }
+    case "sendFailed":
+      return stopAwaitingImages(state);
     case "handoffDone":
       return addHandoffDivider(state, action.toDisplayName);
     case "greetingFailed":

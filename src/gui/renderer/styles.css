@@ -262,8 +262,8 @@ button.monologue:hover:not(:disabled) { background: none; color: var(--c-text-2)
 .input-chip button:hover:not(:disabled) { background: none; color: var(--c-text); }
 .input-chip-note { color: var(--c-text-3); }
 .input-chip img { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
-.input-chip.failed { border-color: var(--c-del-fg); }
-.input-chip.failed .input-chip-note { color: var(--c-del-fg); }
+.input-chip.failed { border-color: var(--c-danger); }
+.input-chip.failed .input-chip-note { color: var(--c-danger); }
 .input-attach { flex: none; width: 32px; height: 32px; padding: 0; border: 0; background: none; }
 .input-send, .input-stop { flex: none; width: 32px; height: 32px; padding: 0; }
 .input-send:not(:disabled) { border-color: var(--c-brand); background: var(--c-brand); color: var(--c-on-brand); }

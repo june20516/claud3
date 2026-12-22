@@ -64,6 +64,11 @@ interface Queued {
   imageIds: string[];
 }
 
+/** 대기 칩에 보일 글. 그림만 대기시켰으면 장수 */
+function queuedLabel({ text, imageIds }: Queued): string {
+  return text === "" && imageIds.length > 0 ? t("queuedImages", { count: imageIds.length }) : text;
+}
+
 interface FindState {
   text: string;
   result?: { matches: number; active: number };
@@ -186,8 +191,12 @@ export function ChatWindow({ api }: { api: AppApi }) {
     carryRef.current = next;
     setCarry(next);
     setHandedOff(false);
-    // 열려 있던 시트로 대화를 바꾸지 못하게 닫는다
-    if (next.phase !== "idle") setOverlay(undefined);
+    if (next.phase !== "idle") {
+      // 열려 있던 시트로 대화를 바꾸지 못하게 닫는다
+      setOverlay(undefined);
+      // 대기시킨 말이 턴 끝에 보내지면 앱의 턴이 바쁨으로 실패한다
+      commitQueued(undefined);
+    }
   };
 
   const commitRequests = (next: PendingRequest[]): void => {
@@ -217,7 +226,10 @@ export function ChatWindow({ api }: { api: AppApi }) {
   /** 대화에 그리고 main으로 보낸다 */
   const deliver = ({ text, files, imageIds }: Queued): void => {
     dispatchChat({ type: "userSent", text, imageIds });
-    api.send(text, files, imageIds).catch(warn);
+    api.send(text, files, imageIds).catch((error: unknown) => {
+      warn(error);
+      if (imageIds.length > 0) dispatchChat({ type: "sendFailed" });
+    });
   };
 
   /** 명령이면 runCommand, 응답 중이면 대기 메시지(이미 있으면 고침), 아니면 바로 보낸다 */
@@ -657,7 +669,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
                 locked={phase === "startup"}
                 interruptOnEscape={current === undefined}
                 {...(hint === undefined ? {} : { hint })}
-                {...(queued === undefined ? {} : { queued: queued.text })}
+                {...(queued === undefined ? {} : { queued: queuedLabel(queued) })}
                 onSubmit={submit}
                 onEditQueued={(text) => commitQueued(text === undefined || queued === undefined ? undefined : { ...queued, text })}
                 onInterrupt={() => { api.interrupt().catch(warn); }}
@@ -698,6 +710,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
             <ConfirmStop
               onConfirm={() => {
                 setOverlay(undefined);
+                // 멈춘 턴 끝에 대기 말이 보내지면 대화를 바꾸지 못한다(새 대화·이어가기 모두 턴 중이면 거절된다)
+                commitQueued(undefined);
                 void (async () => {
                   try {
                     await api.interrupt();

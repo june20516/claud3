@@ -674,6 +674,24 @@ describe("ChatWindow 이어가기", () => {
     },
   );
 
+  it("멈추고 시작을 고르면 대기시킨 말을 거둬 턴이 끝나도 보내지 않는다", async () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    api.emit({ channel: "ui:open", target: "newConversation" });
+    fireEvent.click(await screen.findByText("멈추고 시작"));
+    event(api, { ...turnResult, isError: true });
+    await screen.findByTestId("persona-sheet");
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("이어가기가 시작되면 대기시킨 말을 거둔다", () => {
+    const api = setup({ busy: true });
+    type("대기 말");
+    carry(api, { phase: "summarizing" });
+    event(api, turnResult);
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
   it("이어가는 중에도 질문 카드에는 입력창으로 답할 수 있다", async () => {
     const api = setup({ busy: true });
     carry(api, { phase: "summarizing" });
@@ -742,6 +760,14 @@ describe("ChatWindow: 그림", () => {
     expect(api.send).not.toHaveBeenCalled();
     event(api, turnResult);
     expect(api.send).toHaveBeenCalledWith("이거", [], ["id1"]);
+  });
+
+  it("응답 중에 그림만 대기시키면 대기 칩에 그림 장수를 보인다", async () => {
+    setup({ busy: true }, { prepareAttachment: vi.fn(async () => ready) });
+    fireEvent.paste(textarea(), { clipboardData: { files: [image()], getData: () => "" } });
+    await waitFor(() => expect(document.querySelector(".input-chip img")).not.toBeNull());
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    expect(document.querySelector(".input-chip.queued")?.textContent).toContain("그림 1장");
   });
 
   it("같은 경로의 썸네일은 한 번만 읽는다", async () => {

@@ -35,4 +35,12 @@ describe("convertToPng", () => {
     expect(sizes).toEqual([[1568, 1176]]);
     expect(bitmap.close).toHaveBeenCalled();
   });
+
+  it("2d 문맥을 얻지 못하면 던지고 그림은 닫는다", async () => {
+    const bitmap = { width: 10, height: 10, close: vi.fn() };
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => bitmap));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    await expect(convertToPng(new Blob())).rejects.toThrow();
+    expect(bitmap.close).toHaveBeenCalled();
+  });
 });

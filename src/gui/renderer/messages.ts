@@ -19,6 +19,7 @@ export const M = {
   send: "보내기",
   stop: "중단",
   queuedLabel: "대기 중",
+  queuedImages: "그림 {count}장",
   cancelQueued: "대기 취소",
   removeFile: "첨부 빼기",
   needMessage: "메시지를 함께 써 주세요",
@@ -217,6 +218,8 @@ export const M = {
   imageLimit: "그림은 한 번에 5장까지 보낼 수 있어요",
   attachButton: "파일 첨부",
   imagePreparing: "준비 중",
+  /** main의 원본 상한 거절 문구와 같은 뜻 */
+  imageTooLarge: "그림이 너무 커요",
   imageUnreadable: "읽을 수 없는 그림이에요",
 } as const;
 

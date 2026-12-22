@@ -125,7 +125,8 @@ export function InputBox(props: InputBoxProps) {
   const imageIds = attachments.flatMap((a) => (a.id === undefined ? [] : [a.id]));
   const preparing = attachments.some((a) => a.state === "preparing");
   const empty = text.trim() === "" && !(carriesAttachments && imageIds.length > 0);
-  const canSend = !blocked && !preparing && !empty;
+  // 준비 중인 그림은 첨부를 싣는 보내기만 막는다(질문의 답·명령은 첨부를 가져가지 않는다)
+  const canSend = !blocked && !(preparing && carriesAttachments) && !empty;
 
   const submit = () => {
     if (!canSend) return;

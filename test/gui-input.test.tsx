@@ -186,12 +186,17 @@ describe("InputBox", () => {
     await waitFor(() => expect(screen.getByText("읽을 수 없는 그림이에요")).toBeTruthy());
     expect(props.prepareAttachment).toHaveBeenCalledTimes(1);
   });
-  it("20MB를 넘는 gif는 바꾸지 않고 그대로 넘겨 main이 거절하게 한다", async () => {
+  it.each([
+    ["big.png", "image/png"],
+    ["big.jpg", "image/jpeg"],
+    ["big.gif", "image/gif"],
+  ])("20MB를 넘는 그림(%s)은 화면에서 먼저 실패 칩이 되고 main에 넘기지 않는다", async (name, type) => {
     const { props, box } = setup();
-    const huge = new File(["x"], "big.gif", { type: "image/gif" });
+    const huge = new File(["x"], name, { type });
     Object.defineProperty(huge, "size", { value: ATTACHMENT_MAX_SOURCE_BYTES + 1 });
     drop(box, [huge]);
-    await waitFor(() => expect(props.prepareAttachment).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("그림이 너무 커요")).toBeTruthy());
+    expect(props.prepareAttachment).not.toHaveBeenCalled();
     expect(props.convertToPng).not.toHaveBeenCalled();
   });
   it("📎로 고른 파일도 그림과 경로로 나눠 칩이 되고, 같은 파일을 다시 고를 수 있다", async () => {
@@ -246,6 +251,18 @@ describe("InputBox", () => {
     expect(screen.queryByText("메시지를 함께 써 주세요")).toBeNull();
     enter(box);
     expect(props.onSubmit).toHaveBeenCalledWith("", [], ["one"]);
+  });
+  it("준비 중인 그림이 있어도 질문의 답과 명령은 보낸다", async () => {
+    const prepareAttachment = vi.fn(() => new Promise<AttachmentResult>(() => undefined));
+    const { props, box } = setup({ hint: "question", prepareAttachment });
+    paste(box, [png()]);
+    await userEvent.type(box, "답{Enter}");
+    expect(props.onSubmit).toHaveBeenCalledWith("답", [], []);
+    cleanup();
+    const command = setup({ prepareAttachment });
+    paste(command.box, [png()]);
+    await userEvent.type(command.box, "/cost{Enter}");
+    expect(command.props.onSubmit).toHaveBeenCalledWith("/cost", [], []);
   });
   it("질문의 답과 명령은 첨부를 가져가지 않고 칩을 남긴다", async () => {
     const { props, box } = setup({ hint: "question" });

@@ -14,11 +14,16 @@ export type ConvertToPng = (file: Blob) => Promise<Uint8Array>;
 export const convertToPng: ConvertToPng = async (file) => {
   const bitmap = await createImageBitmap(file);
   const canvas = document.createElement("canvas");
-  const { width, height } = fitWithin(bitmap.width, bitmap.height, ATTACHMENT_MAX_EDGE);
-  canvas.width = width;
-  canvas.height = height;
-  canvas.getContext("2d")?.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close();
+  try {
+    const { width, height } = fitWithin(bitmap.width, bitmap.height, ATTACHMENT_MAX_EDGE);
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (context === null) throw new Error("그림을 그릴 canvas를 얻지 못했다");
+    context.drawImage(bitmap, 0, 0, width, height);
+  } finally {
+    bitmap.close();
+  }
   const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (png === null) throw new Error("png로 바꾸지 못했다");
   return new Uint8Array(await png.arrayBuffer());
