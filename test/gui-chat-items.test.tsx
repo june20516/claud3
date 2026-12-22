@@ -3,6 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { CarryCard } from "../src/gui/renderer/chat/CarryCard.js";
 import { Message } from "../src/gui/renderer/chat/Message.js";
 import { Monologue } from "../src/gui/renderer/chat/Monologue.js";
 import { ToolLine } from "../src/gui/renderer/chat/ToolLine.js";
@@ -86,5 +87,19 @@ describe("Message", () => {
       />,
     );
     expect((container.querySelector(".action-line") as HTMLElement).style.getPropertyValue("--persona-color")).toBe("rgb(9, 8, 7)");
+  });
+});
+
+describe("CarryCard", () => {
+  const item = { kind: "carryCard", id: "c0", carry: "handoff", fromDisplayName: "유리", text: "남은 일 정리" } as const;
+
+  it("처음엔 접혀 제목만 보이고 누르면 본문이 보인다", async () => {
+    render(<CarryCard item={item} />);
+    const head = screen.getByRole("button", { name: "유리가 남긴 글" });
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("남은 일 정리")).toBeNull();
+    await userEvent.click(head);
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("남은 일 정리")).toBeTruthy();
   });
 });

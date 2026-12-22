@@ -9,6 +9,7 @@ export interface SessionSheetProps {
   personas: PersonaCard[];
   migrating: boolean;
   onOpen(id: string, inNewWindow: boolean): void;
+  onContinueWith(session: SessionCard): void;
   onClose(): void;
 }
 
@@ -19,7 +20,7 @@ export function filterSessions(sessions: SessionCard[], query: string, persona?:
     (persona === undefined || s.persona === persona) && s.title.toLowerCase().includes(needle));
 }
 
-export function SessionSheet({ sessions, personas, migrating, onOpen, onClose }: SessionSheetProps) {
+export function SessionSheet({ sessions, personas, migrating, onOpen, onContinueWith, onClose }: SessionSheetProps) {
   const [query, setQuery] = useState("");
   const [persona, setPersona] = useState<string | undefined>(undefined);
   const [index, setIndex] = useState(0);
@@ -65,7 +66,8 @@ export function SessionSheet({ sessions, personas, migrating, onOpen, onClose }:
       <ul className="sheet-list">
         {shown.map((s, i) => (
           <li key={s.sessionId}>
-            <SessionItem session={s} selected={i === active} onOpen={() => open(s, false)} />
+            <SessionItem session={s} selected={i === active} onOpen={() => open(s, false)}
+              {...(s.resumable ? { onContinueWith: () => onContinueWith(s) } : {})} />
           </li>
         ))}
       </ul>

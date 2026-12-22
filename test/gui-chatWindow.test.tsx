@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HarnessEvent } from "../src/harness/events.js";
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
-import { DEFAULT_PANELS, type AppApi, type MainToRenderer, type PersonaCard, type WindowState } from "../src/gui/shared/ipc.js";
+import { DEFAULT_PANELS, type AppApi, type CarryState, type MainToRenderer, type PersonaCard, type WindowState } from "../src/gui/shared/ipc.js";
 
 afterEach(cleanup);
 
@@ -538,5 +538,135 @@ describe("ChatWindow", () => {
     api.emit({ channel: "notice", text: "알림 줄", level: "warn" });
     expect(screen.getByText("비용 $0.10")).toBeTruthy();
     expect(screen.getByText("알림 줄")).toBeTruthy();
+  });
+});
+
+describe("ChatWindow 이어가기", () => {
+  const carry = (api: FakeApi, state: CarryState): void => api.emit({ channel: "carry:state", state });
+  // 빈 화면에도 같은 이름의 버튼이 있어 메뉴 줄 안에서 찾는다(■는 입력창)
+  const menu = (name: string): HTMLButtonElement =>
+    within(document.querySelector(".chat-menu") as HTMLElement).getByRole("button", { name }) as HTMLButtonElement;
+
+  it("요약 중이면 진행 줄을 보이고 보내기를 막다가 idle이면 푼다", async () => {
+    const api = setup();
+    carry(api, { phase: "summarizing" });
+    expect(screen.getByText("요약 중")).toBeTruthy();
+    expect(screen.getByText("이어가는 중이에요")).toBeTruthy();
+    type("hello");
+    expect(api.send).not.toHaveBeenCalled();
+    expect(api.appendHistory).not.toHaveBeenCalled();
+    expect(textarea().value).toBe("hello");
+    carry(api, { phase: "idle" });
+    expect(screen.queryByText("요약 중")).toBeNull();
+    expect(screen.queryByText("이어가는 중이에요")).toBeNull();
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", [], []));
+  });
+
+  it("이어가는 중 Esc와 ■는 interrupt", () => {
+    const api = setup();
+    carry(api, { phase: "summarizing" });
+    fireEvent.keyDown(textarea(), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "중단" }));
+    expect(api.interrupt).toHaveBeenCalledTimes(2);
+  });
+
+  it("handoff 중에도 막고, 턴 진행 줄이 없을 때만 넘기는 중 줄을 그린다", () => {
+    const api = setup();
+    carry(api, { phase: "handoff", toDisplayName: "비" });
+    expect(screen.getByText("비에게 넘기는 중")).toBeTruthy();
+    type("hello");
+    expect(api.send).not.toHaveBeenCalled();
+    event(api, { type: "compact_start" });
+    expect(screen.queryByText("비에게 넘기는 중")).toBeNull();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+  });
+
+  it.each<CarryState>([{ phase: "summarizing" }, { phase: "failed", kind: "summary" }])(
+    "$phase 동안 새 대화·세션 열기·압축을 막는다",
+    async (state) => {
+      const api = setup();
+      carry(api, state);
+      for (const name of ["새 대화…", "이전 세션", "압축"]) expect(menu(name).disabled).toBe(true);
+      api.emit({ channel: "ui:open", target: "newConversation" });
+      api.emit({ channel: "ui:open", target: "sessionSheet" });
+      api.emit({ channel: "ui:open", target: "compact" });
+      await act(async () => {});
+      expect(api.listPersonas).not.toHaveBeenCalled();
+      expect(api.listSessions).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      carry(api, { phase: "idle" });
+      expect(menu("새 대화…").disabled).toBe(false);
+    },
+  );
+
+  it("열려 있던 시트는 이어가기가 시작되면 닫는다", async () => {
+    const api = setup();
+    fireEvent.click(menu("새 대화…"));
+    await screen.findByTestId("persona-sheet");
+    carry(api, { phase: "summarizing" });
+    expect(screen.queryByTestId("persona-sheet")).toBeNull();
+  });
+
+  it("실패하면 실패 시트를 보이고 고른 답을 보낸다", () => {
+    const api = setup();
+    carry(api, { phase: "failed", kind: "handoff" });
+    expect(screen.getByRole("alertdialog", { name: "인수인계를 쓰지 못했어요" })).toBeTruthy();
+    fireEvent.click(screen.getByText("다시 시도"));
+    expect(api.resolveCarryFailure).toHaveBeenCalledWith("retry");
+    carry(api, { phase: "idle" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("넘겼다는 메시지는 구분선이 된다", () => {
+    const api = setup();
+    api.emit({ channel: "carry:handoffDone", toDisplayName: "비" });
+    expect(screen.getByText("비에게 넘겼어요")).toBeTruthy();
+  });
+
+  it("carry_over는 접힌 카드가 된다", () => {
+    const api = setup();
+    event(api, { type: "carry_over", carryOver: { kind: "summary", fromSessionId: "s", text: "요약 본문" } });
+    expect(screen.getByRole("button", { name: "이전 대화 요약" })).toBeTruthy();
+    expect(screen.queryByText("요약 본문")).toBeNull();
+  });
+
+  it("첫 인사 실패 블록의 다시 시도는 retryGreeting", () => {
+    const api = setup();
+    api.emit({ channel: "greeting:failed" });
+    expect(screen.getByText("첫 인사를 받지 못했어요")).toBeTruthy();
+    fireEvent.click(screen.getByText("다시 시도"));
+    expect(api.retryGreeting).toHaveBeenCalledTimes(1);
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
+  it("지금 세션이 있으면 이어받기를 켜고 새 대화를 연다", async () => {
+    const api = setup();
+    fireEvent.click(menu("새 대화…"));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "지금 대화 이어받기" }));
+    fireEvent.click(screen.getByTestId("persona-sheet").querySelector(".sheet-item") as HTMLElement);
+    expect(api.newConversation).toHaveBeenCalledWith("a", false, true);
+  });
+
+  it("세션 기록이 없는 빈 대화면 이어받기는 비활성", async () => {
+    setup({ phase: "empty" });
+    fireEvent.click(menu("새 대화…"));
+    const toggle = (await screen.findByRole("checkbox", { name: "지금 대화 이어받기" })) as HTMLInputElement;
+    expect(toggle.disabled).toBe(true);
+  });
+
+  it("세션 항목에서 다른 인격과 이어가기", async () => {
+    const api = setup({}, {
+      listSessions: vi.fn(async () => [{ sessionId: "s9", title: "옛 대화", lastModified: 0, resumable: true, persona: "b" }]),
+      listPersonas: vi.fn(async () => [card("a"), card("b"), card("c")]),
+    });
+    fireEvent.click(menu("이전 세션"));
+    fireEvent.click(await screen.findByRole("button", { name: "더 보기" }));
+    fireEvent.click(screen.getByText("다른 인격과 이어가기"));
+    const sheet = screen.getByTestId("persona-sheet");
+    const names = Array.from(sheet.querySelectorAll(".sheet-name"), (node) => node.textContent);
+    expect(names).toEqual(["a", "c"]);
+    fireEvent.click(within(sheet).getByText("c"));
+    expect(api.continueWithPersona).toHaveBeenCalledWith("s9", "c");
   });
 });

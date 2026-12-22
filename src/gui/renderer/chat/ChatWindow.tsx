@@ -4,6 +4,7 @@ import type { PersonaDisplay } from "../../../persona/display.js";
 import {
   DEFAULT_PANELS,
   type AppApi,
+  type CarryState,
   type CostBrief,
   type MainToRenderer,
   type PanelsState,
@@ -19,6 +20,7 @@ import { QuestionCard } from "../cards/QuestionCard.js";
 import { InputBox } from "../input/InputBox.js";
 import { SLASH_COMMANDS } from "../input/slash.js";
 import { t } from "../messages.js";
+import { CarryFailedSheet } from "../sheets/CarryFailedSheet.js";
 import { CompactPopover } from "../sheets/CompactPopover.js";
 import { ConfirmStop } from "../sheets/ConfirmStop.js";
 import { isComposing } from "../sheets/keys.js";
@@ -52,6 +54,8 @@ type Overlay =
   | { kind: "confirm"; next: SheetTarget }
   | { kind: "persona"; mode: "here" | "newWindow"; personas: PersonaCard[] }
   | { kind: "sessions"; sessions: SessionCard[]; personas: PersonaCard[] }
+  /** current: 그 세션의 인격(목록에서 뺀다) */
+  | { kind: "continueWith"; sessionId: string; current: string; personas: PersonaCard[] }
   | { kind: "compact" };
 
 interface Queued {
@@ -139,10 +143,14 @@ export function ChatWindow({ api }: { api: AppApi }) {
   /** cost:summary(main이 기록을 마친 뒤 보냄)·reset마다 늘려 열린 비용 탭이 집계를 다시 부르게 한다 */
   const [costTick, setCostTick] = useState(0);
 
+  /** 이어가기 진행 상태. idle이 아니면 보내기와 대화 바꾸기를 막는다 */
+  const [carry, setCarry] = useState<CarryState>({ phase: "idle" });
+
   // 메시지가 같은 틱에 이어 와도 최신 값을 보게 바로 바꾸는 사본
   const requestsRef = useRef<PendingRequest[]>([]);
   const queuedRef = useRef<Queued | undefined>(undefined);
   const panelsRef = useRef<PanelsState>(DEFAULT_PANELS);
+  const carryRef = useRef<CarryState>({ phase: "idle" });
   const dragging = useRef(false);
   /** 보조 상태에 마지막으로 넘긴 cwd·루트(바뀔 때만 넘긴다) */
   const sideCwd = useRef({ cwd: "", root: "" });
@@ -153,6 +161,16 @@ export function ChatWindow({ api }: { api: AppApi }) {
   const busy = windowState?.busy ?? false;
   const persona = display ?? windowState?.persona;
   const current = requests[0];
+  const carrying = carry.phase !== "idle";
+  /** 앱의 턴이 도는 중(■·Esc로 멈출 수 있다) */
+  const carryRunning = carry.phase === "summarizing" || carry.phase === "handoff";
+
+  const commitCarry = (next: CarryState): void => {
+    carryRef.current = next;
+    setCarry(next);
+    // 열려 있던 시트로 대화를 바꾸지 못하게 닫는다
+    if (next.phase !== "idle") setOverlay(undefined);
+  };
 
   const commitRequests = (next: PendingRequest[]): void => {
     requestsRef.current = next;
@@ -186,6 +204,8 @@ export function ChatWindow({ api }: { api: AppApi }) {
 
   /** 명령이면 runCommand, 응답 중이면 대기 메시지(이미 있으면 고침), 아니면 바로 보낸다 */
   const route = (text: string, files: string[], allowQueue: boolean): void => {
+    // 이어가는 중에는 보내지 않는다(첫 마디 턴의 질문 카드에 직접 쓴 답은 여기를 거치지 않는다)
+    if (carryRef.current.phase !== "idle") return;
     if (text.startsWith("/")) {
       api.runCommand(text.trim()).catch(warn);
       return;
@@ -222,6 +242,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
   };
 
   const openSheet = async (target: SheetTarget): Promise<void> => {
+    if (carryRef.current.phase !== "idle") return;
     try {
       if (target === "persona") {
         setOverlay({ kind: "persona", mode: "here", personas: await api.listPersonas() });
@@ -236,6 +257,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
 
   /** 지금 대화를 바꾸는 시트는 응답 중이면 "멈추고 시작할까요?"를 먼저 묻는다 */
   const openGuarded = (target: SheetTarget): void => {
+    if (carryRef.current.phase !== "idle") return;
     if (busy) setOverlay({ kind: "confirm", next: target });
     else void openSheet(target);
   };
@@ -334,6 +356,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
         void openNewWindowSheet();
         return;
       case "compact":
+        if (carryRef.current.phase !== "idle") return;
         setOverlay({ kind: "compact" });
         return;
       case "find":
@@ -426,6 +449,15 @@ export function ChatWindow({ api }: { api: AppApi }) {
         setCostBrief(message.cost);
         // 상태 줄과 같은 때 다시 읽어 비용 탭이 같은 기록을 본다
         setCostTick((tick) => tick + 1);
+        return;
+      case "carry:state":
+        commitCarry(message.state);
+        return;
+      case "carry:handoffDone":
+        dispatchChat({ type: "handoffDone", toDisplayName: message.toDisplayName });
+        return;
+      case "greeting:failed":
+        dispatchChat({ type: "greetingFailed" });
         return;
       case "conversation:resent":
         // 교체 중 보낸 말은 새 대화에 남는다
@@ -521,6 +553,11 @@ export function ChatWindow({ api }: { api: AppApi }) {
     return <PermissionCard key={current.id} request={current.request} position={position} onDecide={(decision) => decide(current.id, decision)} />;
   };
 
+  const carryLabel =
+    carry.phase === "summarizing" ? t("summarizing")
+    : carry.phase === "handoff" ? t("carryWriting", { name: carry.toDisplayName })
+    : undefined;
+
   const line = monologueLine(chat.items);
   const portraitShown = persona !== undefined && panels.personaCollapsed;
   const conversationArea = useConversationArea(chatMain, inputArea, portraitShown);
@@ -563,9 +600,9 @@ export function ChatWindow({ api }: { api: AppApi }) {
   return (
     <div className="chat-window">
       <div className="chat-menu">
-        <button type="button" onClick={() => openGuarded("persona")}>{t("newConversation")}</button>
-        <button type="button" onClick={() => openGuarded("sessions")}>{t("menuSessions")}</button>
-        <button type="button" disabled={phase !== "chat"} onClick={() => setOverlay({ kind: "compact" })}>{t("compactRun")}</button>
+        <button type="button" disabled={carrying} onClick={() => openGuarded("persona")}>{t("newConversation")}</button>
+        <button type="button" disabled={carrying} onClick={() => openGuarded("sessions")}>{t("menuSessions")}</button>
+        <button type="button" disabled={phase !== "chat" || carrying} onClick={() => setOverlay({ kind: "compact" })}>{t("compactRun")}</button>
       </div>
       {find !== undefined && (
         <FindBar find={find}
@@ -581,11 +618,15 @@ export function ChatWindow({ api }: { api: AppApi }) {
           )}
           <div className="chat-main" ref={chatMain}>
             <ChatView items={chat.items} progress={chat.progress} showThinking={showThinking} leading={leading}
-              onRetry={(text) => route(text, [], true)} {...(persona === undefined ? {} : { persona })} />
+              onRetry={(text) => route(text, [], true)}
+              onRetryGreeting={() => { api.retryGreeting().catch(warn); }}
+              {...(carryLabel === undefined ? {} : { carryLabel })}
+              {...(persona === undefined ? {} : { persona })} />
             <div className="chat-bottom" ref={inputArea}>
               {renderCard()}
               <InputBox
-                busy={busy}
+                busy={busy || carryRunning}
+                blocked={carrying && current?.kind !== "question"}
                 locked={phase === "startup"}
                 interruptOnEscape={current === undefined}
                 {...(hint === undefined ? {} : { hint })}
@@ -618,6 +659,11 @@ export function ChatWindow({ api }: { api: AppApi }) {
           onSetModel={(model) => { api.setModel(model).catch(warn); }}
           listModels={() => api.listModels()} />
       )}
+      {carry.phase === "failed" && (
+        <div className="overlay">
+          <CarryFailedSheet kind={carry.kind} onChoose={(choice) => { api.resolveCarryFailure(choice).catch(warn); }} />
+        </div>
+      )}
       {overlay !== undefined && (
         <div className="overlay">
           {overlay.kind === "confirm" && (
@@ -637,9 +683,10 @@ export function ChatWindow({ api }: { api: AppApi }) {
           )}
           {overlay.kind === "persona" && (
             <PersonaSheet mode={overlay.mode} current={persona?.name ?? ""} personas={overlay.personas}
-              onPick={(name) => {
+              carry={{ enabled: phase === "chat" }}
+              onPick={(name, withCarry) => {
                 setOverlay(undefined);
-                api.newConversation(name, overlay.mode === "newWindow", false).catch(warn);
+                api.newConversation(name, overlay.mode === "newWindow", withCarry).catch(warn);
               }}
               onCreate={() => { setOverlay(undefined); void createPersona(); }}
               onClose={() => setOverlay(undefined)} />
@@ -647,6 +694,23 @@ export function ChatWindow({ api }: { api: AppApi }) {
           {overlay.kind === "sessions" && (
             <SessionSheet sessions={overlay.sessions} personas={overlay.personas} migrating={migrating}
               onOpen={(id, inNewWindow) => { setOverlay(undefined); api.openSession(id, inNewWindow).catch(warn); }}
+              onContinueWith={(session) => setOverlay({
+                kind: "continueWith",
+                sessionId: session.sessionId,
+                // 인격 없이 만든 세션은 지금 인격으로 열린다
+                current: session.persona ?? persona?.name ?? "",
+                personas: overlay.personas,
+              })}
+              onClose={() => setOverlay(undefined)} />
+          )}
+          {overlay.kind === "continueWith" && (
+            <PersonaSheet mode="continueWith" current={overlay.current} personas={overlay.personas}
+              {...(windowState === undefined ? {} : { windowId: windowState.windowId })}
+              onPick={(name) => {
+                setOverlay(undefined);
+                api.continueWithPersona(overlay.sessionId, name).catch(warn);
+              }}
+              onCreate={() => setOverlay(undefined)}
               onClose={() => setOverlay(undefined)} />
           )}
           {overlay.kind === "compact" && (

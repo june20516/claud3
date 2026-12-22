@@ -203,6 +203,8 @@ export const M = {
   imageMissing: "그림을 찾을 수 없어요",
   carrying: "이어가는 중이에요",
   summarizing: "요약 중",
+  carryWriting: "{name}에게 넘기는 중",
+  sessionMore: "더 보기",
   carryToggle: "지금 대화 이어받기",
   continueWithPersona: "다른 인격과 이어가기",
   carryFailedSummary: "요약하지 못했어요",

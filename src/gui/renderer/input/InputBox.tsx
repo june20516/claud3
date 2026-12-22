@@ -7,6 +7,8 @@ import { isImagePath, slashSuggestions } from "./slash.js";
 export interface InputBoxProps {
   busy: boolean;
   locked: boolean;
+  /** 이어가는 중: 쓰기는 되지만 보내지 않는다 */
+  blocked?: boolean;
   hint?: "question" | "permission" | "plan";
   queued?: string;
   /** busy면 부모가 대기 메시지로 들고 있다. */
@@ -35,7 +37,7 @@ function baseName(path: string): string {
 }
 
 export function InputBox(props: InputBoxProps) {
-  const { busy, locked, hint, queued, history, commands, interruptOnEscape = true } = props;
+  const { busy, locked, hint, queued, history, commands, interruptOnEscape = true, blocked = false } = props;
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [selected, setSelected] = useState(0);
@@ -70,7 +72,7 @@ export function InputBox(props: InputBoxProps) {
   };
 
   const submit = () => {
-    if (text.trim() === "") return;
+    if (blocked || text.trim() === "") return;
     props.onSubmit(text, attachments.filter((a) => !a.image).map((a) => a.path));
     setText("");
     setAttachments([]);
@@ -138,6 +140,7 @@ export function InputBox(props: InputBoxProps) {
   return (
     <div className="input-box" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
       {hint !== undefined && <div className="input-hint">{t(HINT_KEYS[hint])}</div>}
+      {blocked && <div className="input-hint">{t("carrying")}</div>}
       {queued !== undefined && (
         <div className="input-chip queued">
           <span>{t("queuedLabel")}</span>
@@ -188,7 +191,7 @@ export function InputBox(props: InputBoxProps) {
       {busy ? (
         <button type="button" className="input-stop" aria-label={t("stop")} onClick={props.onInterrupt}>■</button>
       ) : (
-        <button type="button" className="input-send" aria-label={t("send")} disabled={locked || text.trim() === ""} onClick={submit}>↑</button>
+        <button type="button" className="input-send" aria-label={t("send")} disabled={locked || blocked || text.trim() === ""} onClick={submit}>↑</button>
       )}
     </div>
   );
