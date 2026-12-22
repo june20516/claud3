@@ -70,6 +70,7 @@ import {
   parseStringArg,
   parseUsdArg,
 } from "./ipcArgs.js";
+import { effectiveShortcuts } from "../shared/shortcuts.js";
 import { buildMenuTemplate, menuActionToMessage, type UiMenuAction } from "./menu.js";
 import { createStartCommands, START_NOT_READY_MESSAGE, type StartCommands } from "./personaCreate.js";
 import { choosePersona, orderPersonaNames, recentProjectCards, sessionCards } from "./projectOpen.js";
@@ -951,7 +952,11 @@ function rebuildMenu(): void {
     productName: productName(app),
     showThinking,
     theme: guiTheme,
+    // 저장된 언어·단축키와 관리 창은 관리 창 연결에서 잇는다. 그때까지는 기본값
+    language: "ko",
+    shortcuts: effectiveShortcuts(),
     actions: {
+      openManage: () => {},
       newConversation: () => sendToFocused("newConversation"),
       newWindow: () => sendToFocused("newWindow"),
       openProject: () => void openProject(focusedWindow(), undefined),
