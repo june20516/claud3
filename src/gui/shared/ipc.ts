@@ -40,6 +40,12 @@ export interface SessionCard {
   openInWindow?: number;
 }
 
+/** 화면이 붙인 파일을 main이 준비한 결과. 그림은 id로 보내고, 그 밖의 파일은 경로를 글에 붙인다 */
+export type AttachmentResult =
+  | { ok: true; kind: "image"; id: string; name: string; thumb: string }
+  | { ok: true; kind: "path"; path: string; name: string }
+  | { ok: false; name: string; reason: string };
+
 export interface PersonaCard {
   name: string;
   displayName: string;

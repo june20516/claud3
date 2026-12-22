@@ -90,7 +90,7 @@ async function realOrNearest(path: string, hops = 0): Promise<string> {
   }
 }
 
-function isWithin(root: string, path: string): boolean {
+export function isWithin(root: string, path: string): boolean {
   const rel = relative(root, path);
   // "..foo" 같은 이름은 안쪽이다
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);

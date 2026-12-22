@@ -56,11 +56,11 @@ function unreadable(path: string, reason: string): string {
 }
 
 /** `<path>.tmp-<임의 8자>`에 쓴 뒤 rename한다. 실패하면 tmp를 지우고 던진다. */
-export async function writeFileAtomic(path: string, text: string): Promise<void> {
+export async function writeFileAtomic(path: string, content: string | Uint8Array): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.tmp-${randomBytes(4).toString("hex")}`;
   try {
-    await writeFile(tmp, text, "utf8");
+    await writeFile(tmp, content, "utf8");
     await rename(tmp, path);
   } catch (error) {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
