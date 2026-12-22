@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessEvent } from "../src/harness/events.js";
 import { ChatWindow } from "../src/gui/renderer/chat/ChatWindow.js";
 import { DEFAULT_PANELS, type AppApi, type CarryState, type MainToRenderer, type PersonaCard, type WindowState } from "../src/gui/shared/ipc.js";
+import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
+import { fakeManageApi } from "./fakeManageApi.js";
 
 afterEach(cleanup);
 
@@ -20,6 +22,8 @@ const baseState: WindowState = {
 };
 
 const card = (name: string): PersonaCard => ({ name, displayName: name, summary: "", color: "#000", face: "(-_-)" });
+
+const settings = { showThinking: true, language: "ko" as const, shortcuts: effectiveShortcuts() };
 
 interface FakeApi extends AppApi {
   emit(message: MainToRenderer): void;
@@ -80,6 +84,7 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     pathsExist: track("pathsExist", []),
     costDetail: track("costDetail", { sessionUsd: 0, today: { usd: 0 }, month: { usd: 0 }, startingCreditUsd: 0, remainingUsd: 0, remainingConfirmed: false, syncState: "disabled", rows: [], readFailed: false }),
     setStartingCredit: track("setStartingCredit", { ok: true }),
+    ...fakeManageApi(),
     pathForFile: () => "",
     ...overrides,
   };
@@ -225,10 +230,10 @@ describe("ChatWindow", () => {
     event(api, { type: "thinking_delta", text: "음 이건 어렵네" });
     expect(screen.getAllByText("음 이건 어렵네")).toHaveLength(2);
     expect(screen.getByTestId("monologue-bubble")).toBeTruthy();
-    api.emit({ channel: "settings:changed", settings: { showThinking: false } });
+    api.emit({ channel: "settings:changed", settings: { ...settings, showThinking: false } });
     expect(screen.queryByText("음 이건 어렵네")).toBeNull();
     expect(screen.queryByTestId("monologue-bubble")).toBeNull();
-    api.emit({ channel: "settings:changed", settings: { showThinking: true } });
+    api.emit({ channel: "settings:changed", settings: { ...settings, showThinking: true } });
     expect(screen.getAllByText("음 이건 어렵네")).toHaveLength(2);
   });
 

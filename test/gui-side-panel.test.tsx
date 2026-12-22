@@ -9,6 +9,7 @@ import { SidePanel } from "../src/gui/renderer/side/SidePanel.js";
 import type { SideOpenRequest } from "../src/gui/renderer/side/layout.js";
 import { initialSideState } from "../src/gui/renderer/side/state.js";
 import { defaultPanels, type AppApi, type MainToRenderer, type PanelsState, type WindowState } from "../src/gui/shared/ipc.js";
+import { fakeManageApi } from "./fakeManageApi.js";
 
 afterEach(cleanup);
 
@@ -242,6 +243,7 @@ function fakeApi(): FakeApi {
     pathsExist: fn([]),
     costDetail: fn({ sessionUsd: 0, today: { usd: 0 }, month: { usd: 0 }, startingCreditUsd: 0, remainingUsd: 0, remainingConfirmed: false, syncState: "disabled", rows: [], readFailed: false }),
     setStartingCredit: fn({ ok: true }),
+    ...fakeManageApi(),
     pathForFile: () => "",
   };
 }

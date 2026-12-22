@@ -7,6 +7,7 @@ import { t } from "../src/gui/renderer/messages.js";
 import { CostTab, formatTokens } from "../src/gui/renderer/side/CostTab.js";
 import { StartingCreditSheet, type SaveCreditResult } from "../src/gui/renderer/side/StartingCreditSheet.js";
 import { defaultPanels, type AppApi, type CostDetail, type MainToRenderer, type WindowState } from "../src/gui/shared/ipc.js";
+import { fakeManageApi } from "./fakeManageApi.js";
 import type { HarnessEvent } from "../src/harness/events.js";
 
 afterEach(cleanup);
@@ -340,6 +341,7 @@ function fakeApi(): FakeApi {
     retryGreeting: fn(undefined),
     prepareAttachment: fn({ ok: false, name: "", reason: "" }),
     attachmentThumb: fn(undefined),
+    ...fakeManageApi(),
     pathForFile: () => "",
   };
 }

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { StartWindow } from "../src/gui/renderer/start/StartWindow.js";
 import type { AppApi, MainToRenderer, RecentProject, WindowState } from "../src/gui/shared/ipc.js";
+import { fakeManageApi } from "./fakeManageApi.js";
 
 afterEach(cleanup);
 
@@ -75,6 +76,7 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     pathsExist: stub([]),
     costDetail: stub({ sessionUsd: 0, today: { usd: 0 }, month: { usd: 0 }, startingCreditUsd: 0, remainingUsd: 0, remainingConfirmed: false, syncState: "disabled", rows: [], readFailed: false }),
     setStartingCredit: stub({ ok: true }),
+    ...fakeManageApi(),
     pathForFile: () => "/p",
     ...overrides,
   };

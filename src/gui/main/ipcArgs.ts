@@ -1,20 +1,27 @@
 // 화면이 invoke로 보낸 인자(unknown[])를 좁힌다. 맞지 않으면 undefined. Electron을 모른다.
 import { isAbsolute } from "node:path";
+import { normalizeKeyInput, type KeyKind } from "../../auth.js";
 import { isRecord } from "../../harness/guards.js";
 import type { PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
+import type { ModelPrice } from "../../harness/pricing.js";
 import { parsePermissionMode } from "../../permissionModes.js";
+import { isGuiTheme, isUiLanguage, readPrice } from "../../userConfig.js";
 import {
   ATTACHMENT_MAX_PER_MESSAGE,
   ATTACHMENT_MAX_SOURCE_BYTES,
   CREDIT_MAX_USD,
+  MANAGE_SECTIONS,
   SIDE_TABS,
   isPositiveNumber,
   isRatio,
   mergeSummaryBlocks,
   type CarryChoice,
+  type GeneralSettings,
+  type ManageSection,
   type PanelsState,
 } from "../shared/ipc.js";
+import { RESERVED_KEYS, SHORTCUT_ACTIONS, type ShortcutAction } from "../shared/shortcuts.js";
 
 const DECISIONS: readonly PermissionDecision[] = ["allow", "deny", "always", "allowAcceptEdits"];
 const CARRY_CHOICES: readonly CarryChoice[] = ["retry", "fresh", "cancel"];
@@ -164,4 +171,74 @@ export function parseFindArgs(args: unknown[]): { text: string; forward: boolean
   const [text, forward] = args;
   if (!isNonEmptyString(text) || typeof forward !== "boolean") return undefined;
   return { text, forward };
+}
+
+export function parseManageSection(args: unknown[]): ManageSection | undefined {
+  const [value] = args;
+  return MANAGE_SECTIONS.find((section) => section === value);
+}
+
+export function parseKeyKind(args: unknown[]): KeyKind | undefined {
+  const [kind] = args;
+  return kind === "api" || kind === "admin" ? kind : undefined;
+}
+
+/** `saveKey(kind, value)`의 value. 앞뒤 공백을 자른 값을 돌려준다 */
+export function parseKeyValue(args: unknown[]): string | undefined {
+  const [, value] = args;
+  return typeof value === "string" ? normalizeKeyInput(value) : undefined;
+}
+
+/** 아는 키만 옮긴다. 아는 키의 타입이 틀리면 전부 거절한다 */
+export function parseGeneralPatch(args: unknown[]): Partial<GeneralSettings> | undefined {
+  const [input] = args;
+  if (!isRecord(input) || Array.isArray(input)) return undefined;
+  const patch: Partial<GeneralSettings> = {};
+  if ("permissionMode" in input) {
+    const mode = typeof input.permissionMode === "string" ? parsePermissionMode(input.permissionMode) : undefined;
+    if (mode === undefined) return undefined;
+    patch.permissionMode = mode;
+  }
+  if ("showThinking" in input) {
+    if (typeof input.showThinking !== "boolean") return undefined;
+    patch.showThinking = input.showThinking;
+  }
+  if ("theme" in input) {
+    if (!isGuiTheme(input.theme)) return undefined;
+    patch.theme = input.theme;
+  }
+  if ("uiLanguage" in input) {
+    if (!isUiLanguage(input.uiLanguage)) return undefined;
+    patch.uiLanguage = input.uiLanguage;
+  }
+  if ("rulebookNames" in input) {
+    if (!isStringArray(input.rulebookNames)) return undefined;
+    patch.rulebookNames = input.rulebookNames;
+  }
+  if ("holidays" in input) {
+    if (!isStringArray(input.holidays)) return undefined;
+    patch.holidays = input.holidays;
+  }
+  return patch;
+}
+
+const MODEL_NAME_PATTERN = /^[a-z0-9.-]{1,100}$/;
+
+/** price가 null이면 고친 가격을 지운다 */
+export function parsePriceArgs(args: unknown[]): { model: string; price: ModelPrice | null } | undefined {
+  const [model, input] = args;
+  if (typeof model !== "string" || !MODEL_NAME_PATTERN.test(model)) return undefined;
+  if (input === null) return { model, price: null };
+  const price = readPrice(input);
+  return price === undefined ? undefined : { model, price };
+}
+
+/** 바꿀 수 있는 동작과 예약되지 않은 키. key가 null인 뜻은 부르는 쪽이 정한다 */
+export function parseShortcutArgs(args: unknown[]): { action: ShortcutAction; key: string | null } | undefined {
+  const [actionName, key] = args;
+  const action = SHORTCUT_ACTIONS.find((spec) => !spec.fixed && spec.action === actionName)?.action;
+  if (action === undefined) return undefined;
+  if (key === null) return { action, key };
+  if (!isNonEmptyString(key) || RESERVED_KEYS.includes(key)) return undefined;
+  return { action, key };
 }

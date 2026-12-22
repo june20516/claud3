@@ -1,10 +1,14 @@
 // main ↔ 화면 메시지 계약 (I/O 없음). 화면이 import하므로 하네스 모듈은 타입으로만 가져온다.
+import type { KeyKind } from "../../auth.js";
 import type { HarnessEvent, PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, PermissionRequest, UserQuestionAnswers, UserQuestionRequest } from "../../harness/prompts.js";
 import type { ModelOption } from "../../harness/runner.js";
 import type { PersonaDisplay } from "../../persona/display.js";
-import type { CostApprox } from "../../harness/pricing.js";
+import type { CostApprox, ModelPrice } from "../../harness/pricing.js";
+import type { SelectablePermissionMode } from "../../permissionModes.js";
+import type { GuiTheme, UiLanguage } from "../../userConfig.js";
 import { isRecord } from "../../harness/guards.js";
+import { SHORTCUT_ACTIONS, type ShortcutAction } from "./shortcuts.js";
 
 export type PermissionCardRequest = Omit<PermissionRequest, "signal">;
 export type QuestionSource = "ask_user" | "command" | "startup";
@@ -245,6 +249,60 @@ export interface AppKeyChoice {
   createdAt: string;
 }
 
+export const MANAGE_SECTIONS = [
+  "persona",
+  "harness:rulebook",
+  "harness:skills",
+  "harness:mcp",
+  "harness:hooks",
+  "harness:permissions",
+  "harness:generated",
+  "harness:import",
+  "settings:keys",
+  "settings:general",
+  "settings:cost",
+  "settings:shortcuts",
+] as const;
+
+/** 관리 창의 화면 */
+export type ManageSection = (typeof MANAGE_SECTIONS)[number];
+
+/** 키 한 종류의 상태. 키 값은 싣지 않는다 */
+export interface KeyStatus {
+  registered: boolean;
+  changedOn?: string;
+  /** 연결 확인 결과 */
+  check?: "ok" | "unauthorized" | "failed";
+  checkedAt?: string;
+  error?: string;
+}
+
+export interface GeneralSettings {
+  permissionMode: SelectablePermissionMode;
+  showThinking: boolean;
+  theme: GuiTheme;
+  uiLanguage: UiLanguage;
+  rulebookNames: string[];
+  holidays: string[];
+}
+
+/** 관리 창이 그리는 상태 전부 */
+export interface ManageState {
+  section: ManageSection;
+  keys: { api: KeyStatus; admin: KeyStatus; apiKeyId?: string };
+  general: GeneralSettings;
+  prices: { model: string; price: ModelPrice; isDefault: boolean; defaultPrice?: ModelPrice }[];
+  startingCredit: { usd: number; startedOn?: string };
+  sync: CostSyncStatus;
+  shortcuts: { action: ShortcutAction; key: string; defaultKey: string; fixed: boolean }[];
+  importPending: number;
+}
+
+/** 단축키를 바꾼 결과. conflict는 그 키를 이미 쓰는 동작 */
+export type ShortcutResult = { ok: true } | { conflict: ShortcutAction } | { reject: "reserved" | "needsModifier" };
+
+export type SettingsResult = { ok: true } | { ok: false; reason: "configBroken" | "keychain" | "invalid" };
+
 export type UiOpenTarget =
   | "sessionSheet" | "newConversation" | "newWindow" | "compact" | "find" | "focusInput" | "togglePersonaPanel" | "toggleSidePanel";
 
@@ -257,7 +315,12 @@ export type MainToRenderer =
   | { channel: "request:cancel"; id: number }
   | { channel: "command:print"; text: string }
   | { channel: "window:state"; state: WindowState }
-  | { channel: "settings:changed"; settings: { showThinking: boolean } }
+  | {
+      channel: "settings:changed";
+      settings: { showThinking: boolean; language: "ko" | "en"; shortcuts: Record<ShortcutAction, string> };
+    }
+  /** 관리 창 상태 */
+  | { channel: "manage:state"; state: ManageState }
   | { channel: "ui:open"; target: UiOpenTarget }
   | { channel: "find:result"; matches: number; active: number }
   /** 앱 상태에 기억한 패널 폭·접힘. 대화 창이 ready()를 부르면 main이 보낸다 */
@@ -322,6 +385,26 @@ export interface AppApi {
   /** webContents.findInPage, 결과는 find:result */
   findInPage(text: string, forward: boolean): Promise<void>;
   stopFindInPage(): Promise<void>;
+  /** 관리 창을 연다(이미 있으면 앞으로) */
+  openManage(section?: ManageSection): Promise<void>;
+  manageState(): Promise<ManageState>;
+  setManageSection(section: ManageSection): Promise<void>;
+  saveKey(kind: KeyKind, value: string): Promise<KeyStatus>;
+  deleteKey(kind: KeyKind): Promise<KeyStatus>;
+  checkKey(kind: KeyKind): Promise<KeyStatus>;
+  setGeneral(patch: Partial<GeneralSettings>): Promise<SettingsResult>;
+  /** price가 null이면 그 모델의 고친 가격을 지운다 */
+  setPrice(model: string, price: ModelPrice | null): Promise<SettingsResult>;
+  resetPrices(): Promise<SettingsResult>;
+  syncCost(): Promise<CostSyncStatus>;
+  listAppKeys(): Promise<AppKeyChoice[]>;
+  setAppKeyId(id: string): Promise<void>;
+  setShortcut(action: ShortcutAction, key: string | null): Promise<ShortcutResult>;
+  /** 겹치는 동작의 단축키를 비우고 바꾼다 */
+  forceShortcut(action: ShortcutAction, key: string): Promise<ShortcutResult>;
+  resetShortcuts(): Promise<void>;
+  /** 단축키를 기록하는 동안 메뉴 단축키를 멈춘다 */
+  setRecordingShortcut(on: boolean): Promise<void>;
   /** webUtils.getPathForFile */
   pathForFile(file: File): string;
 }
@@ -337,6 +420,9 @@ export const INVOKE_CHANNELS = [
   "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
   "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment",
   "attachmentThumb",
+  "openManage", "manageState", "setManageSection", "saveKey", "deleteKey", "checkKey", "setGeneral",
+  "setPrice", "resetPrices", "syncCost", "listAppKeys", "setAppKeyId", "setShortcut", "forceShortcut",
+  "resetShortcuts", "setRecordingShortcut",
 ] as const satisfies readonly InvokeName[];
 
 /** invoke 채널 이름은 `app:<메서드 이름>` */
@@ -375,10 +461,27 @@ function isCarryState(value: unknown): value is CarryState {
   }
 }
 
-/**
- * 계약의 메시지인지 얕게 판단한다: channel이 계약의 것이고, 그 채널의 필수 필드가 있고
- * 기본형(문자열·숫자·객체)이 맞으면 통과. 하네스 이벤트·카드 내부 같은 깊은 모양은 보지 않는다.
- */
+function isSettings(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.showThinking !== "boolean") return false;
+  if (value.language !== "ko" && value.language !== "en") return false;
+  const { shortcuts } = value;
+  return isRecord(shortcuts) && SHORTCUT_ACTIONS.every((spec) => typeof shortcuts[spec.action] === "string");
+}
+
+function isManageState(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    (MANAGE_SECTIONS as readonly unknown[]).includes(value.section) &&
+    isRecord(value.keys) &&
+    isRecord(value.general) &&
+    Array.isArray(value.prices) &&
+    isRecord(value.startingCredit) &&
+    isRecord(value.sync) &&
+    Array.isArray(value.shortcuts) &&
+    typeof value.importPending === "number"
+  );
+}
+
 function isPeriodCost(value: unknown): value is PeriodCost {
   if (!isRecord(value) || typeof value.usd !== "number") return false;
   const optionalNumber = (field: unknown) => field === undefined || typeof field === "number";
@@ -389,6 +492,10 @@ function isPeriodCost(value: unknown): value is PeriodCost {
   );
 }
 
+/**
+ * 계약의 메시지인지 얕게 판단한다: channel이 계약의 것이고, 그 채널의 필수 필드가 있고
+ * 기본형(문자열·숫자·객체)이 맞으면 통과. 하네스 이벤트·카드 내부 같은 깊은 모양은 보지 않는다.
+ */
 export function isMainToRenderer(value: unknown): value is MainToRenderer {
   if (!isRecord(value)) return false;
   switch (value.channel) {
@@ -408,7 +515,9 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
     case "window:state":
       return isRecord(value.state) && (value.state.errorKind === undefined || value.state.errorKind === "apiKey");
     case "settings:changed":
-      return isRecord(value.settings) && typeof value.settings.showThinking === "boolean";
+      return isSettings(value.settings);
+    case "manage:state":
+      return isManageState(value.state);
     case "ui:open":
       return typeof value.target === "string" && UI_OPEN_TARGETS.includes(value.target);
     case "find:result":

@@ -19,6 +19,7 @@ import type { StartupIo } from "../src/ui/runOptions.js";
 import type { UsageCall } from "../src/usageLog.js";
 import { addUsage, readUsage } from "../src/usageStore.js";
 import { fakeModelClient } from "./fakeModelClient.js";
+import { effectiveShortcuts } from "../src/gui/shared/shortcuts.js";
 
 const profile = JSON.parse(
   readFileSync(new URL("./fixtures/persona-rapi.json", import.meta.url), "utf8"),
@@ -566,7 +567,7 @@ describe("createConversationHost", () => {
     expect(resent).toMatchObject({ id: 1, request: { toolName: "Bash" } });
     expect(after.find((message) => message.channel === "settings:changed")).toEqual({
       channel: "settings:changed",
-      settings: { showThinking: true },
+      settings: { showThinking: true, language: "ko", shortcuts: effectiveShortcuts() },
     });
     await vi.waitFor(() =>
       expect(ctx.of("session:event").some((message) => message.event.type === "history")).toBe(true),

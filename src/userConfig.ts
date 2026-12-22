@@ -17,7 +17,7 @@ export type GuiTheme = "system" | "light" | "dark";
 
 const GUI_THEMES: readonly GuiTheme[] = ["system", "light", "dark"];
 
-function isGuiTheme(value: unknown): value is GuiTheme {
+export function isGuiTheme(value: unknown): value is GuiTheme {
   return GUI_THEMES.some((theme) => theme === value);
 }
 
@@ -26,7 +26,7 @@ export type UiLanguage = "system" | "ko" | "en";
 
 const UI_LANGUAGES: readonly UiLanguage[] = ["system", "ko", "en"];
 
-function isUiLanguage(value: unknown): value is UiLanguage {
+export function isUiLanguage(value: unknown): value is UiLanguage {
   return UI_LANGUAGES.some((language) => language === value);
 }
 
@@ -219,7 +219,7 @@ function isPriceValue(value: unknown): value is number {
 }
 
 /** 네 칸이 모두 맞아야 가격으로 읽는다 */
-function readPrice(value: unknown): ModelPrice | undefined {
+export function readPrice(value: unknown): ModelPrice | undefined {
   if (!isRecord(value)) {
     return undefined;
   }

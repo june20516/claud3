@@ -338,13 +338,21 @@ function showStartWindow(): void {
   void refreshStartPhase();
 }
 
+// 언어와 저장된 단축키는 아직 잇지 않아 기본값을 보낸다
+function settingsMessage(): MainToRenderer {
+  return {
+    channel: "settings:changed",
+    settings: { showThinking, language: "ko", shortcuts: effectiveShortcuts() },
+  };
+}
+
 function closeStartWindows(): void {
   for (const entry of startEntries()) entry.window.close();
 }
 
 function startReady(entry: StartEntry): void {
   post(entry.window, { channel: "window:state", state: startWindowState(entry.window.id) });
-  post(entry.window, { channel: "settings:changed", settings: { showThinking } });
+  post(entry.window, settingsMessage());
   markReady(entry);
   // 화면을 다시 불러왔으면 인격 만들기 중 기다리던 질문을 다시 보낸다
   entry.commands.ready();
@@ -760,6 +768,11 @@ async function setStartingCredit(usd: number): Promise<{ ok: true } | { ok: fals
   return { ok: true };
 }
 
+/** 관리 창 처리기를 아직 잇지 않았다 */
+function manageNotReady(): never {
+  throw new Error("관리 창이 아직 준비되지 않았습니다");
+}
+
 /**
  * 채널마다 처리기. 빠진 채널이 있으면 컴파일 오류. 대화 호스트가 없는 창(시작 창)의 대화 호출은 무시하되,
  * 명령(/persona-create)과 그 질문 답은 시작 창 명령 처리로 보낸다
@@ -878,6 +891,22 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   prepareAttachment: (_entry, args) =>
     attachmentStore.prepare(required(parsePrepareAttachmentArgs(args), "prepareAttachment")),
   attachmentThumb: (_entry, args) => attachmentStore.thumbnail(required(parsePathArg(args), "attachmentThumb")),
+  openManage: manageNotReady,
+  manageState: manageNotReady,
+  setManageSection: manageNotReady,
+  saveKey: manageNotReady,
+  deleteKey: manageNotReady,
+  checkKey: manageNotReady,
+  setGeneral: manageNotReady,
+  setPrice: manageNotReady,
+  resetPrices: manageNotReady,
+  syncCost: manageNotReady,
+  listAppKeys: manageNotReady,
+  setAppKeyId: manageNotReady,
+  setShortcut: manageNotReady,
+  forceShortcut: manageNotReady,
+  resetShortcuts: manageNotReady,
+  setRecordingShortcut: manageNotReady,
 };
 
 function registerIpc(): void {
@@ -911,7 +940,7 @@ async function toggleShowThinking(): Promise<void> {
     return;
   }
   showThinking = next;
-  broadcast({ channel: "settings:changed", settings: { showThinking } });
+  broadcast(settingsMessage());
   rebuildMenu();
 }
 
@@ -1031,7 +1060,7 @@ async function prepareServices(appServices: AppServices): Promise<void> {
       appServices.notices.subscribe((text, kind) => notifyAll(text, kind === "info" ? "info" : "warn"));
       noticesSubscribed = true;
     }
-    broadcast({ channel: "settings:changed", settings: { showThinking } });
+    broadcast(settingsMessage());
     rebuildMenu();
     startError = undefined;
     startErrorKind = undefined;
