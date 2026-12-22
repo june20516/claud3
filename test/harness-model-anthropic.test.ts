@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@anthropic-ai/sdk/resources/messages";
 import { createAnthropicModelClient, stripUnsupportedSchemaKeywords } from "../src/harness/model/anthropic.js";
-import { ModelCallError } from "../src/harness/model/client.js";
+import { ModelCallError, ModelKeyUnavailableError } from "../src/harness/model/client.js";
 import { estimateCostUsd } from "../src/harness/pricing.js";
 
 type Block = Message["content"][number];
@@ -68,7 +68,10 @@ describe("createAnthropicModelClient 키", () => {
       },
       createClient: () => async () => reply(),
     });
-    await expect(client.structured(request)).rejects.toThrow("키 없음");
+    const error: unknown = await client.structured(request).catch((e: unknown) => e);
+    // 요청을 보내기 전 실패라 기록 래퍼가 비용을 적지 않게 전용 오류로 감싼다
+    expect(error).toBeInstanceOf(ModelKeyUnavailableError);
+    expect((error as Error).message).toContain("키 없음");
     fail = false;
     await expect(client.structured(request)).resolves.toMatchObject({ value: { ok: true } });
   });

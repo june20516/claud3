@@ -17,10 +17,15 @@ export interface PersonaCreatorDeps {
   priceTable?: () => PriceTable;
 }
 
-/** 조사 보고 한 건을 기록 줄로 만든다. 보고 하나는 모델 하나라 그 모델의 금액이 전체 금액이다 */
+/**
+ * 조사 보고 한 건을 기록 줄로 만든다. 모델이 하나면 그 모델의 금액이 전체 금액이다.
+ * 여럿이면 모델별 금액을 모르므로 `modelUsd`를 넣지 않는다(같은 전체 금액이 모델마다 잡히지 않게, 읽는 쪽이 가격표로 어림)
+ */
 export function researchUsageCall(models: UsageByModel, usd: number): UsageCall {
-  const modelUsd = Object.fromEntries(Object.keys(models).map((model) => [model, usd]));
-  return { at: new Date().toISOString(), kind: "personaResearch", models, usd, modelUsd };
+  const call: UsageCall = { at: new Date().toISOString(), kind: "personaResearch", models, usd };
+  const names = Object.keys(models);
+  if (names.length === 1) call.modelUsd = { [names[0]]: usd };
+  return call;
 }
 
 /** 이름을 받아 인격 만들기 흐름을 끝까지 돌리는 함수 */

@@ -3,7 +3,13 @@ import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk
 import type { TokenUsage } from "../events.js";
 import { isRecord } from "../guards.js";
 import { estimateCostUsd, type PriceTable } from "../pricing.js";
-import { ModelCallError, type ModelClient, type StructuredRequest, type StructuredResult } from "./client.js";
+import {
+  ModelCallError,
+  ModelKeyUnavailableError,
+  type ModelClient,
+  type StructuredRequest,
+  type StructuredResult,
+} from "./client.js";
 
 export type MessagesCreate = (
   body: MessageCreateParamsNonStreaming,
@@ -106,7 +112,12 @@ export function createAnthropicModelClient(deps: {
   let current: { apiKey: string; create: MessagesCreate } | undefined;
   async function messagesCreate(): Promise<MessagesCreate> {
     if (deps.createMessage !== undefined) return deps.createMessage;
-    const apiKey = await deps.apiKey();
+    let apiKey: string;
+    try {
+      apiKey = await deps.apiKey();
+    } catch (error) {
+      throw new ModelKeyUnavailableError(error);
+    }
     if (current?.apiKey !== apiKey) current = { apiKey, create: createClient(apiKey) };
     return current.create;
   }

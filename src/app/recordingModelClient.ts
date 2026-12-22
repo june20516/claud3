@@ -1,5 +1,5 @@
 import type { TokenUsage } from "../harness/events.js";
-import { ModelCallError } from "../harness/model/client.js";
+import { ModelCallError, ModelKeyUnavailableError } from "../harness/model/client.js";
 import type { ModelClient, StructuredRequest } from "../harness/model/client.js";
 import { estimateCost } from "../harness/pricing.js";
 import type { CostEstimate, PriceTable } from "../harness/pricing.js";
@@ -53,6 +53,8 @@ export function createRecordingModelClient(inner: ModelClient, ctx: RecordingCon
         emit(request, result.usage, estimateCost(request.model, result.usage, ctx.priceTable?.()));
         return result;
       } catch (error) {
+        // 키를 읽지 못해 보내지 않은 호출은 비용이 없으니 적지 않는다(키를 지운 동안 인격 호출마다 어림이 쌓이지 않게)
+        if (error instanceof ModelKeyUnavailableError) throw error;
         if (error instanceof ModelCallError) {
           emit(request, error.usage ?? { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, { usd: error.costUsd });
         } else {

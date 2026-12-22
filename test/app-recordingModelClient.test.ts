@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createRecordingModelClient, noResponseEstimate } from "../src/app/recordingModelClient.js";
-import { ModelCallError } from "../src/harness/model/client.js";
+import { ModelCallError, ModelKeyUnavailableError } from "../src/harness/model/client.js";
 import type { ModelClient, StructuredRequest } from "../src/harness/model/client.js";
 import type { TokenUsage } from "../src/harness/events.js";
 import { estimateCost } from "../src/harness/pricing.js";
@@ -115,6 +115,13 @@ describe("createRecordingModelClient", () => {
         models: { "claude-haiku-5-5": { input: inputChars, cacheRead: 0, cacheWrite: 0, output: 100, webSearchRequests: 0 } },
       }),
     );
+  });
+
+  it("API 키를 읽지 못한 호출은 보내지 않았으니 기록하지 않고 같은 오류를 던진다", async () => {
+    const error = new ModelKeyUnavailableError(new Error("키 없음"));
+    const { client, record } = setup({ structured: async () => Promise.reject(error) });
+    await expect(client.structured(req())).rejects.toBe(error);
+    expect(record).not.toHaveBeenCalled();
   });
 
   it("세션 id가 없으면 sessionId 칸이 없다", async () => {
