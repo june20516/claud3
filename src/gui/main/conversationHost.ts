@@ -17,7 +17,7 @@ import { readMood } from "../../persona/mood.js";
 import { resolvePermissionMode } from "../../userConfig.js";
 import type { WorkspaceInfo } from "../../workspaceInfo.js";
 import type { UsageCall } from "../../usageLog.js";
-import type { CarryState, CostBrief, MainToRenderer, ScreenPhase, WindowState } from "../shared/ipc.js";
+import type { CarryState, CostBrief, MainToRenderer, ResentInput, ScreenPhase, WindowState } from "../shared/ipc.js";
 import type { AttachmentStore } from "./attachments.js";
 import { runPersonaCreate, standalonePersonaCreator, type PersonaCreator } from "./personaCreate.js";
 import { createRequestBridge } from "./requestBridge.js";
@@ -165,7 +165,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
   let unsubscribePersona: (() => void) | undefined;
   let closed = false;
   /** 교체가 진행되는 동안 사용자가 보낸 말. 교체가 끝나 reset을 보낼 때 새 대화에 남도록 함께 싣는다 */
-  let sentWhileReplacing: string[] | undefined;
+  let sentWhileReplacing: ResentInput[] | undefined;
   let replacing = 0;
   let costTimer: ReturnType<typeof setTimeout> | undefined;
   let costWarned = false;
@@ -290,28 +290,30 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     if (!existsSync(resolve(cwd, filePath))) post({ channel: "tool:created", toolUseId: event.toolUseId });
   }
 
-  /** 숨은 턴의 이벤트가 아니면 화면으로 보낸다 */
-  function forward(event: HarnessEvent): void {
+  /** 숨은 턴의 내용 이벤트가 아니면 화면으로 보낸다. 보냈으면 true */
+  function forward(event: HarnessEvent): boolean {
     if (hiddenTurn !== undefined) {
       if (event.type === "input" && event.source === "injected") hiddenTurn.started = true;
       else if (hiddenTurn.settled && startsNewTurn(event)) hiddenTurn = undefined;
     }
-    if (hiddenTurn === undefined) {
+    // 세션이 닫힌 것은 턴의 내용이 아니다
+    if (hiddenTurn === undefined || event.type === "session_closed") {
       noteCreated(event);
       post({ channel: "session:event", event });
-    } else if (event.type === "turn_result") {
-      // 숨은 턴의 마지막 이벤트다
-      hiddenTurn = undefined;
+      return true;
     }
+    // 숨은 턴의 마지막 이벤트다
+    if (event.type === "turn_result") hiddenTurn = undefined;
+    return false;
   }
 
   function handleEvent(event: HarnessEvent): void {
     if (closed) return;
-    forward(event);
+    const shown = forward(event);
     switch (event.type) {
       case "text_delta":
-        // 서브에이전트 글은 인격의 말이 아니다.
-        if (event.agentId === undefined) noteAction(tracker.push(event.text));
+        // 서브에이전트 글과 숨은 턴의 글은 화면에 보인 인격의 말이 아니다.
+        if (event.agentId === undefined && shown) noteAction(tracker.push(event.text));
         break;
       case "turn_result":
         noteAction(tracker.end());
@@ -355,9 +357,11 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     else postState();
   }
 
-  async function reconnectThenDeliver(message: string, images: InputImage[]): Promise<void> {
+  /** 미리 연결이 실패했으면 다시 연결한다(겹쳐 불러도 한 번). 연결되어 있으면 true */
+  async function ensureConnected(): Promise<boolean> {
     const session = conversation?.session;
-    if (session === undefined) return;
+    if (session === undefined) return false;
+    if (!connectFailed) return true;
     reconnecting ??= startSessionWithOptions(session, resumeTarget).then(
       () => {
         connectFailed = false;
@@ -367,7 +371,11 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
       reconnecting = undefined;
     });
     await reconnecting;
-    if (!connectFailed) deliver(message, images);
+    return !connectFailed;
+  }
+
+  async function reconnectThenDeliver(message: string, images: InputImage[]): Promise<void> {
+    if (await ensureConnected()) deliver(message, images);
   }
 
   /** 아는 그림만 돌려준다. 모르는 id가 있으면 한 번 경고한다 */
@@ -382,7 +390,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     if (conversation === undefined || closed || !startupDone) return;
     const images = resolveImages(imageIds);
     if (text.trim() === "" && files.length === 0 && images.length === 0) return;
-    sentWhileReplacing?.push(text);
+    sentWhileReplacing?.push(images.length === 0 ? { text } : { text, images: images.map((image) => image.path) });
     const message = files.length === 0 ? text : `${text}\n\n${files.join("\n")}`;
     // 미리 연결 중이면 바로 보낸다(세션이 연결 전 입력을 보관한다). 다시 start를 부르면 resume 연결을 덮는다.
     if (connectFailed) void reconnectThenDeliver(message, images);
@@ -558,6 +566,9 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
     send,
 
     async runInjectedTurn(text, { tag, blockTools, hidden }) {
+      // 새 호스트의 미리 연결이 실패했으면 사람의 첫 입력처럼 다시 연결한 뒤 돌린다
+      // (연결되어 있으면 기다리지 않는다: 숨은 턴 표시를 세션 호출과 같은 틱에 건다)
+      if (connectFailed && !(await ensureConnected())) throw new Error(NOT_CONNECTED_MESSAGE);
       const session = conversation?.session;
       if (session === undefined || closed) throw new Error(NOT_CONNECTED_MESSAGE);
       if (!hidden) return session.runInjectedTurn(text, { tag, blockTools });
@@ -661,7 +672,7 @@ export function createConversationHost(deps: ConversationHostDeps): Conversation
         if (!carried) {
           if (!session.hasRecord) postOpen({ channel: "conversation:reset" });
           // 교체 중 보낸 말은 비우기·history가 끝난 뒤 새 대화에 다시 그린다
-          if (sent.length > 0) postOpen({ channel: "conversation:resent", texts: sent });
+          if (sent.length > 0) postOpen({ channel: "conversation:resent", items: sent });
         }
         setPhase(session.hasRecord || sentInput || carried ? "chat" : "empty");
         // 세션이 바뀌어 이 세션 합계도 바뀐다

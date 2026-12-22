@@ -468,7 +468,7 @@ describe("ChatWindow", () => {
     const api = setup({ busy: true });
     event(api, { type: "text_delta", text: "옛 대화 글" });
     api.emit({ channel: "conversation:reset" });
-    api.emit({ channel: "conversation:resent", texts: ["교체 중 보낸 말"] });
+    api.emit({ channel: "conversation:resent", items: [{ text: "교체 중 보낸 말" }] });
     expect(screen.queryByText("옛 대화 글")).toBeNull();
     expect(screen.getByText("교체 중 보낸 말")).toBeTruthy();
   });

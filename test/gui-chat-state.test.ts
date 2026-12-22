@@ -426,6 +426,15 @@ describe("reduceChat: 이어받은 글·넘김·그림", () => {
     expect(after.items.at(-1)).not.toHaveProperty("retryImageIds");
   });
 
+  it("교체 뒤 다시 그린 말은 그림 경로를 함께 그리고, 뒤늦은 같은 input이 와도 항목이 늘지 않는다", () => {
+    // main의 input은 대개 비우기(reset) 전에 와서 지워진다. 다시 그린 말에 그림이 실려 있어야 한다
+    const resent = run([{ type: "userSent", text: "", images: ["/a/1.png"] }]);
+    expect(usersOf(resent)).toMatchObject([{ text: "", images: ["/a/1.png"] }]);
+    expect(usersOf(resent)[0]).not.toHaveProperty("awaitingImages");
+    const late = run([inputEvent("", ["/a/1.png"])], resent);
+    expect(usersOf(late)).toHaveLength(1);
+  });
+
   it("앱이 넣은 입력(인수인계 턴) 뒤 실패하면 사용자의 이전 말을 다시 보내지 않는다", () => {
     const state = run([
       { type: "userSent", text: "앞 말", imageIds: ["a"] },

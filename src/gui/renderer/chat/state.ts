@@ -54,7 +54,8 @@ export type ChatAction =
   | { type: "print"; text: string }
   | { type: "notice"; text: string; level: "info" | "warn" }
   | { type: "questionCancelled" }
-  | { type: "userSent"; text: string; imageIds?: string[] }
+  /** imageIds: 그림과 함께 보냈다(경로는 main의 input이 알려 준다). images: 이미 아는 그림 경로(교체 뒤 다시 그린 말) */
+  | { type: "userSent"; text: string; imageIds?: string[]; images?: string[] }
   /** 다른 인격에게 넘겼다(main의 carry:handoffDone) */
   | { type: "handoffDone"; toDisplayName: string }
   /** 새 인격의 첫 마디를 받지 못했다(main의 greeting:failed) */
@@ -223,6 +224,7 @@ function addHandoffDivider(state: ChatState, toDisplayName: string): ChatState {
 
 /**
  * 그림 경로는 main이 낸 input에만 있으므로, userSent가 먼저 그려 둔 항목에 붙인다.
+ * 같은 글·같은 그림을 이미 보이는 항목(교체 뒤 다시 그린 말)이 있으면 아무것도 하지 않는다.
  * 그림을 기다리는 항목 중 가장 오래된 것이 먼저다. 표시가 없는 항목(교체 뒤 다시 그린 말)은 마지막 것을 쓴다.
  * main은 글 끝에 첨부 파일 경로를 덧붙일 수 있다. 맞는 항목이 없으면 새로 만든다.
  */
@@ -230,6 +232,15 @@ function attachImages(state: ChatState, text: string, images: string[]): ChatSta
   const matches = (item: ChatItem): item is Extract<ChatItem, { kind: "user" }> =>
     item.kind === "user" && item.images === undefined && (text === item.text || text.startsWith(`${item.text}\n\n`));
   const awaiting = state.items.findIndex((item) => matches(item) && item.awaitingImages === true);
+  // 교체 뒤 다시 그린 말이 이미 같은 그림을 들고 있으면 늦게 온 input은 새 항목이 아니다
+  const alreadyShown = state.items.some(
+    (item) =>
+      item.kind === "user" &&
+      item.images !== undefined &&
+      item.images.join("\n") === images.join("\n") &&
+      (text === item.text || text.startsWith(`${item.text}\n\n`)),
+  );
+  if (awaiting === -1 && alreadyShown) return state;
   const index = awaiting !== -1 ? awaiting : state.items.findLastIndex(matches);
   if (index === -1) {
     return pushItem(state, (id) => ({ kind: "user", id, text: text.trim(), images }));
@@ -427,8 +438,12 @@ export function reduceChat(state: ChatState, action: ChatAction, now: number): C
     case "userSent": {
       const closed = closeStreaming(state);
       const imageIds = action.imageIds !== undefined && action.imageIds.length > 0 ? action.imageIds : undefined;
+      const images = action.images !== undefined && action.images.length > 0 ? action.images : undefined;
       const added = pushItem(closed, (id) => ({
-        kind: "user", id, text: action.text, ...(imageIds === undefined ? {} : { awaitingImages: true }),
+        kind: "user",
+        id,
+        text: action.text,
+        ...(images !== undefined ? { images } : imageIds === undefined ? {} : { awaitingImages: true as const }),
       }));
       const { lastImageIds: _previous, ...rest } = added;
       return {

@@ -485,7 +485,9 @@ export function ChatWindow({ api }: { api: AppApi }) {
         return;
       case "conversation:resent":
         // 교체 중 보낸 말은 새 대화에 남는다
-        for (const text of message.texts) dispatchChat({ type: "userSent", text });
+        for (const { text, images } of message.items) {
+          dispatchChat(images === undefined ? { type: "userSent", text } : { type: "userSent", text, images });
+        }
         return;
     }
   };

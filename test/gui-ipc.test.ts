@@ -38,7 +38,7 @@ const samples: MainToRenderer[] = [
   { channel: "tool:created", toolUseId: "t1" },
   { channel: "cost:summary", cost: { sessionUsd: 0.1, todayUsd: 0.2, remainingUsd: 9 } },
   { channel: "conversation:reset" },
-  { channel: "conversation:resent", texts: ["a"] },
+  { channel: "conversation:resent", items: [{ text: "a" }, { text: "", images: ["/a.png"] }] },
   { channel: "carry:state", state: { phase: "idle" } },
   { channel: "carry:state", state: { phase: "summarizing" } },
   { channel: "carry:state", state: { phase: "handoff", toDisplayName: "민준" } },
@@ -72,7 +72,8 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer({ channel: "window:state", state: { ...state, phase: "error", errorKind: "apiKey" } })).toBe(true);
     expect(isMainToRenderer({ channel: "window:state", state: { ...state, phase: "error", errorKind: "other" } })).toBe(false);
     expect(isMainToRenderer({ channel: "find:result", matches: "3", active: 1 })).toBe(false);
-    expect(isMainToRenderer({ channel: "conversation:resent", texts: [1] })).toBe(false);
+    expect(isMainToRenderer({ channel: "conversation:resent", items: [{ text: 1 }] })).toBe(false);
+    expect(isMainToRenderer({ channel: "conversation:resent", items: [{ text: "a", images: [1] }] })).toBe(false);
     expect(isMainToRenderer({ channel: "notice", text: "x", level: "error" })).toBe(false);
     expect(isMainToRenderer({ channel: "ui:open", target: "nowhere" })).toBe(false);
     expect(isMainToRenderer({ channel: "panels:state", panels: { personaWidth: "280", personaCollapsed: false } })).toBe(false);

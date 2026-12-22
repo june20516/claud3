@@ -52,6 +52,12 @@ export type AttachmentResult =
   | { ok: true; kind: "image"; id: string; name: string; thumb: string }
   | { ok: false; name: string; reason: string };
 
+/** 교체 중 보낸 말 하나. images는 저장된 그림 경로 */
+export interface ResentInput {
+  text: string;
+  images?: string[];
+}
+
 /** 이어받기가 실패했을 때 사용자의 선택 */
 export type CarryChoice = "retry" | "fresh" | "cancel";
 
@@ -222,8 +228,8 @@ export type MainToRenderer =
    * 이전 세션 열기는 보내지 않는다(history가 대화를 갈아 끼운다).
    */
   | { channel: "conversation:reset" }
-  /** 교체 중 사용자가 보낸 말을 새 대화(비우기·history 뒤)에 사용자 줄로 다시 그린다 */
-  | { channel: "conversation:resent"; texts: string[] }
+  /** 교체 중 사용자가 보낸 말(그림은 저장된 경로)을 새 대화(비우기·history 뒤)에 사용자 줄로 다시 그린다 */
+  | { channel: "conversation:resent"; items: ResentInput[] }
   /** 도구 호출로 파일이 만들어졌다(생성물 목록을 다시 확인할 때) */
   | { channel: "tool:created"; toolUseId: string }
   /** 비용 요약(상태 줄·요약 블록) */
@@ -306,6 +312,12 @@ const UI_OPEN_TARGETS: readonly string[] = [
   "sessionSheet", "newConversation", "newWindow", "compact", "find", "focusInput", "togglePersonaPanel", "toggleSidePanel",
 ];
 
+function isResentInput(value: unknown): value is ResentInput {
+  if (!isRecord(value) || typeof value.text !== "string") return false;
+  const { images } = value;
+  return images === undefined || (Array.isArray(images) && images.every((path) => typeof path === "string"));
+}
+
 function isCarryState(value: unknown): value is CarryState {
   if (!isRecord(value)) return false;
   switch (value.phase) {
@@ -365,7 +377,7 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
     case "conversation:reset":
       return true;
     case "conversation:resent":
-      return Array.isArray(value.texts) && value.texts.every((text) => typeof text === "string");
+      return Array.isArray(value.items) && value.items.every(isResentInput);
     case "tool:created":
       return typeof value.toolUseId === "string";
     case "cost:summary":
