@@ -39,6 +39,13 @@ const samples: MainToRenderer[] = [
   { channel: "cost:summary", cost: { sessionUsd: 0.1, todayUsd: 0.2, remainingUsd: 9 } },
   { channel: "conversation:reset" },
   { channel: "conversation:resent", texts: ["a"] },
+  { channel: "carry:state", state: { phase: "idle" } },
+  { channel: "carry:state", state: { phase: "summarizing" } },
+  { channel: "carry:state", state: { phase: "handoff", toDisplayName: "민준" } },
+  { channel: "carry:state", state: { phase: "failed", kind: "summary" } },
+  { channel: "carry:state", state: { phase: "failed", kind: "handoff" } },
+  { channel: "carry:handoffDone", toDisplayName: "민준" },
+  { channel: "greeting:failed" },
 ];
 
 describe("IPC 계약", () => {
@@ -50,6 +57,8 @@ describe("IPC 계약", () => {
       "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
       "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
       "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
+      "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment", "pickAttachments",
+      "attachmentThumb",
     ];
     expect([...INVOKE_CHANNELS].sort()).toEqual([...expected].sort());
     expect(new Set(INVOKE_CHANNELS).size).toBe(INVOKE_CHANNELS.length);
@@ -75,6 +84,17 @@ describe("IPC 계약", () => {
     expect(isMainToRenderer(null)).toBe(false);
     expect(isMainToRenderer("window:state")).toBe(false);
     for (const sample of samples) expect(isMainToRenderer(sample)).toBe(true);
+  });
+
+  it("isMainToRenderer는 carry 메시지의 phase별 필수 필드를 본다", () => {
+    const carry = (value: unknown): boolean => isMainToRenderer({ channel: "carry:state", state: value });
+    expect(carry(undefined)).toBe(false);
+    expect(carry({ phase: "waiting" })).toBe(false);
+    expect(carry({ phase: "handoff" })).toBe(false);
+    expect(carry({ phase: "handoff", toDisplayName: 1 })).toBe(false);
+    expect(carry({ phase: "failed" })).toBe(false);
+    expect(carry({ phase: "failed", kind: "other" })).toBe(false);
+    expect(isMainToRenderer({ channel: "carry:handoffDone" })).toBe(false);
   });
 
   it("모든 메시지는 structuredClone을 통과한다", () => {
@@ -147,7 +167,7 @@ describe("preload", () => {
   it("모든 invoke 메서드가 같은 순서의 인자로 app:<이름>에 전달된다", async () => {
     const table: { [K in InvokeName]: Parameters<AppApi[K]> } = {
       ready: [],
-      send: ["a", ["/f"]],
+      send: ["a", ["/f"], ["img1"]],
       interrupt: [],
       compact: ["지시"],
       setMode: ["plan"],
@@ -158,7 +178,7 @@ describe("preload", () => {
       answerQuestion: [2, undefined],
       listSessions: [],
       listPersonas: [],
-      newConversation: ["p", true],
+      newConversation: ["p", true, true],
       openSession: ["s1", false],
       readHistory: [],
       appendHistory: ["줄"],
@@ -176,6 +196,12 @@ describe("preload", () => {
       pathsExist: [["/p/a", "/p/b"]],
       costDetail: [],
       setStartingCredit: [50],
+      continueWithPersona: ["s1", "p"],
+      resolveCarryFailure: ["retry"],
+      retryGreeting: [],
+      prepareAttachment: [{ name: "a.png", bytes: new Uint8Array([1]) }],
+      pickAttachments: [],
+      attachmentThumb: ["/c/a.png"],
     };
     expect(Object.keys(table).sort()).toEqual([...INVOKE_CHANNELS].sort());
     for (const name of INVOKE_CHANNELS) {

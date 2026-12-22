@@ -58,6 +58,12 @@ function fakeApi(overrides: Partial<AppApi> = {}): FakeApi {
     listSessions: track("listSessions", []),
     listPersonas: track("listPersonas", [card("a")]),
     newConversation: track("newConversation", undefined),
+    continueWithPersona: track("continueWithPersona", undefined),
+    resolveCarryFailure: track("resolveCarryFailure", undefined),
+    retryGreeting: track("retryGreeting", undefined),
+    prepareAttachment: track("prepareAttachment", { ok: false, name: "", reason: "" }),
+    pickAttachments: track("pickAttachments", []),
+    attachmentThumb: track("attachmentThumb", undefined),
     openSession: track("openSession", undefined),
     readHistory: track("readHistory", []),
     appendHistory: track("appendHistory", undefined),
@@ -121,7 +127,7 @@ describe("ChatWindow", () => {
   it("보낸 글은 send와 appendHistory로 가고 대화에 보인다", async () => {
     const api = setup();
     type("hello");
-    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", []));
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("hello", [], []));
     expect(api.appendHistory).toHaveBeenCalledWith("hello");
     expect(screen.getByText("hello")).toBeTruthy();
   });
@@ -140,7 +146,7 @@ describe("ChatWindow", () => {
     expect(screen.getByText("대기 중")).toBeTruthy();
     event(api, turnResult);
     await waitFor(() => expect(api.send).toHaveBeenCalledTimes(1));
-    expect(api.send).toHaveBeenCalledWith("다음 일", []);
+    expect(api.send).toHaveBeenCalledWith("다음 일", [], []);
     event(api, turnResult);
     expect(api.send).toHaveBeenCalledTimes(1);
   });
@@ -151,7 +157,7 @@ describe("ChatWindow", () => {
     expect(screen.getByTestId("card")).toBeTruthy();
     expect(screen.getByText("거절하고 지시로 보내집니다")).toBeTruthy();
     type("대신 테스트만");
-    await waitFor(() => expect(api.send).toHaveBeenCalledWith("대신 테스트만", []));
+    await waitFor(() => expect(api.send).toHaveBeenCalledWith("대신 테스트만", [], []));
     expect(api.answerPermission).toHaveBeenCalledWith(7, "deny");
     expect(api.calls.filter((name) => name === "answerPermission" || name === "send")).toEqual(["answerPermission", "send"]);
     expect(screen.queryByTestId("card")).toBeNull();
@@ -245,7 +251,7 @@ describe("ChatWindow", () => {
     await waitFor(() => expect(screen.getByTestId("persona-sheet")).toBeTruthy());
     expect(api.interrupt).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText("a"));
-    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("a", false));
+    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("a", false, false));
   });
 
   it("busy가 아니면 ui:open newConversation은 바로 인격 시트를 연다", async () => {
@@ -321,7 +327,7 @@ describe("ChatWindow", () => {
     const api = setup({ phase: "empty" }, { listPersonas });
     await waitFor(() => expect(screen.getByTestId("empty-screen")).toBeTruthy());
     fireEvent.click(screen.getByText("새 인격 만들기"));
-    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("b", false));
+    await waitFor(() => expect(api.newConversation).toHaveBeenCalledWith("b", false, false));
     expect(api.runCommand).toHaveBeenCalledWith("/persona-create");
   });
 
@@ -415,7 +421,7 @@ describe("ChatWindow", () => {
     event(api, { ...turnResult, isError: true, errorMessage: "끊겼어요" });
     fireEvent.click(screen.getByText("다시 보내기"));
     await waitFor(() => expect(api.send).toHaveBeenCalledTimes(2));
-    expect(api.send).toHaveBeenLastCalledWith("해 줘", []);
+    expect(api.send).toHaveBeenLastCalledWith("해 줘", [], []);
   });
 
   it("오류 화면에서도 입력창은 열려 있고 질문 카드가 있으면 입력이 그 질문의 답이 된다", async () => {

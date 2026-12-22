@@ -4,9 +4,19 @@ import { isRecord } from "../../harness/guards.js";
 import type { PermissionMode } from "../../harness/events.js";
 import type { PermissionDecision, UserQuestionAnswers } from "../../harness/prompts.js";
 import { parsePermissionMode } from "../../permissionModes.js";
-import { CREDIT_MAX_USD, SIDE_TABS, isPositiveNumber, isRatio, mergeSummaryBlocks, type PanelsState } from "../shared/ipc.js";
+import {
+  CREDIT_MAX_USD,
+  SIDE_TABS,
+  isPositiveNumber,
+  isRatio,
+  mergeSummaryBlocks,
+  type CarryChoice,
+  type PanelsState,
+} from "../shared/ipc.js";
+import { ATTACHMENT_LIMITS } from "./attachments.js";
 
 const DECISIONS: readonly PermissionDecision[] = ["allow", "deny", "always", "allowAcceptEdits"];
+const CARRY_CHOICES: readonly CarryChoice[] = ["retry", "fresh", "cancel"];
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -33,10 +43,11 @@ export function parseStringArg(args: unknown[]): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-export function parseSendArgs(args: unknown[]): { text: string; files: string[] } | undefined {
-  const [text, files] = args;
-  if (typeof text !== "string" || !isStringArray(files)) return undefined;
-  return { text, files };
+export function parseSendArgs(args: unknown[]): { text: string; files: string[]; imageIds: string[] } | undefined {
+  const [text, files, imageIds] = args;
+  if (typeof text !== "string" || !isStringArray(files) || !isStringArray(imageIds)) return undefined;
+  if (imageIds.length > ATTACHMENT_LIMITS.maxPerMessage) return undefined;
+  return { text, files, imageIds };
 }
 
 export function parseCompactArgs(args: unknown[]): { instruction: string | undefined } | undefined {
@@ -65,10 +76,33 @@ export function parseAnswerQuestionArgs(
   return isAnswers(answers) ? { id, answers } : undefined;
 }
 
-export function parseNewConversationArgs(args: unknown[]): { persona: string; inNewWindow: boolean } | undefined {
-  const [persona, inNewWindow] = args;
-  if (!isNonEmptyString(persona) || typeof inNewWindow !== "boolean") return undefined;
-  return { persona, inNewWindow };
+export function parseNewConversationArgs(
+  args: unknown[],
+): { persona: string; inNewWindow: boolean; carry: boolean } | undefined {
+  const [persona, inNewWindow, carry] = args;
+  if (!isNonEmptyString(persona) || typeof inNewWindow !== "boolean" || typeof carry !== "boolean") return undefined;
+  return { persona, inNewWindow, carry };
+}
+
+export function parseContinueWithPersonaArgs(args: unknown[]): { sessionId: string; persona: string } | undefined {
+  const [sessionId, persona] = args;
+  if (!isNonEmptyString(sessionId) || !isNonEmptyString(persona)) return undefined;
+  return { sessionId, persona };
+}
+
+export function parseCarryChoice(args: unknown[]): CarryChoice | undefined {
+  const [value] = args;
+  return CARRY_CHOICES.find((choice) => choice === value);
+}
+
+/** 붙여넣은 그림에는 이름이 없다. 원본 크기 상한을 넘는 바이트는 받지 않는다 */
+export function parsePrepareAttachmentArgs(args: unknown[]): { name?: string; bytes: Uint8Array } | undefined {
+  const [input] = args;
+  if (!isRecord(input)) return undefined;
+  const { name, bytes } = input;
+  if (!(bytes instanceof Uint8Array) || bytes.length > ATTACHMENT_LIMITS.maxSourceBytes) return undefined;
+  if (name === undefined) return { bytes };
+  return typeof name === "string" ? { name, bytes } : undefined;
 }
 
 export function parseOpenSessionArgs(args: unknown[]): { sessionId: string; inNewWindow: boolean } | undefined {

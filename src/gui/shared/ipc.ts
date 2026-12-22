@@ -46,6 +46,16 @@ export type AttachmentResult =
   | { ok: true; kind: "path"; path: string; name: string }
   | { ok: false; name: string; reason: string };
 
+/** 이어받기가 실패했을 때 사용자의 선택 */
+export type CarryChoice = "retry" | "fresh" | "cancel";
+
+/** 이어가기 진행 상태: 요약 중 → 넘기는 중, 실패하면 어느 단계였는지 */
+export type CarryState =
+  | { phase: "idle" }
+  | { phase: "summarizing" }
+  | { phase: "handoff"; toDisplayName: string }
+  | { phase: "failed"; kind: "summary" | "handoff" };
+
 export interface PersonaCard {
   name: string;
   displayName: string;
@@ -211,13 +221,19 @@ export type MainToRenderer =
   /** 도구 호출로 파일이 만들어졌다(생성물 목록을 다시 확인할 때) */
   | { channel: "tool:created"; toolUseId: string }
   /** 비용 요약(상태 줄·요약 블록) */
-  | { channel: "cost:summary"; cost: CostBrief };
+  | { channel: "cost:summary"; cost: CostBrief }
+  /** 이어가기 진행 줄·실패 시트 */
+  | { channel: "carry:state"; state: CarryState }
+  /** 인수인계를 마쳤다 → 화면에 구분선을 그린다 */
+  | { channel: "carry:handoffDone"; toDisplayName: string }
+  /** 새 인격의 첫 마디를 받지 못했다 → 화면에 다시 시도를 보인다 */
+  | { channel: "greeting:failed" };
 
 export interface AppApi {
   on(listener: (message: MainToRenderer) => void): () => void;
   /** 화면이 구독을 마쳤다 → main이 상태·기다리던 요청을 다시 보낸다 */
   ready(): Promise<void>;
-  send(text: string, files: string[]): Promise<void>;
+  send(text: string, files: string[], imageIds: string[]): Promise<void>;
   interrupt(): Promise<void>;
   compact(instruction?: string): Promise<void>;
   setMode(mode: PermissionMode): Promise<void>;
@@ -228,7 +244,17 @@ export interface AppApi {
   answerQuestion(id: number, answers: UserQuestionAnswers | undefined): Promise<void>;
   listSessions(): Promise<SessionCard[]>;
   listPersonas(): Promise<PersonaCard[]>;
-  newConversation(persona: string, inNewWindow: boolean): Promise<void>;
+  /** carry면 지금 대화를 이어받는다 */
+  newConversation(persona: string, inNewWindow: boolean, carry: boolean): Promise<void>;
+  /** 이전 세션을 다른 인격과 이어간다 */
+  continueWithPersona(sessionId: string, persona: string): Promise<void>;
+  resolveCarryFailure(choice: CarryChoice): Promise<void>;
+  retryGreeting(): Promise<void>;
+  prepareAttachment(input: { name?: string; bytes: Uint8Array }): Promise<AttachmentResult>;
+  /** 파일 고르기 창으로 붙인다 */
+  pickAttachments(): Promise<AttachmentResult[]>;
+  /** 저장해 둔 그림의 data URL. 저장 폴더 밖이거나 읽지 못하면 undefined */
+  attachmentThumb(path: string): Promise<string | undefined>;
   openSession(sessionId: string, inNewWindow: boolean): Promise<void>;
   readHistory(): Promise<string[]>;
   appendHistory(line: string): Promise<void>;
@@ -260,6 +286,8 @@ export const INVOKE_CHANNELS = [
   "openSession", "readHistory", "appendHistory", "listRecentProjects", "openProject",
   "removeRecentProject", "retryApiKey", "setPanels", "findInPage", "stopFindInPage",
   "listDir", "readFile", "openPath", "revealPath", "pathsExist", "costDetail", "setStartingCredit",
+  "continueWithPersona", "resolveCarryFailure", "retryGreeting", "prepareAttachment", "pickAttachments",
+  "attachmentThumb",
 ] as const satisfies readonly InvokeName[];
 
 /** invoke 채널 이름은 `app:<메서드 이름>` */
@@ -273,6 +301,21 @@ export const MAIN_CHANNEL = "app:message";
 const UI_OPEN_TARGETS: readonly string[] = [
   "sessionSheet", "newConversation", "newWindow", "compact", "find", "focusInput", "togglePersonaPanel", "toggleSidePanel",
 ];
+
+function isCarryState(value: unknown): value is CarryState {
+  if (!isRecord(value)) return false;
+  switch (value.phase) {
+    case "idle":
+    case "summarizing":
+      return true;
+    case "handoff":
+      return typeof value.toDisplayName === "string";
+    case "failed":
+      return value.kind === "summary" || value.kind === "handoff";
+    default:
+      return false;
+  }
+}
 
 /**
  * 계약의 메시지인지 얕게 판단한다: channel이 계약의 것이고, 그 채널의 필수 필드가 있고
@@ -328,6 +371,12 @@ export function isMainToRenderer(value: unknown): value is MainToRenderer {
         typeof value.cost.todayUsd === "number" &&
         typeof value.cost.remainingUsd === "number"
       );
+    case "carry:state":
+      return isCarryState(value.state);
+    case "carry:handoffDone":
+      return typeof value.toDisplayName === "string";
+    case "greeting:failed":
+      return true;
     default:
       return false;
   }

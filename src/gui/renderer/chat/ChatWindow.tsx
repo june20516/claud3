@@ -181,7 +181,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
   /** 대화에 그리고 main으로 보낸다 */
   const deliver = (text: string, files: string[]): void => {
     dispatchChat({ type: "userSent", text });
-    api.send(text, files).catch(warn);
+    api.send(text, files, []).catch(warn);
   };
 
   /** 명령이면 runCommand, 응답 중이면 대기 메시지(이미 있으면 고침), 아니면 바로 보낸다 */
@@ -255,7 +255,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
       await api.runCommand("/persona-create");
       const added = (await api.listPersonas()).filter((card) => !before.has(card.name));
       const [only] = added;
-      if (added.length === 1 && only !== undefined) await api.newConversation(only.name, false);
+      if (added.length === 1 && only !== undefined) await api.newConversation(only.name, false, false);
     } catch (error) {
       warn(error);
     }
@@ -639,7 +639,7 @@ export function ChatWindow({ api }: { api: AppApi }) {
             <PersonaSheet mode={overlay.mode} current={persona?.name ?? ""} personas={overlay.personas}
               onPick={(name) => {
                 setOverlay(undefined);
-                api.newConversation(name, overlay.mode === "newWindow").catch(warn);
+                api.newConversation(name, overlay.mode === "newWindow", false).catch(warn);
               }}
               onCreate={() => { setOverlay(undefined); void createPersona(); }}
               onClose={() => setOverlay(undefined)} />

@@ -37,7 +37,9 @@ import { CONTENT_SECURITY_POLICY } from "./csp.js";
 import {
   parseAnswerPermissionArgs,
   parseAnswerQuestionArgs,
+  parseCarryChoice,
   parseCompactArgs,
+  parseContinueWithPersonaArgs,
   parseFindArgs,
   parseModeArgs,
   parseNewConversationArgs,
@@ -46,6 +48,7 @@ import {
   parsePanelsArgs,
   parsePathArg,
   parsePathsArg,
+  parsePrepareAttachmentArgs,
   parseSendArgs,
   parseStringArg,
   parseUsdArg,
@@ -72,6 +75,8 @@ const ALL_PERSONAS_BUSY_MESSAGE = "모든 인격이 다른 창에서 대화 중�
 const FOLDER_NOT_FOUND_MESSAGE = "폴더를 찾을 수 없어요";
 const SETTINGS_WRITE_FAILED_MESSAGE = "설정을 저장하지 못했습니다";
 const APP_STATE_WRITE_FAILED_MESSAGE = "앱 상태를 저장하지 못했습니다";
+/** 첨부 처리를 아직 잇지 않았을 때의 거절 사유 */
+const ATTACHMENT_NOT_READY_REASON = "아직 준비되지 않았어요";
 const RELOAD_GAVE_UP_MESSAGE = "화면이 계속 멈춰 다시 불러오지 않았어요. 창을 닫았다가 다시 열어 주세요";
 const personaBusyMessage = (persona: string): string => `인격 ${persona}은(는) 이 창에서 대화 중이에요`;
 
@@ -730,6 +735,23 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   stopFindInPage: (entry) => {
     entry.window.webContents.stopFindInPage("clearSelection");
     delete entry.findText;
+  },
+  // 이어가기·첨부는 인자만 확인한다(처리는 아직 잇지 않음)
+  continueWithPersona: (_entry, args) => {
+    required(parseContinueWithPersonaArgs(args), "continueWithPersona");
+  },
+  resolveCarryFailure: (_entry, args) => {
+    required(parseCarryChoice(args), "resolveCarryFailure");
+  },
+  retryGreeting: () => undefined,
+  prepareAttachment: (_entry, args) => {
+    const { name } = required(parsePrepareAttachmentArgs(args), "prepareAttachment");
+    return { ok: false, name: name ?? "", reason: ATTACHMENT_NOT_READY_REASON };
+  },
+  pickAttachments: () => [],
+  attachmentThumb: (_entry, args) => {
+    required(parsePathArg(args), "attachmentThumb");
+    return undefined;
   },
 };
 
