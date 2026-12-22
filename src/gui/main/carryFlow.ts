@@ -47,6 +47,8 @@ export const SUMMARY_FAILED_WARNING = "요약하지 못했어요";
 export const HANDOFF_FAILED_WARNING = "인수인계 글을 받지 못했어요";
 export const HANDOFF_RECORD_FAILED_WARNING = "인수인계를 기록하지 못했어요";
 export const SWITCH_FAILED_WARNING = "인격을 바꾸지 못했어요";
+export const FRESH_FAILED_WARNING = "새 대화를 열지 못했어요";
+export const REOPEN_FAILED_WARNING = "원래 대화를 다시 열지 못했어요";
 
 /** 사용자의 선택을 기다리는 실패 */
 type Failure =
@@ -225,9 +227,12 @@ export function createCarryFlow(deps: CarryFlowDeps): CarryFlow {
       await summarizeAndReplace(run, reopenSessionId);
       return;
     }
-    if (choice === "fresh") await deps.host()?.replaceSession();
-    else if (reopenSessionId !== undefined) await deps.host()?.replaceSession(reopenSessionId);
+    let replaced: boolean | undefined;
+    if (choice === "fresh") replaced = await deps.host()?.replaceSession();
+    else if (reopenSessionId !== undefined) replaced = await deps.host()?.replaceSession(reopenSessionId);
     if (run.cancelled) return;
+    // 교체가 거절되면 세션이 error로 알리지 않는 경우(턴 중 등)도 있어 한 줄 남긴다
+    if (replaced === false) deps.warn(choice === "fresh" ? FRESH_FAILED_WARNING : REOPEN_FAILED_WARNING);
     finish(run);
   }
 
@@ -278,7 +283,8 @@ export function createCarryFlow(deps: CarryFlowDeps): CarryFlow {
 
     async retryGreeting() {
       const host = greetingRetryHost;
-      if (current !== undefined || host === undefined) return;
+      // 그사이 창이 다른 대화로 바뀌었으면 옛 호스트에 청하지 않는다
+      if (current !== undefined || host === undefined || host !== deps.host()) return;
       const run = begin();
       await greet(run, host);
       end(run);

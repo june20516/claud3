@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { GREETING_REQUEST, handoffRequest, SUMMARY_REQUEST } from "../src/app/carryPrompts.js";
-import { createCarryFlow, type CarryFlowDeps, type CarryHost } from "../src/gui/main/carryFlow.js";
+import {
+  createCarryFlow,
+  FRESH_FAILED_WARNING,
+  REOPEN_FAILED_WARNING,
+  type CarryFlowDeps,
+  type CarryHost,
+} from "../src/gui/main/carryFlow.js";
 
 type Answer = string | Error | Promise<string>;
 
@@ -13,7 +19,11 @@ interface SetupOptions {
   displayName?: string;
   reserved?: boolean;
   switchResult?: "host" | "none" | "throw";
+  /** 주면 switchPersona가 이것이 끝날 때까지 기다린다 */
+  switchGate?: Promise<unknown>;
   recordThrows?: boolean;
+  /** 지금 세션 id가 없는 호스트(아직 연결 전) */
+  noSessionId?: boolean;
 }
 
 function setup(options: SetupOptions = {}) {
@@ -49,6 +59,7 @@ function setup(options: SetupOptions = {}) {
   }
 
   const oldHost = fakeHost("old", "s1", "minjun");
+  if (options.noSessionId === true) Object.assign(oldHost, { sessionId: undefined });
   const newHost = fakeHost("new", "s2", "yuri");
   let current: CarryHost | undefined = oldHost;
 
@@ -64,6 +75,7 @@ function setup(options: SetupOptions = {}) {
     release: () => calls.push(["release"]),
     async switchPersona(persona, carryOver) {
       calls.push(["switchPersona", persona, carryOver]);
+      await options.switchGate;
       if (options.switchResult === "throw") throw new Error("창 오류");
       if (options.switchResult === "none") return undefined;
       current = newHost;
@@ -72,7 +84,10 @@ function setup(options: SetupOptions = {}) {
     post: (message) => calls.push(["post", message]),
     warn: (text) => warnings.push(text),
   };
-  return { flow: createCarryFlow(deps), calls, warnings };
+  const setHost = (host: CarryHost | undefined): void => {
+    current = host;
+  };
+  return { flow: createCarryFlow(deps), calls, warnings, oldHost, newHost, setHost };
 }
 
 function deferred(): { promise: Promise<string>; resolve(text: string): void; reject(error: Error): void } {
@@ -420,5 +435,52 @@ describe("state()", () => {
     turn.resolve("요약");
     await running;
     expect(flow.state()).toEqual({ phase: "idle" });
+  });
+});
+
+describe("T11 보강", () => {
+  it("세션 id가 없는 호스트면 예약을 풀고 끝낸다", async () => {
+    const { flow, calls } = setup({ noSessionId: true });
+    await flow.handOff("yuri");
+    expect(calls).toEqual([reserve, release, idle]);
+    expect(flow.active).toBe(false);
+  });
+
+  it("인격을 바꾸는 중 cancel하면 새 호스트에 첫 마디를 청하지 않는다", async () => {
+    let open: (value?: unknown) => void = () => undefined;
+    const switchGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const { flow, calls } = setup({ answers: ["인수인계 글"], switchGate });
+    const running = flow.handOff("yuri");
+    await settle();
+    await settle();
+    expect(calls.at(-1)).toEqual(["switchPersona", "yuri", carried]);
+    await flow.cancel();
+    open();
+    await running;
+    expect(calls).not.toContainEqual(greetingTurn);
+    expect(calls.at(-1)).toEqual(release);
+  });
+
+  it("retryGreeting은 기억한 호스트가 창의 지금 호스트가 아니면 무시한다", async () => {
+    const { flow, calls, setHost, oldHost } = setup({ answers: ["인수인계 글", new Error("x")] });
+    await flow.handOff("yuri");
+    setHost(oldHost);
+    calls.length = 0;
+    await flow.retryGreeting();
+    expect(calls).toEqual([]);
+  });
+
+  it("요약 실패 뒤 fresh·cancel의 교체가 되지 않으면 한 줄 알린다", async () => {
+    const fresh = setup({ answers: [new Error("x")], replaced: [false] });
+    await fresh.flow.summarize();
+    await fresh.flow.resolveFailure("fresh");
+    expect(fresh.warnings.at(-1)).toBe(FRESH_FAILED_WARNING);
+
+    const cancel = setup({ answers: ["요약"], replaced: [false, false] });
+    await cancel.flow.summarize();
+    await cancel.flow.resolveFailure("cancel");
+    expect(cancel.warnings.at(-1)).toBe(REOPEN_FAILED_WARNING);
   });
 });
