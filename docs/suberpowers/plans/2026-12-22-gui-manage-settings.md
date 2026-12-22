@@ -365,18 +365,18 @@ it("checkKey: 200 ok, 401 unauthorized, 500 failed, 예외 failed", ...); // key
 ```ts
 it("기준 시각 앞은 확정, 뒤는 추정", () => {
   const r = periodCost({ from: local("2026-12-22T00:00"), to: local("2026-12-23T00:00"), calls: [call(local("2026-12-22T03:10"), 1), call(local("2026-12-22T10:30"), 2)], confirmed: conf({ refreshedAt: utcOf(local("2026-12-22T09:40")), hours: hoursFrom(local("2026-12-22T00:00"), [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]) }) });
-  expect(r.confirmedUsd).toBeCloseTo(4.5); // 0~9시 9묶음, 9시 묶음은 끝이 10시 > cutoff 9시라 제외 → 실제 9개 중 0~8시
+  expect(r.confirmedUsd).toBeCloseTo(4.5); // cutoff = 9:40을 정각으로 내린 9:00, 0~8시 묶음 9개(끝이 9:00 이하)
   expect(r.estimatedUsd).toBeCloseTo(2);   // 9시 이후 호출만
   expect(r.usd).toBeCloseTo(6.5);
 });
-it("자정을 걸친 묶음은 그 날짜에만 한 번 센다", ...);      // TZ=Asia/Seoul로 실행: process.env.TZ 설정 후 테스트
+it("자정을 걸친 묶음은 그 날짜에만 한 번 센다", ...);      // 시간대가 UTC면 it.skip(경계가 겹치지 않음)
 it("시작 시각이 걸친 묶음은 확정에서 빼고 그 시간 호출을 추정으로", ...);
 it("확정이 없으면 usd만, 기존 합계와 같다", ...);
 it("detail의 세션 금액은 늘 추정", ...);
 it("startedAt이 없고 startedOn만 있으면 다음 날 0시부터 확정", ...);
 ```
 
-- [ ] **Step 2: 실패 확인** — `TZ=Asia/Seoul npx vitest run test/gui-confirmedCost.test.ts test/gui-costSummary.test.ts`(테스트 파일 안에서도 시간대를 고정한다: vitest 설정이 없으면 `test/gui-confirmedCost.test.ts` 맨 위에서 `process.env.TZ`를 바꾸지 말고 로컬 시각을 `new Date(y, m, d, h)`로 만들어 시간대와 무관하게 쓴다)
+- [ ] **Step 2: 실패 확인** — `TZ=Asia/Seoul npx vitest run test/gui-confirmedCost.test.ts test/gui-costSummary.test.ts`. 로컬 시각은 `new Date(y, m, d, h, min)`로 만들어 어느 시간대에서도 통과하게 쓴다
 - [ ] **Step 3: 구현** — 화면 쪽 `CostTab`·`StatusBar`가 새 필드로 깨지는 것은 이 task에서 타입만 맞춘다(표시는 Task 14). 기존 화면 테스트가 깨지면 `today.usd`로 옮겨 통과시킨다.
 - [ ] **Step 4: 통과 확인** — `npm test`, `npm run typecheck`
 - [ ] **Step 5: Commit** — `feat: 비용 읽기가 확정 금액과 추정을 합친다`
