@@ -225,6 +225,7 @@ export function createCostReader(params: CostReaderParams): CostReader {
   /**
    * 잔액(spec D23). 확정이 없거나 시작점을 모르면 `usage.json` 그대로. startedAt이면 그 시각부터 확정+추정,
    * startedOn만 있으면 그 다음 날 0시부터의 추정을 확정+추정으로 바꾸고 그 전은 spentUsd로 둔다.
+   * `confirmed`는 뺀 사용분이 모두 확정분일 때만 참이다(화면이 ≈를 떼는 근거). 추정이 조금이라도 섞이면 거짓.
    */
   async function remaining(
     usage: UsageSnapshot,
@@ -239,10 +240,15 @@ export function createCostReader(params: CostReaderParams): CostReader {
     const failed = files.some((file) => file.failed);
     const since = periodCost({ from: start.at, to: FAR_FUTURE, calls, confirmed });
     if (since.confirmedUsd === undefined) return { ...base, failed };
-    const spent = start.exact
-      ? since.usd
-      : usage.spentUsd - periodCost({ from: start.at, to: FAR_FUTURE, calls }).usd + since.usd;
-    return { usd: Math.max(0, usage.startingCreditUsd - spent), confirmed: true, failed };
+    // 시작 시각을 모르는 옛 파일에서 확정으로 바꾸지 못한 그 전 사용분. 추정이다
+    const spentBefore = start.exact ? 0 : usage.spentUsd - periodCost({ from: start.at, to: FAR_FUTURE, calls }).usd;
+    // 1센트의 절반 아래는 부동소수점 오차로 본다
+    const allConfirmed = since.estimatedUsd === 0 && Math.abs(spentBefore) < 0.005;
+    return {
+      usd: Math.max(0, usage.startingCreditUsd - spentBefore - since.usd),
+      confirmed: allConfirmed,
+      failed,
+    };
   }
 
   async function compute(sessionId: string | undefined): Promise<CostDetail> {

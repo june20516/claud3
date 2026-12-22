@@ -220,7 +220,7 @@ export interface CostDetail {
   month: PeriodCost;
   startingCreditUsd: number;
   remainingUsd: number;
-  /** 잔액에 확정 금액을 반영했는지(spec D23) */
+  /** 잔액에서 뺀 사용분이 모두 확정분인지(spec D23). 추정이 섞이면 거짓 */
   remainingConfirmed: boolean;
   confirmedUntil?: string;
   syncState: CostSyncState;

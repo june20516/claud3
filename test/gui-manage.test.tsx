@@ -364,6 +364,18 @@ describe("단축키", () => {
     expect(screen.getByText(t("shortcutRejected"))).toBeTruthy();
   });
 
+  it("입력창이 먼저 처리하는 키(⌘Enter)는 '사용할 수 없는 키'", async () => {
+    const { api } = await renderWindow(baseState({ section: "settings:shortcuts" }));
+    await act(async () => {
+      fireEvent.click(shortcutRow(findName()));
+    });
+    await act(async () => {
+      fireEvent.keyDown(shortcutRow(findName()), { key: "Enter", code: "Enter", metaKey: true });
+    });
+    expect(api.setShortcut).not.toHaveBeenCalled();
+    expect(screen.getByText(t("shortcutRejected"))).toBeTruthy();
+  });
+
   it("시스템 키 줄은 눌러도 기록하지 않는다", async () => {
     const { api } = await renderWindow(baseState({ section: "settings:shortcuts" }));
     const quit = shortcutRow(t("shortcutQuit"));

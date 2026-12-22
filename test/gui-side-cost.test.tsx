@@ -96,7 +96,7 @@ describe("CostTab", () => {
   });
 
   it.each([
-    ["disabled", "Admin 키 필요 · 연동과 키에서 등록", "settings:keys"],
+    ["disabled", "확정 금액 동기화 · Admin 키 필요", "settings:keys"],
     ["needsKeyChoice", "앱 키 선택 필요", "settings:keys"],
     ["failed", "동기화 실패", "settings:cost"],
   ] as const)("syncState %s면 안내와 설정 링크", async (syncState, notice, section) => {
@@ -105,6 +105,14 @@ describe("CostTab", () => {
     expect(screen.getByText(notice)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "설정" }));
     expect(api.openManage).toHaveBeenCalledWith(section);
+  });
+
+  it("설정 창을 열지 못하면 알린다", async () => {
+    const api = costApi({ openManage: vi.fn(async () => { throw new Error("x"); }) });
+    await renderTab(api);
+    expect(screen.queryByText("설정 창 열기 실패")).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "설정" })); });
+    expect(screen.getByText("설정 창 열기 실패")).toBeTruthy();
   });
 
   it("syncState ok면 동기화 안내가 없다", async () => {

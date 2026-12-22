@@ -77,7 +77,7 @@ function periodAmount(period: PeriodCost): string {
 
 /** 동기화가 정상이 아닐 때의 안내와 "설정"이 여는 관리 창 화면. 실패 이유는 비용 설정 화면에 있다 */
 const SYNC_NOTICE = {
-  disabled: { message: "syncNeedsAdmin", section: "settings:keys" },
+  disabled: { message: "costSyncNeedsAdmin", section: "settings:keys" },
   needsKeyChoice: { message: "syncNeedsKey", section: "settings:keys" },
   failed: { message: "costSyncFailed", section: "settings:cost" },
 } as const satisfies Record<Exclude<CostSyncState, "ok">, { message: string; section: ManageSection }>;
@@ -157,6 +157,11 @@ export function CostTab({ api, refreshKey }: CostTabProps) {
   const [detail, setDetail] = useState<CostDetail | undefined>(undefined);
   const [loadFailed, setLoadFailed] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [openFailed, setOpenFailed] = useState(false);
+  const openSettings = (section: ManageSection): void => {
+    setOpenFailed(false);
+    api.openManage(section).catch(() => setOpenFailed(true));
+  };
   /** 마지막 요청 번호. 늦게 온 옛 응답이 새 응답을 덮지 않게 */
   const requestId = useRef(0);
   const [reloadKey, setReloadKey] = useState(0);
@@ -185,8 +190,8 @@ export function CostTab({ api, refreshKey }: CostTabProps) {
             <p className="cost-total">{t("costSession", { amount: formatApproxUsd(detail.sessionUsd) })}</p>
             <p className="cost-total">{t("costToday", { amount: periodAmount(detail.today) })}</p>
             <p className="cost-total">{t("costMonth", { amount: periodAmount(detail.month) })}</p>
-            <SyncNotice state={detail.syncState}
-              onOpen={(section) => { api.openManage(section).catch(() => undefined); }} />
+            <SyncNotice state={detail.syncState} onOpen={openSettings} />
+            {openFailed && <p className="side-notice">{t("costSettingsOpenFailed")}</p>}
           </section>
           <section className="side-section">
             <h3 className="side-section-title">{t("costBalanceTitle")}</h3>

@@ -60,6 +60,12 @@ export const RESERVED_KEYS: readonly string[] = [
   ...EDIT_KEYS,
 ];
 
+/**
+ * 입력창(InputBox)이 먼저 처리하는 키: 전송·줄바꿈(Enter), 입력 기록(위·아래), 중단(Escape).
+ * 수정키를 붙여도 입력창이 먹어 단축키가 동작하지 않으므로 어떤 조합도 주지 않는다
+ */
+const INPUT_KEY_NAMES: readonly string[] = ["Enter", "Up", "Down", "Escape"];
+
 /** ⇧만 붙어도 받는 키. 그 밖의 ⇧ 조합은 입력창의 글자 입력·줄바꿈을 막는다 */
 const SHIFT_ONLY_KEYS: readonly string[] = ["Shift+Tab"];
 
@@ -141,7 +147,9 @@ function acceleratorOf(event: KeyEventLike): string | undefined {
 function rejectionOf(key: string): "reserved" | "needsModifier" | undefined {
   if (RESERVED_KEYS.includes(key)) return "reserved";
   if (SHIFT_ONLY_KEYS.includes(key)) return undefined;
-  const modifiers = key.split("+").slice(0, -1);
+  const modifiers = key.split("+");
+  const name = modifiers.pop() ?? "";
+  if (INPUT_KEY_NAMES.includes(name)) return "reserved";
   return modifiers.every((modifier) => modifier === "Shift") ? "needsModifier" : undefined;
 }
 

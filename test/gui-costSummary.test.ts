@@ -313,9 +313,9 @@ describe("createCostReader", () => {
       const startHour = floorHour(startedAt).getTime() + HOUR;
       const confirmedHours = (cutoff.getTime() - startHour) / HOUR;
       expect(detail.remainingUsd).toBeCloseTo(100 - (confirmedHours * 0.1 + 1 + 2));
-      expect(detail.remainingConfirmed).toBe(true);
+      expect(detail.remainingConfirmed).toBe(false);
       const brief = await reader({ readConfirmed: async () => confirmedFile() }).brief(undefined);
-      expect(brief.remaining.confirmed).toBe(true);
+      expect(brief.remaining.confirmed).toBe(false);
       expect(brief.remaining.usd).toBeCloseTo(detail.remainingUsd);
     });
 
@@ -330,7 +330,26 @@ describe("createCostReader", () => {
       const confirmedHours = (cutoff.getTime() - new Date(2026, 11, 16).getTime()) / HOUR;
       // 30 중 다음 날부터의 추정 22를 빼고 확정+추정으로 바꾼다
       expect(detail.remainingUsd).toBeCloseTo(100 - (30 - 22 + confirmedHours * 0.1 + 2));
-      expect(detail.remainingConfirmed).toBe(true);
+      expect(detail.remainingConfirmed).toBe(false);
+    });
+
+    // remaining.confirmed는 화면이 ≈를 떼는 근거라, 뺀 사용분이 모두 확정분일 때만 참이어야 한다
+    it("시작 뒤 사용분이 모두 확정분이면 잔액은 확정", async () => {
+      const startedAt = new Date(2026, 11, 16);
+      await usageJson({ startingCreditUsd: 100, spentUsd: 999, startedOn: "2026-12-16", startedAt: startedAt.toISOString() });
+      await write(NOW, [call({ at: iso(2026, 12, 16, 10), usd: 5 })]);
+      const brief = await reader({ readConfirmed: async () => confirmedFile() }).brief(undefined);
+      expect(brief.remaining.confirmed).toBe(true);
+    });
+
+    it.each([
+      ["0이면 확정", 20, true],
+      ["남아 있으면 추정이 섞임", 25, false],
+    ])("startedOn만 있을 때 다음 날 전의 spentUsd가 %s", async (_name, spentUsd, confirmed) => {
+      await usageJson({ startingCreditUsd: 100, spentUsd, startedOn: "2026-12-15" });
+      await write(NOW, [call({ at: iso(2026, 12, 16, 10), usd: 20 })]);
+      const detail = await reader({ readConfirmed: async () => confirmedFile() }).detail(undefined);
+      expect(detail.remainingConfirmed).toBe(confirmed);
     });
 
     it("startedAt·startedOn이 모두 없으면 잔액에 확정을 쓰지 않는다", async () => {
@@ -352,7 +371,7 @@ describe("createCostReader", () => {
       const file = confirmedFile();
       const detail = await reader({ readConfirmed: async () => ({ ...file, hours: {} }) }).detail(undefined);
       expect(detail.remainingUsd).toBe(60);
-      expect(detail.remainingConfirmed).toBe(true);
+      expect(detail.remainingConfirmed).toBe(false);
     });
 
     it("startedAt이 받은 범위 시작보다 이르면 그 앞 시간의 호출을 추정으로 넣는다", async () => {
@@ -367,7 +386,7 @@ describe("createCostReader", () => {
       const detail = await reader({ readConfirmed: async () => file }).detail(undefined);
       const confirmedHours = (cutoff.getTime() - coveredFrom.getTime()) / HOUR;
       expect(detail.remainingUsd).toBeCloseTo(100 - (10 + confirmedHours * 0.1));
-      expect(detail.remainingConfirmed).toBe(true);
+      expect(detail.remainingConfirmed).toBe(false);
     });
 
     it("coveredFrom이 없는 옛 파일은 확정 없이 전부 추정", async () => {

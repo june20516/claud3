@@ -69,7 +69,20 @@ describe("parseAccelerator", () => {
       key: "Alt+Ctrl+1",
     });
     expect(parseAccelerator(ev({ code: "Comma", key: ",", metaKey: true }))).toEqual({ key: "CmdOrCtrl+," });
-    expect(parseAccelerator(ev({ code: "ArrowUp", key: "ArrowUp", metaKey: true }))).toEqual({ key: "CmdOrCtrl+Up" });
+    expect(parseAccelerator(ev({ code: "ArrowLeft", key: "ArrowLeft", metaKey: true }))).toEqual({ key: "CmdOrCtrl+Left" });
+  });
+
+  it.each([
+    ["Enter", { metaKey: true }],
+    ["Enter", { ctrlKey: true }],
+    ["Enter", { altKey: true }],
+    ["Enter", { shiftKey: true }],
+    ["Enter", {}],
+    ["ArrowUp", { metaKey: true }],
+    ["ArrowDown", { altKey: true }],
+    ["Escape", { metaKey: true }],
+  ])("입력창이 먼저 처리하는 키 %s %j는 거절한다", (code, modifiers) => {
+    expect(parseAccelerator(ev({ code, key: code, ...modifiers }))).toEqual({ reject: "reserved" });
   });
 
   it("+를 치면 Shift 없이 Plus로 적는다", () => {
@@ -80,7 +93,6 @@ describe("parseAccelerator", () => {
 
   it("⇧만 붙은 키는 ⇧Tab만 받는다", () => {
     expect(parseAccelerator(ev({ code: "KeyA", key: "A", shiftKey: true }))).toEqual({ reject: "needsModifier" });
-    expect(parseAccelerator(ev({ code: "Enter", key: "Enter", shiftKey: true }))).toEqual({ reject: "needsModifier" });
     expect(parseAccelerator(ev({ code: "KeyA", key: "a" }))).toEqual({ reject: "needsModifier" });
     expect(parseAccelerator(ev({ code: "Tab", key: "Tab", shiftKey: true }))).toEqual({ key: "Shift+Tab" });
   });
