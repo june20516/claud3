@@ -25,7 +25,15 @@ import { estimateCostUsd, estimateModelUsageCostUsd } from "./pricing.js";
 import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
 import type { RecordStore, RecordWriter, SessionRecord } from "./record/store.js";
 import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./record/types.js";
-import type { ModelOption, Runner, RunnerConfig, RunnerSession, RunnerState } from "./runner.js";
+import type {
+  InputImage,
+  ModelOption,
+  Runner,
+  RunnerConfig,
+  RunnerSession,
+  RunnerState,
+  UserInput,
+} from "./runner.js";
 import {
   createAskUserTool,
   createSubmitPlanTool,
@@ -197,7 +205,9 @@ export class HarnessSession {
   private hasTitle = false;
   private busy = false;
   private closed = false;
-  private readonly pendingInputs: string[] = [];
+  /** replace가 옮겨 갈 기록을 읽기 시작해 새 연결을 열기까지. 그동안의 입력은 옛 연결에 보내지 않고 보관한다(D12) */
+  private replacing = false;
+  private readonly pendingInputs: UserInput[] = [];
   /** 소속(agentId, 본 대화는 "")별로 모으는 중인 글 */
   private readonly textBuffers = new Map<string, string>();
   /** 이번 턴에 마지막으로 기록한 본 대화 글. Stop 훅 입력에 실행기 값이 없을 때 쓴다 */
@@ -311,14 +321,22 @@ export class HarnessSession {
     else this.connect(undefined, config);
   }
 
-  /** 턴 중이거나 연결이 아직 없으면(시작 전·교체 중) 보관했다가 보낸다 */
-  send(text: string): void {
-    if (this.closed || text.trim() === "") return;
-    if (this.busy || this.connection === undefined) {
-      this.pendingInputs.push(text);
+  /** 턴 중이거나 연결이 아직 없으면(시작 전·교체 중) 보관했다가 보낸다. 글이 비어도 그림이 있으면 보낸다 */
+  send(text: string, images: InputImage[] = []): void {
+    if (this.closed || (text.trim() === "" && images.length === 0)) return;
+    const input: UserInput = { text, source: "human", ...(images.length === 0 ? {} : { images }) };
+    if (this.busy || this.replacing || this.connection === undefined) {
+      this.pendingInputs.push(input);
       return;
     }
-    this.deliver(text);
+    this.deliver(input);
+  }
+
+  /** 이 세션을 다른 인격에게 넘긴 것을 기록하고 쓰기를 기다린다. 기록 파일이 없는 세션은 남기지 않는다 */
+  async recordHandoffOut(entry: { toPersona: string; toDisplayName?: string; toSessionId?: string }): Promise<void> {
+    if (this.closed || !this.recordExists) return;
+    this.record({ type: "handoff_out", id: randomUUID(), at: now(), ...entry });
+    await this.writer?.flush();
   }
 
   async interrupt(): Promise<void> {
@@ -376,8 +394,15 @@ export class HarnessSession {
     const superseded = (): boolean => this.closed || generation !== this.generation;
     let record: SessionRecord | undefined;
     if (resume !== undefined) {
+      this.replacing = true;
       record = await this.openResumable(resume);
-      if (record === undefined || superseded()) return false;
+      // 더 나중의 교체가 시작되었으면 replacing은 그쪽이 끈다.
+      if (superseded()) return false;
+      if (record === undefined) {
+        this.replacing = false;
+        this.deliverNextPending();
+        return false;
+      }
     }
     await this.disconnect();
     // 옛 연결을 닫는 동안 close되었거나 다른 교체가 시작되었으면 새 연결을 열지 않는다(실행기 하위 프로세스가 남지 않게).
@@ -466,7 +491,8 @@ export class HarnessSession {
     this.currentSessionId = record.header.sessionId;
     this.recordTarget = { header: record.header, reopen: true };
     this.recordExists = true;
-    this.hasTitle = record.title !== undefined || record.entries.some((entry) => entry.type === "user");
+    this.hasTitle =
+      record.title !== undefined || record.entries.some((entry) => entry.type === "user" && entry.text.trim() !== "");
     this.emit({ type: "history", entries: record.entries });
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState }, config);
   }
@@ -581,6 +607,7 @@ export class HarnessSession {
     });
     const connection: Connection = { runnerSession, hooksAbort };
     this.connection = connection;
+    this.replacing = false;
     void this.consume(connection);
     this.deliverNextPending();
   }
@@ -698,20 +725,23 @@ export class HarnessSession {
     };
   }
 
-  private deliver(text: string): void {
+  private deliver(input: UserInput): void {
     const runnerSession = this.connection?.runnerSession;
     if (runnerSession === undefined) return;
     this.busy = true;
     // Stop 보충 글이 앞 턴의 글이 되지 않게 턴마다 비운다.
     this.lastMainText = undefined;
     const entryId = randomUUID();
-    this.record({ type: "user", id: entryId, at: now(), text, source: "human" });
-    if (!this.hasTitle) {
+    const { text, source } = input;
+    const images = input.images === undefined ? {} : { images: input.images.map((image) => image.path) };
+    this.record({ type: "user", id: entryId, at: now(), text, source, ...images });
+    // 그림만 보낸 입력은 제목이 될 글이 없다.
+    if (!this.hasTitle && text.trim() !== "") {
       this.hasTitle = true;
       this.record({ type: "title", title: titleOf(text) });
     }
-    this.emit({ type: "input", entryId, text, source: "human" });
-    runnerSession.send({ text, source: "human" });
+    this.emit({ type: "input", entryId, text, source, ...images });
+    runnerSession.send(input);
   }
 
   private async consume(connection: Connection): Promise<void> {
@@ -934,7 +964,9 @@ export class HarnessSession {
     await this.writer?.flush();
   }
 
+  /** 보낼 연결이 없으면 꺼내지 않고 둔다 */
   private deliverNextPending(): void {
+    if (this.replacing || this.connection === undefined) return;
     const next = this.pendingInputs.shift();
     if (next !== undefined) this.deliver(next);
   }

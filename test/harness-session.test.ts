@@ -15,6 +15,7 @@ import type {
   Runner,
   RunnerOpenParams,
   RunnerSession,
+  InputImage,
   RunnerState,
   UserInput,
 } from "../src/harness/runner.js";
@@ -37,6 +38,7 @@ import type { UserHookSet } from "../src/harness/userHooks/handlers.js";
 
 const CWD = "/work/app";
 const RUNNER_ID = "fake-runner";
+const IMAGE: InputImage = { path: "/a.png", mediaType: "image/png" };
 const ZERO: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 const USAGE: TokenUsage = { input: 1000, cacheRead: 2000, cacheWrite: 300, output: 400 };
 
@@ -482,6 +484,47 @@ describe("입력과 턴", () => {
     expect(ofType(events, "tool_end")[0]?.summary).toBe("a.ts");
   });
 
+  it("글 없이 그림만 보내면 실행기·기록·input 이벤트에 그림을 싣고, title은 첫 글 있는 입력에서 쓴다", async () => {
+    const { runner, records, events, session } = setup();
+    await session.start();
+    session.send("", [IMAGE]);
+
+    expect(runner.last.sent).toEqual([{ text: "", source: "human", images: [IMAGE] }]);
+    const [user] = entriesOf(records.last.entries, "user");
+    expect(user?.images).toEqual(["/a.png"]);
+    expect(ofType(events, "input")).toEqual([
+      { type: "input", entryId: user?.id, text: "", source: "human", images: ["/a.png"] },
+    ]);
+    expect(entriesOf(records.last.entries, "title")).toEqual([]);
+
+    runner.last.emit(turnEnd());
+    await tick();
+    session.send("이 그림 뭐야");
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "이 그림 뭐야" }]);
+  });
+
+  it("그림 목록이 비면 images 필드를 넣지 않고, 글도 없으면 보내지 않는다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    session.send("  ", []);
+    expect(runner.last.sent).toEqual([]);
+
+    session.send("안녕", []);
+    expect(runner.last.sent).toEqual([{ text: "안녕", source: "human" }]);
+    expect(entriesOf(records.last.entries, "user")[0]).not.toHaveProperty("images");
+  });
+
+  it("턴 중 보낸 그림 입력은 보관했다가 그림을 실은 채 보낸다", async () => {
+    const { runner, session } = setup();
+    await session.start();
+    session.send("하나");
+    session.send("둘째", [IMAGE]);
+    runner.last.emit(turnEnd());
+    await tick();
+
+    expect(runner.last.sent[1]).toEqual({ text: "둘째", source: "human", images: [IMAGE] });
+  });
+
   it("턴 중 send는 보관했다가 turn_end 뒤 보낸다", async () => {
     const { runner, events, session } = setup();
     await session.start();
@@ -910,6 +953,108 @@ describe("교체와 닫기", () => {
     if (state !== undefined) record.runnerState = state;
     return record;
   }
+
+  /** records.open을 release할 때까지 붙잡는다 */
+  function holdOpen(records: FakeRecordStore): () => void {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const open = records.open.bind(records);
+    records.open = async (sessionId: string) => {
+      await gate;
+      return open(sessionId);
+    };
+    return release;
+  }
+
+  it("replace가 기록을 읽는 동안 보낸 입력은 옛 연결이 아니라 새 연결에 보낸다", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s2", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.start();
+    const first = runner.last;
+    const release = holdOpen(records);
+    const replacing = session.replace("s2");
+    session.send("중간");
+    expect(first.sent).toEqual([]);
+
+    release();
+    await replacing;
+    expect(first.sent).toEqual([]);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["중간"]);
+  });
+
+  it("기록을 읽지 못해 지금 세션을 두면 읽는 동안 보낸 입력을 지금 연결에 보낸다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    const release = holdOpen(records);
+    const replacing = session.replace("none");
+    session.send("중간");
+    expect(runner.last.sent).toEqual([]);
+
+    release();
+    expect(await replacing).toBe(false);
+    expect(runner.sessions).toHaveLength(1);
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["중간"]);
+  });
+
+  it("기록을 읽는 동안 옛 연결의 turn_end가 와도 보관한 입력을 옛 연결에 보내지 않는다", async () => {
+    const { runner, records, session } = setup();
+    records.saved.set("s2", savedRecord(RUNNER_ID, { sdk: "x" }));
+    await session.start();
+    const first = runner.last;
+    const release = holdOpen(records);
+    const replacing = session.replace("s2");
+    session.send("중간");
+    first.emit(turnEnd());
+    await tick();
+    expect(first.sent).toEqual([]);
+
+    release();
+    await replacing;
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["중간"]);
+  });
+
+  it("글 없는 그림 입력만 있는 기록을 이어가면 첫 글 있는 입력에서 title을 쓴다", async () => {
+    const { records, session } = setup();
+    records.saved.set("s1", {
+      header: { type: "header", version: 1, sessionId: "s1", cwd: CWD, createdAt: "c", runner: { id: RUNNER_ID } },
+      entries: [{ type: "user", id: "e1", at: "t", text: "", source: "human", images: ["/a.png"] }],
+      runnerState: { sdk: "x" },
+    });
+    await session.start("s1");
+    session.send("이제 설명해 줘");
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "이제 설명해 줘" }]);
+  });
+
+  it("recordHandoffOut은 기록 끝에 handoff_out을 쓰고 쓰기가 끝나길 기다린다", async () => {
+    const { runner, records, session } = setup();
+    await session.start();
+    session.send("하나");
+    runner.last.emit(turnEnd());
+    await tick();
+    let flushed = 0;
+    records.onFlush = () => {
+      flushed += 1;
+    };
+
+    await session.recordHandoffOut({ toPersona: "yuri", toDisplayName: "유리", toSessionId: "n1" });
+
+    expect(records.last.entries.at(-1)).toMatchObject({
+      type: "handoff_out",
+      toPersona: "yuri",
+      toDisplayName: "유리",
+      toSessionId: "n1",
+    });
+    expect(flushed).toBe(1);
+  });
+
+  it("기록 파일이 없는 세션의 recordHandoffOut은 아무것도 쓰지 않는다", async () => {
+    const { records, session } = setup();
+    await session.start();
+    await session.recordHandoffOut({ toPersona: "yuri" });
+    expect(records.written).toEqual([]);
+  });
 
   it("replace() → 새 세션 id, 옛 실행기 세션 닫기, 누적 비용 0부터", async () => {
     const { runner, events, session } = setup({ initialTotalUsd: 1 });
