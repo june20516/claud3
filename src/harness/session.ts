@@ -26,6 +26,7 @@ import type { PermissionPrompter, UserQuestionPrompter } from "./prompts.js";
 import type { RecordStore, RecordWriter, SessionRecord } from "./record/store.js";
 import { TOOL_RESULT_MAX_CHARS, type RecordEntry, type RecordHeader } from "./record/types.js";
 import type {
+  InjectedTag,
   InputImage,
   ModelOption,
   Runner,
@@ -99,6 +100,11 @@ export const CLOSED_MESSAGE = "세션이 이미 종료되었습니다";
 export const OTHER_RUNNER_MESSAGE = "이 대화는 다른 실행기에서 만들어져 이어갈 수 없어요";
 export const RECORD_NOT_FOUND_MESSAGE = "이전 대화를 찾지 못했어요";
 export const PENDING_CANCELLED_MESSAGE = "재연결로 대기 중 입력이 취소되었습니다";
+/** 앱이 넣는 턴(`runInjectedTurn`)의 도구를 막는 사유 */
+export const INJECTED_TOOLS_BLOCKED_MESSAGE = "이 요청에서는 도구를 쓰지 않습니다. 글로만 답해 주세요";
+export const INJECTED_TURN_FAILED_MESSAGE = "요청한 턴을 마치지 못했습니다";
+export const INJECTED_TURN_EMPTY_MESSAGE = "응답 글이 비어 있습니다";
+export const NOT_CONNECTED_MESSAGE = "아직 연결되지 않았습니다";
 /** 교체된 옛 연결이 다시 연결하려 할 때 */
 const STALE_CONNECTION_MESSAGE = "교체된 연결이라 다시 열지 않습니다";
 export const QUESTION_UNSUPPORTED_MESSAGE = "이 화면에서는 질문에 답할 수 없습니다";
@@ -162,6 +168,16 @@ interface RecordTarget {
   reopen: boolean;
 }
 
+/** 앱이 넣어 지금 돌고 있는 턴 */
+interface InjectedTurn {
+  blockTools: boolean;
+  /** 본 대화 응답 글 */
+  text: string;
+  interrupted: boolean;
+  resolve: (text: string) => void;
+  reject: (error: Error) => void;
+}
+
 export class HarnessSession {
   private readonly listeners: ((event: HarnessEvent) => void)[] = [];
   private readonly hooks: HookDispatcher;
@@ -208,6 +224,7 @@ export class HarnessSession {
   /** replace가 옮겨 갈 기록을 읽기 시작해 새 연결을 열기까지. 그동안의 입력은 옛 연결에 보내지 않고 보관한다(D12) */
   private replacing = false;
   private readonly pendingInputs: UserInput[] = [];
+  private injectedTurn: InjectedTurn | undefined;
   /** 소속(agentId, 본 대화는 "")별로 모으는 중인 글 */
   private readonly textBuffers = new Map<string, string>();
   /** 이번 턴에 마지막으로 기록한 본 대화 글. Stop 훅 입력에 실행기 값이 없을 때 쓴다 */
@@ -231,6 +248,8 @@ export class HarnessSession {
     // 실행기는 open 때 시간 제한을 한 번 읽으므로 처리기 등록은 여기서 끝낸다.
     // 처리기는 연결마다 바뀌는 구성(this.config 등)을 부를 때마다 읽는다.
     this.hooks = createHookDispatcher(deps.onWarning);
+    // 맨 앞이어야 다른 처리기의 막는 사유보다 이 사유가 남는다.
+    this.hooks.add(this.injectedTurnHooks());
     this.hooks.add(this.planModeHooks());
     this.hooks.add(this.permissionRuleHooks());
     this.hooks.add(this.userHooks.handlers);
@@ -332,6 +351,20 @@ export class HarnessSession {
     this.deliver(input);
   }
 
+  /**
+   * 앱이 넣는 입력으로 턴 하나를 돌리고 본 대화의 응답 글을 돌려준다. blockTools면 그 턴의 도구를 모두 막는다.
+   * 턴이 실패·중단·끊김으로 끝나거나 세션이 닫히거나 글이 비면 reject한다. 연결이 없으면 보관하지 않고 바로 reject한다
+   */
+  async runInjectedTurn(text: string, options: { tag: InjectedTag; blockTools: boolean }): Promise<string> {
+    if (this.closed) throw new Error(CLOSED_MESSAGE);
+    if (this.replacing || this.connection === undefined) throw new Error(NOT_CONNECTED_MESSAGE);
+    if (this.busy) throw new Error(BUSY_MESSAGE);
+    return new Promise((resolve, reject) => {
+      this.injectedTurn = { blockTools: options.blockTools, text: "", interrupted: false, resolve, reject };
+      this.deliver({ text, source: "injected", tag: options.tag });
+    });
+  }
+
   /** 이 세션을 다른 인격에게 넘긴 것을 기록하고 쓰기를 기다린다. 기록 파일이 없는 세션은 남기지 않는다 */
   async recordHandoffOut(entry: { toPersona: string; toDisplayName?: string; toSessionId?: string }): Promise<void> {
     if (this.closed || !this.recordExists) return;
@@ -343,6 +376,8 @@ export class HarnessSession {
     const runnerSession = this.connection?.runnerSession;
     if (!this.busy || runnerSession === undefined) return;
     this.pendingInputs.length = 0;
+    // 중단한 턴의 turn_end가 오류가 아닐 수 있어 따로 표시한다.
+    if (this.injectedTurn !== undefined) this.injectedTurn.interrupted = true;
     try {
       await runnerSession.interrupt();
     } catch (error) {
@@ -430,6 +465,7 @@ export class HarnessSession {
     this.pendingInputs.length = 0;
     this.preToolUses.clear();
     this.busy = false;
+    this.takeInjectedTurn()?.reject(new Error(INJECTED_TURN_FAILED_MESSAGE));
     await this.disconnect();
     // 실행기를 닫으며 SessionEnd 훅까지 처리한 뒤, 남은 사용자 훅 프로세스(async 포함)를 끝낸다.
     await this.userHooks.close();
@@ -492,7 +528,8 @@ export class HarnessSession {
     this.recordTarget = { header: record.header, reopen: true };
     this.recordExists = true;
     this.hasTitle =
-      record.title !== undefined || record.entries.some((entry) => entry.type === "user" && entry.text.trim() !== "");
+      record.title !== undefined ||
+      record.entries.some((entry) => entry.type === "user" && entry.source === "human" && entry.text.trim() !== "");
     this.emit({ type: "history", entries: record.entries });
     this.connect({ runnerId: this.deps.runner.id, value: record.runnerState }, config);
   }
@@ -678,6 +715,15 @@ export class HarnessSession {
     };
   }
 
+  /** 도구를 막기로 한 앱의 턴 동안만 모든 도구를 막는다 */
+  private injectedTurnHooks(): HookHandlers {
+    return {
+      PreToolUse: {
+        run: async () => (this.injectedTurn?.blockTools === true ? { block: { reason: INJECTED_TOOLS_BLOCKED_MESSAGE } } : {}),
+      },
+    };
+  }
+
   /**
    * 계획 모드 처리기. 사용자 설정의 allow 규칙으로 자동 허용되는 호출은 canUseTool을 거치지 않지만
    * PreToolUse는 거치므로 여기서도 막는다.
@@ -734,9 +780,10 @@ export class HarnessSession {
     const entryId = randomUUID();
     const { text, source } = input;
     const images = input.images === undefined ? {} : { images: input.images.map((image) => image.path) };
-    this.record({ type: "user", id: entryId, at: now(), text, source, ...images });
-    // 그림만 보낸 입력은 제목이 될 글이 없다.
-    if (!this.hasTitle && text.trim() !== "") {
+    const tag = input.tag === undefined ? {} : { tag: input.tag };
+    this.record({ type: "user", id: entryId, at: now(), text, source, ...images, ...tag });
+    // 앱이 넣은 글은 제목이 아니고, 그림만 보낸 입력은 제목이 될 글이 없다.
+    if (!this.hasTitle && source === "human" && text.trim() !== "") {
       this.hasTitle = true;
       this.record({ type: "title", title: titleOf(text) });
     }
@@ -761,6 +808,7 @@ export class HarnessSession {
     switch (event.type) {
       case "text_delta":
         this.appendText(event.agentId, event.text);
+        if (event.agentId === undefined && this.injectedTurn !== undefined) this.injectedTurn.text += event.text;
         this.emit(event);
         return;
       case "tool_start":
@@ -856,6 +904,8 @@ export class HarnessSession {
       isError: event.isError,
     });
     this.busy = false;
+    // 다음 입력을 보내기 전에 끝내야 그 턴의 도구를 막거나 글을 섞지 않는다.
+    this.settleInjectedTurn(event.isError);
     this.emit({
       type: "turn_result",
       usage: event.usage,
@@ -883,6 +933,20 @@ export class HarnessSession {
     if (!this.busy && !this.closed) {
       this.fireHook({ ...this.hookCommon(), point: "Notification", message: IDLE_PROMPT_MESSAGE, notificationType: "idle_prompt" });
     }
+  }
+
+  private takeInjectedTurn(): InjectedTurn | undefined {
+    const turn = this.injectedTurn;
+    this.injectedTurn = undefined;
+    return turn;
+  }
+
+  private settleInjectedTurn(isError: boolean): void {
+    const turn = this.takeInjectedTurn();
+    if (turn === undefined) return;
+    if (isError || turn.interrupted) turn.reject(new Error(INJECTED_TURN_FAILED_MESSAGE));
+    else if (turn.text.trim() === "") turn.reject(new Error(INJECTED_TURN_EMPTY_MESSAGE));
+    else turn.resolve(turn.text);
   }
 
   /** PreToolUse 합친 결과의 ask(R32)와 서브에이전트 소속(R33)을 그 호출이 끝날 때까지 기억한다 */

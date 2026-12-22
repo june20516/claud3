@@ -20,9 +20,15 @@ import type {
   UserInput,
 } from "../src/harness/runner.js";
 import {
+  BUSY_MESSAGE,
+  CLOSED_MESSAGE,
   createOnceWarning,
   HarnessSession,
   IDLE_PROMPT_MESSAGE,
+  INJECTED_TOOLS_BLOCKED_MESSAGE,
+  INJECTED_TURN_EMPTY_MESSAGE,
+  INJECTED_TURN_FAILED_MESSAGE,
+  NOT_CONNECTED_MESSAGE,
   PLAN_PROMPT_MESSAGE,
   QUESTION_PROMPT_MESSAGE,
   permissionPromptMessage,
@@ -2072,5 +2078,178 @@ describe("하네스 구성 연결", () => {
       expect((await hook("PostToolUse", postToolUse(root))).additionalContext).toContain("하위 지침");
       await rm(root, { recursive: true, force: true });
     });
+  });
+});
+
+describe("앱이 넣는 턴", () => {
+  const OPTIONS = { tag: "carrySummary", blockTools: false } as const;
+
+  async function started(overrides: Partial<HarnessSessionDeps> = {}) {
+    const context = setup(overrides);
+    await context.session.start();
+    return context;
+  }
+
+  it("injected 입력으로 보내고 본 대화 응답 글을 이어 돌려준다", async () => {
+    const { runner, records, events, session } = await started();
+    const result = session.runInjectedTurn("요약해 주세요", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "가" }, { type: "text_delta", text: "나" }, turnEnd());
+
+    await expect(result).resolves.toBe("가나");
+    expect(runner.last.sent).toEqual([{ text: "요약해 주세요", source: "injected", tag: "carrySummary" }]);
+    const [user] = entriesOf(records.last.entries, "user");
+    expect(user).toMatchObject({ text: "요약해 주세요", source: "injected", tag: "carrySummary" });
+    expect(ofType(events, "input")).toEqual([
+      { type: "input", entryId: user?.id, text: "요약해 주세요", source: "injected" },
+    ]);
+  });
+
+  it("주입 글은 제목으로 쓰지 않고, 다음 사람 입력이 제목이 된다", async () => {
+    const { runner, records, session } = await started();
+    const result = session.runInjectedTurn("요약해 주세요", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "요약" }, turnEnd());
+    await result;
+    expect(entriesOf(records.last.entries, "title")).toEqual([]);
+
+    session.send("사람 질문");
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "사람 질문" }]);
+  });
+
+  it("주입 입력만 있는 기록을 이어가도 다음 사람 입력이 제목이 된다", async () => {
+    const { records, session } = setup();
+    records.saved.set("s1", {
+      header: { type: "header", version: 1, sessionId: "s1", cwd: CWD, createdAt: "c", runner: { id: RUNNER_ID } },
+      entries: [{ type: "user", id: "e1", at: "t", text: "요약해 주세요", source: "injected" }],
+      runnerState: { sdk: "x" },
+    });
+    await session.start("s1");
+    session.send("사람 질문");
+    expect(entriesOf(records.last.entries, "title")).toEqual([{ type: "title", title: "사람 질문" }]);
+  });
+
+  it("서브에이전트 글은 결과에 넣지 않는다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit(
+      { type: "text_delta", text: "본" },
+      { type: "text_delta", text: "서브", agentId: "a1" },
+      { type: "text_delta", text: "문" },
+      turnEnd(),
+    );
+    await expect(result).resolves.toBe("본문");
+  });
+
+  it("isError turn_end면 실패하고, 다음 주입 턴의 글에 앞 글이 섞이지 않는다", async () => {
+    const { runner, session } = await started();
+    const failed = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "앞" }, { ...turnEnd(), isError: true } as RunnerEvent);
+    await expect(failed).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+
+    const next = session.runInjectedTurn("다시", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "뒤" }, turnEnd());
+    await expect(next).resolves.toBe("뒤");
+  });
+
+  it("중단하면 turn_end가 오류가 아니어도 실패한다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    await session.interrupt();
+    runner.last.emit({ type: "text_delta", text: "부분" }, turnEnd());
+
+    expect(runner.last.interrupt).toHaveBeenCalledTimes(1);
+    await expect(result).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+  });
+
+  it("연결이 끊기면 실패한다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit(
+      { type: "text_delta", text: "부분" },
+      { type: "turn_end", usage: ZERO, model: "m", isError: true, disconnected: true },
+    );
+    await expect(result).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+  });
+
+  it("실행기가 turn_end 없이 이벤트를 끝내면 실패한다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.end();
+    await expect(result).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+  });
+
+  it("세션을 닫으면 실패한다", async () => {
+    const { session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    const rejected = expect(result).rejects.toThrow(INJECTED_TURN_FAILED_MESSAGE);
+    await session.close();
+    await rejected;
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(CLOSED_MESSAGE);
+  });
+
+  it("응답 글이 공백뿐이면 실패한다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    runner.last.emit({ type: "text_delta", text: "  \n" }, turnEnd());
+    await expect(result).rejects.toThrow(INJECTED_TURN_EMPTY_MESSAGE);
+  });
+
+  it("턴 중이면 보내지 않고 실패한다", async () => {
+    const { runner, session } = await started();
+    session.send("질문");
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(BUSY_MESSAGE);
+    expect(runner.last.sent).toHaveLength(1);
+  });
+
+  it("연결 전이면 보관하지 않고 실패한다", async () => {
+    const { runner, session } = setup();
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(NOT_CONNECTED_MESSAGE);
+    await session.start();
+    expect(runner.last.sent).toEqual([]);
+  });
+
+  it("교체 중이면 옛 연결에 보내지 않고 실패한다", async () => {
+    const { runner, session } = await started();
+    const replacing = session.replace("none");
+    await expect(session.runInjectedTurn("요약", OPTIONS)).rejects.toThrow(NOT_CONNECTED_MESSAGE);
+    await replacing;
+    expect(runner.last.sent).toEqual([]);
+  });
+
+  it("턴 중에 보낸 사람 입력은 주입 턴이 끝난 뒤 보낸다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("요약", OPTIONS);
+    session.send("사람 질문");
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["요약"]);
+
+    runner.last.emit({ type: "text_delta", text: "요약 글" }, turnEnd());
+    await expect(result).resolves.toBe("요약 글");
+    expect(runner.last.sent.map((input) => input.text)).toEqual(["요약", "사람 질문"]);
+  });
+
+  const toolCall = hookInput({ point: "PreToolUse", toolName: "Read", toolInput: {}, toolUseId: "t1" });
+
+  it("blockTools면 그 턴 동안 모든 도구를 막고, 다음 턴에는 막지 않는다", async () => {
+    const userHook: HookHandlers = { PreToolUse: { run: async () => ({ permissionDecision: "allow" }) } };
+    const { runner, session } = await started({ hookHandlers: [userHook] });
+    const { callbacks } = runner.last.params;
+    const result = session.runInjectedTurn("요약", { tag: "carrySummary", blockTools: true });
+    session.send("사람 질문");
+
+    expect(await callbacks.hook("PreToolUse", toolCall)).toEqual({
+      block: { reason: INJECTED_TOOLS_BLOCKED_MESSAGE },
+      permissionDecision: "deny",
+    });
+
+    runner.last.emit({ type: "text_delta", text: "요약 글" }, turnEnd());
+    await result;
+    expect(await callbacks.hook("PreToolUse", toolCall)).toEqual({ permissionDecision: "allow" });
+  });
+
+  it("blockTools가 아니면 도구를 막지 않는다", async () => {
+    const { runner, session } = await started();
+    const result = session.runInjectedTurn("인사", { tag: "greeting", blockTools: false });
+    expect(await runner.last.params.callbacks.hook("PreToolUse", toolCall)).toEqual({});
+    runner.last.emit({ type: "text_delta", text: "안녕" }, turnEnd());
+    await result;
   });
 });
