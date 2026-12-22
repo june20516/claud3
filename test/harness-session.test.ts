@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { AsyncQueue } from "../src/asyncQueue.js";
 import type { HarnessEvent, RunnerEvent, TokenUsage } from "../src/harness/events.js";
 import type { HookHandlers, HookInput, HookPoint } from "../src/harness/hooks.js";
 import { HOOK_DENIED_MESSAGE, PLAN_MODE_CONTEXT, PLAN_MODE_DENIED_MESSAGE } from "../src/harness/permissions.js";
@@ -36,6 +35,7 @@ import {
   type HarnessSessionDeps,
 } from "../src/harness/session.js";
 import type { HarnessTool } from "../src/harness/tools.js";
+import { FakeRunner } from "./fakeRunner.js";
 import { carryOverSection, type CarryOver } from "../src/harness/carryOver.js";
 import { emptyHarnessConfig, type ResolvedHarnessConfig } from "../src/harness/config/resolve.js";
 import { skillsSection } from "../src/harness/config/skills.js";
@@ -49,63 +49,6 @@ const RUNNER_ID = "fake-runner";
 const IMAGE: InputImage = { path: "/a.png", mediaType: "image/png" };
 const ZERO: TokenUsage = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 const USAGE: TokenUsage = { input: 1000, cacheRead: 2000, cacheWrite: 300, output: 400 };
-
-class FakeRunnerSession implements RunnerSession {
-  private readonly queue = new AsyncQueue<RunnerEvent>();
-  readonly events: AsyncIterable<RunnerEvent> = this.queue;
-  readonly sent: UserInput[] = [];
-  readonly interrupt = vi.fn(async () => {});
-  readonly permissionModeChanged = vi.fn(() => {});
-  readonly compact = vi.fn(async (_instruction?: string) => {});
-  readonly setModel = vi.fn(async (_model: string) => {});
-  readonly listModels = vi.fn(async (): Promise<ModelOption[]> => [{ id: "opus", label: "Opus" }]);
-  readonly close = vi.fn(async () => {
-    this.queue.close();
-  });
-  stateValue: RunnerState | undefined;
-  transcriptPathValue: string | undefined = "/sdk/h.jsonl";
-
-  constructor(readonly params: RunnerOpenParams) {}
-
-  transcriptPath(): string | undefined {
-    return this.transcriptPathValue;
-  }
-
-  send(input: UserInput): void {
-    this.sent.push(input);
-  }
-
-  state(): RunnerState | undefined {
-    return this.stateValue;
-  }
-
-  emit(...events: RunnerEvent[]): void {
-    for (const event of events) this.queue.push(event);
-  }
-
-  /** 실행기가 연결을 포기해 이벤트를 끝낸다 */
-  end(): void {
-    this.queue.close();
-  }
-}
-
-class FakeRunner implements Runner {
-  readonly id = RUNNER_ID;
-  readonly limits = [];
-  readonly sessions: FakeRunnerSession[] = [];
-
-  open(params: RunnerOpenParams): RunnerSession {
-    const session = new FakeRunnerSession(params);
-    this.sessions.push(session);
-    return session;
-  }
-
-  get last(): FakeRunnerSession {
-    const session = this.sessions.at(-1);
-    if (!session) throw new Error("실행기가 열리지 않았습니다");
-    return session;
-  }
-}
 
 interface WrittenRecord {
   header: RecordHeader;
