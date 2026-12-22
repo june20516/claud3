@@ -76,7 +76,7 @@
   - `UserConfig`에 `uiLanguage?: UiLanguage; prices?: Record<string, ModelPrice>; shortcuts?: Record<string, string>; keys?: { api?: { changedOn: string }; admin?: { changedOn: string } }; costSync?: { apiKeyId?: string }`
   - `UsageSnapshot.startedAt?: string`(ISO), `resetStartingCredit(usd, today, dir, now?: Date)`가 `startedAt`도 씀
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
 
 `test/userConfig.test.ts`에 더한다:
 ```ts
@@ -100,17 +100,17 @@ it("uiLanguage가 목록 밖이면 경고하고 키를 넣지 않는다", ...); 
 ```
 `test/usageStore.test.ts`: `resetStartingCredit(50, "2026-12-22", dir, new Date("2026-12-22T05:30:00Z"))` 뒤 읽은 값의 `startedAt === "2026-12-22T05:30:00.000Z"`; `startedAt`이 ISO가 아닌 파일은 그 키만 버림.
 
-- [ ] **Step 2: 실행해 실패 확인**
+- [x] **Step 2: 실행해 실패 확인**
 
 Run: `npx vitest run test/userConfig.test.ts test/usageStore.test.ts`
 Expected: FAIL (새 키가 읽히지 않음)
 
-- [ ] **Step 3: 구현**
+- [x] **Step 3: 구현**
 
 `shortcuts`의 키 검증은 "문자열 값"까지만(동작 id가 표에 있는지는 Task 5의 `effectiveShortcuts`가 거른다. `userConfig.ts`는 GUI 모듈을 import하지 않는다). `prices` 항목은 네 칸 모두 0 이상 1000 이하 유한수. 경고 문구는 기존 형식(키 이름과 값)을 따른다.
 
-- [ ] **Step 4: 통과 확인** — 같은 명령, PASS
-- [ ] **Step 5: Commit** — `feat: 앱 설정에 언어·가격표·단축키·키 날짜·동기화 키 id를 더한다`
+- [x] **Step 4: 통과 확인** — 같은 명령, PASS
+- [x] **Step 5: Commit** — `feat: 앱 설정에 언어·가격표·단축키·키 날짜·동기화 키 id를 더한다`
 
 ---
 
@@ -127,9 +127,9 @@ Expected: FAIL (새 키가 읽히지 않음)
   - `readKey(kind: KeyKind, run?): Promise<string | undefined>`; `readApiKey(run?)`는 그대로(없으면 `MissingApiKeyError`)
   - `writeKey(kind: KeyKind, value: string, run?): Promise<void>`(실패면 `KeychainError`(종료 코드만 담음) 던짐)
   - `deleteKey(kind: KeyKind, run?): Promise<void>`(없는 항목(종료 코드 44)은 성공)
-  - `normalizeKeyInput(raw: string): string | undefined`(앞뒤 공백 자름, 빈 글·줄바꿈 포함·2000자 초과면 undefined)
+  - `normalizeKeyInput(raw: string): string | undefined`(앞뒤 공백 자름, 빈 글·출력 가능한 ASCII(0x20–0x7E)가 아닌 글자·500자 초과면 undefined. `security -i` 한 줄 4096바이트 제한 때문)
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
 
 ```ts
 it("writeKey는 값을 stdin으로만 넘긴다", async () => {
@@ -152,10 +152,10 @@ it("normalizeKeyInput", () => {
 });
 ```
 
-- [ ] **Step 2: 실패 확인** — `npx vitest run test/auth.test.ts`, FAIL
-- [ ] **Step 3: 구현** — stdin 한 줄 형식: `add-generic-password -U -a <os 사용자 이름> -s <서비스> -w "<값의 \\와 \" 이스케이프>"\n`. 기본 실행기는 `execFile`에 `input` 대신 `child.stdin.end(stdin)`.
-- [ ] **Step 4: 통과 확인**
-- [ ] **Step 5: Commit** — `feat: 키체인에 키를 stdin으로 쓰고 지우는 함수를 더한다`
+- [x] **Step 2: 실패 확인** — `npx vitest run test/auth.test.ts`, FAIL
+- [x] **Step 3: 구현** — stdin 한 줄 형식: `add-generic-password -U -a <os 사용자 이름> -s <서비스> -w "<값의 \\와 \" 이스케이프>"\n`. 기본 실행기는 `execFile`에 `input` 대신 `child.stdin.end(stdin)`.
+- [x] **Step 4: 통과 확인**
+- [x] **Step 5: Commit** — `feat: 키체인에 키를 stdin으로 쓰고 지우는 함수를 더한다`
 
 ---
 
@@ -172,7 +172,7 @@ it("normalizeKeyInput", () => {
   - `HarnessSessionDeps.priceTable?: () => PriceTable`; `createAnthropicModelClient({ apiKey, createMessage?, priceTable?: () => PriceTable })`; `RecordingContext.priceTable?: () => PriceTable`; `PersonaCreateDeps.priceTable?: () => PriceTable`; `CostReaderParams.priceTable?: () => PriceTable`. 모두 없으면 `DEFAULT_PRICE_TABLE`.
   - `openConversation`의 턴 기록은 `services.priceTable()`(Task 4가 만듦, 이 task에서는 `options.priceTable ?? (() => DEFAULT_PRICE_TABLE)`로 받음)
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
 
 ```ts
 it("resolvePriceTable은 덮은 모델만 바꾸고 새 모델을 더한다", () => {
@@ -187,10 +187,10 @@ it("parseUsageLines는 modelUsd의 숫자가 아닌 값이 있으면 그 키만 
 it("비용 탭 모델 금액은 modelUsd가 있으면 그 값, 없으면 지금 가격표로 어림", ...); // costSummary
 ```
 
-- [ ] **Step 2: 실패 확인** — `npx vitest run test/harness-pricing.test.ts test/usageLog.test.ts test/gui-costSummary.test.ts`
-- [ ] **Step 3: 구현** — 각 호출처는 부를 때마다 `priceTable()`을 읽는다(설정이 바뀌면 다음 계산부터 적용).
-- [ ] **Step 4: 통과 확인** — 위 명령과 `npm test` 전체 PASS
-- [ ] **Step 5: Commit** — `feat: 가격표를 설정으로 받고 비용 기록에 모델별 금액을 적는다`
+- [x] **Step 2: 실패 확인** — `npx vitest run test/harness-pricing.test.ts test/usageLog.test.ts test/gui-costSummary.test.ts`
+- [x] **Step 3: 구현** — 각 호출처는 부를 때마다 `priceTable()`을 읽는다(설정이 바뀌면 다음 계산부터 적용).
+- [x] **Step 4: 통과 확인** — 위 명령과 `npm test` 전체 PASS
+- [x] **Step 5: Commit** — `feat: 가격표를 설정으로 받고 비용 기록에 모델별 금액을 적는다`
 
 ---
 
@@ -210,7 +210,7 @@ it("비용 탭 모델 금액은 modelUsd가 있으면 그 값, 없으면 지금 
   - `resolveConfig(cwd)`는 부를 때마다 `userConfig().rulebookNames`를 읽는다
   - `startup.ts`의 `create(apiKey, config)`는 `create(keys, config)`로
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
 
 ```ts
 it("재연결 때 env를 다시 불러 새 키를 쓴다", async () => {
@@ -225,10 +225,10 @@ it("services.priceTable은 reloadUserConfig 뒤 새 단가", ...);
 it("keys.invalidate('api') 뒤 api()는 키체인을 다시 읽는다, 그 전에는 한 번만 읽는다", ...);
 ```
 
-- [ ] **Step 2: 실패 확인**
-- [ ] **Step 3: 구현** — 키 캐시는 `services` 안 `Map<KeyKind, Promise<string>>`. 터미널(`main.ts`)은 `readApiKey`를 그대로 쓰되 함수로 감싸 넘긴다.
-- [ ] **Step 4: 통과 확인** — `npm test`, `npm run typecheck` PASS
-- [ ] **Step 5: Commit** — `refactor: 공용 기능이 API 키·앱 설정·가격표를 부를 때마다 읽게 한다`
+- [x] **Step 2: 실패 확인**
+- [x] **Step 3: 구현** — 키 캐시는 `services` 안 `Map<KeyKind, Promise<string>>`. 터미널(`main.ts`)은 `readApiKey`를 그대로 쓰되 함수로 감싸 넘긴다.
+- [x] **Step 4: 통과 확인** — `npm test`, `npm run typecheck` PASS
+- [x] **Step 5: Commit** — `refactor: 공용 기능이 API 키·앱 설정·가격표를 부를 때마다 읽게 한다`
 
 ---
 
@@ -250,7 +250,7 @@ it("keys.invalidate('api') 뒤 api()는 키체인을 다시 읽는다, 그 전�
   - `findConflict(table: Record<ShortcutAction, string>, action: ShortcutAction, key: string): ShortcutAction | undefined`
   - `matchesKey(key: string, e: KeyEventLike): boolean`(화면이 ⇧Tab 같은 renderer 키를 확인)
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
 
 ```ts
 expect(parseAccelerator(ev({ code: "KeyG", key: "g", metaKey: true }))).toEqual({ key: "CmdOrCtrl+G" });
@@ -266,10 +266,10 @@ expect(findConflict(effectiveShortcuts(), "find", "CmdOrCtrl+K")).toBe("openSess
 expect(findConflict(effectiveShortcuts(), "find", "CmdOrCtrl+F")).toBeUndefined();
 ```
 
-- [ ] **Step 2: 실패 확인** — `npx vitest run test/gui-shortcuts.test.ts`
-- [ ] **Step 3: 구현**
-- [ ] **Step 4: 통과 확인** — 위 명령과 `npx vitest run test/gui-boundary.test.ts`
-- [ ] **Step 5: Commit** — `feat: 단축키 표와 파싱·표시·겹침 확인을 더한다`
+- [x] **Step 2: 실패 확인** — `npx vitest run test/gui-shortcuts.test.ts`
+- [x] **Step 3: 구현**
+- [x] **Step 4: 통과 확인** — 위 명령과 `npx vitest run test/gui-boundary.test.ts`
+- [x] **Step 5: Commit** — `feat: 단축키 표와 파싱·표시·겹침 확인을 더한다`
 
 ---
 
@@ -286,7 +286,7 @@ expect(findConflict(effectiveShortcuts(), "find", "CmdOrCtrl+F")).toBeUndefined(
   - `MENU_LABELS: { ko: MenuLabels; en: MenuLabels }`(`type MenuLabels = Record<MenuLabelKey, string>`, 지금 menu.ts의 모든 label + "관리…"/"Settings…")
   - `buildMenuTemplate(params)`의 `params`에 `language: "ko" | "en"`·`shortcuts: Record<ShortcutAction, string>`를 더하고, `actions`에 `openManage()`. accelerator는 표에서(빈 글이면 accelerator 없음). "관리…"는 앱 메뉴 "about" 아래 구분선 뒤. 화면 담당 동작(`interrupt`·`cyclePermissionMode`)은 메뉴에 넣지 않는다.
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
 
 ```ts
 it("바꾼 단축키가 메뉴 accelerator가 된다", () => { const t = buildMenuTemplate({ ...base, shortcuts: { ...effectiveShortcuts(), find: "CmdOrCtrl+G" } }); expect(findItem(t, "찾기")?.accelerator).toBe("CmdOrCtrl+G"); });
@@ -296,8 +296,8 @@ it("관리… 는 ⌘, 로 openManage를 부른다", ...);
 it("ko와 en 문구 키가 같다", () => expect(Object.keys(MENU_LABELS.en).sort()).toEqual(Object.keys(MENU_LABELS.ko).sort()));
 ```
 
-- [ ] **Step 2~4:** `npx vitest run test/gui-menu.test.ts` 실패 → 구현 → 통과
-- [ ] **Step 5: Commit** — `feat: 메뉴를 단축키 표와 UI 언어로 만들고 관리 메뉴를 더한다`
+- [x] **Step 2~4:** `npx vitest run test/gui-menu.test.ts` 실패 → 구현 → 통과
+- [x] **Step 5: Commit** — `feat: 메뉴를 단축키 표와 UI 언어로 만들고 관리 메뉴를 더한다`
 
 ---
 
@@ -318,7 +318,7 @@ it("ko와 en 문구 키가 같다", () => expect(Object.keys(MENU_LABELS.en).sor
   - `createCostSync(deps: { adminKey(): Promise<string | undefined>; appKey(): Promise<string>; fetch: FetchLike; dir: string; now(): Date; startedOn(): Promise<string | undefined>; readKeyId(): string | undefined; writeKeyId(id: string | undefined): Promise<void>; onChange(s: CostSyncStatus): void; onWarning(t: string): void; setTimer?(fn: () => void, ms: number): () => void })` → `{ status(): CostSyncStatus; syncNow(): Promise<CostSyncStatus>; start(): void; stop(): void; listAppKeys(): Promise<AppKeyChoice[]>; keysChanged(): void }`
   - 상수: `SYNC_INTERVAL_MS = 3_600_000`
 
-- [ ] **Step 1: 실패하는 테스트** (가짜 fetch는 URL별 응답 표)
+- [x] **Step 1: 실패하는 테스트** (가짜 fetch는 URL별 응답 표)
 
 ```ts
 it("Admin 키가 없으면 fetch를 부르지 않고 disabled", async () => { ... expect(fetch).not.toHaveBeenCalled(); expect(sync.status()).toEqual({ state: "disabled" }); });
@@ -336,10 +336,10 @@ it("start는 Admin 키가 있을 때 바로 한 번, 그 뒤 1시간마다", ...
 it("checkKey: 200 ok, 401 unauthorized, 500 failed, 예외 failed", ...); // keyCheck
 ```
 
-- [ ] **Step 2: 실패 확인** — `npx vitest run test/gui-costSync.test.ts test/gui-keyCheck.test.ts`
-- [ ] **Step 3: 구현** — 범위 시작 = `max(startedOn 로컬 0시 ?? 지난달 1일 로컬 0시, now−365일, 2026-01-01T00:00Z)`를 UTC 정각으로 내림, 끝 = now를 정각으로 올림. `refreshedAt`은 마지막 응답의 `data_refreshed_at`. 쓰기는 임시 파일 → rename(`writeFileAtomic`).
-- [ ] **Step 4: 통과 확인**
-- [ ] **Step 5: Commit** — `feat: Admin 키로 비용 API 확정 금액을 동기화한다`
+- [x] **Step 2: 실패 확인** — `npx vitest run test/gui-costSync.test.ts test/gui-keyCheck.test.ts`
+- [x] **Step 3: 구현** — 범위 시작 = `max(startedOn 로컬 0시 ?? 지난달 1일 로컬 0시, now−365일, 2026-01-01T00:00Z)`를 UTC 정각으로 내림, 끝 = now를 정각으로 올림. `refreshedAt`은 마지막 응답의 `data_refreshed_at`. 쓰기는 임시 파일 → rename(`writeFileAtomic`).
+- [x] **Step 4: 통과 확인**
+- [x] **Step 5: Commit** — `feat: Admin 키로 비용 API 확정 금액을 동기화한다`
 
 ---
 
@@ -360,7 +360,7 @@ it("checkKey: 200 ok, 401 unauthorized, 500 failed, 예외 failed", ...); // key
   - `createCostReader`에 `readConfirmed?: () => Promise<ConfirmedFile | undefined>`·`syncState?: () => CostDetail["syncState"]`
   - 잔액: `startedAt` → 그 시각부터, 없고 `startedOn`만 → 다음 날 로컬 0시부터 확정+추정, 그 전은 `spentUsd`. 둘 다 없으면 지금 계산(D23)
 
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
 
 ```ts
 it("기준 시각 앞은 확정, 뒤는 추정", () => {
@@ -376,10 +376,10 @@ it("detail의 세션 금액은 늘 추정", ...);
 it("startedAt이 없고 startedOn만 있으면 다음 날 0시부터 확정", ...);
 ```
 
-- [ ] **Step 2: 실패 확인** — `TZ=Asia/Seoul npx vitest run test/gui-confirmedCost.test.ts test/gui-costSummary.test.ts`. 로컬 시각은 `new Date(y, m, d, h, min)`로 만들어 어느 시간대에서도 통과하게 쓴다
-- [ ] **Step 3: 구현** — 화면 쪽 `CostTab`·`StatusBar`가 새 필드로 깨지는 것은 이 task에서 타입만 맞춘다(표시는 Task 14). 기존 화면 테스트가 깨지면 `today.usd`로 옮겨 통과시킨다.
-- [ ] **Step 4: 통과 확인** — `npm test`, `npm run typecheck`
-- [ ] **Step 5: Commit** — `feat: 비용 읽기가 확정 금액과 추정을 합친다`
+- [x] **Step 2: 실패 확인** — `TZ=Asia/Seoul npx vitest run test/gui-confirmedCost.test.ts test/gui-costSummary.test.ts`. 로컬 시각은 `new Date(y, m, d, h, min)`로 만들어 어느 시간대에서도 통과하게 쓴다
+- [x] **Step 3: 구현** — 화면 쪽 `CostTab`·`StatusBar`가 새 필드로 깨지는 것은 이 task에서 타입만 맞춘다(표시는 Task 14). 기존 화면 테스트가 깨지면 `today.usd`로 옮겨 통과시킨다.
+- [x] **Step 4: 통과 확인** — `npm test`, `npm run typecheck`
+- [x] **Step 5: Commit** — `feat: 비용 읽기가 확정 금액과 추정을 합친다`
 
 ---
 
@@ -402,9 +402,9 @@ it("startedAt이 없고 startedOn만 있으면 다음 날 0시부터 확정", ..
   - `MainToRenderer`: `settings:changed`의 `settings`를 `{ showThinking: boolean; language: "ko" | "en"; shortcuts: Record<ShortcutAction, string> }`로, 새 `{ channel: "manage:state"; state: ManageState }`
   - `ipcArgs.ts`: `parseKeyKind`, `parseKeyValue`(Task 2 `normalizeKeyInput` 기준), `parseGeneralPatch`(알려진 키만, 타입 틀리면 undefined), `parsePriceArgs`(모델 `^[a-z0-9.-]{1,100}$`, 네 칸 0~1000 유한수 또는 null), `parseShortcutArgs`(동작 id가 표에 있고 고정이 아님, 키는 `RESERVED_KEYS`가 아니고 빈 글 아님 또는 null), `parseManageSection`
 
-- [ ] **Step 1: 실패하는 테스트** — `isMainToRenderer`가 `manage:state`·새 `settings:changed`를 받고 옛 모양(`{showThinking}`만)을 거른다. 각 `parse*`의 경계(모델 이름 101자 거절, 단가 1000.0001 거절, `quit` 동작 거절, 키 값 줄바꿈 거절).
-- [ ] **Step 2~4:** `npx vitest run test/gui-ipc.test.ts test/gui-ipcArgs.test.ts` 실패 → 구현 → 통과(preload는 `INVOKE_CHANNELS`에서 자동이면 손대지 않음)
-- [ ] **Step 5: Commit** — `feat: 관리 창 IPC 계약을 더한다`
+- [x] **Step 1: 실패하는 테스트** — `isMainToRenderer`가 `manage:state`·새 `settings:changed`를 받고 옛 모양(`{showThinking}`만)을 거른다. 각 `parse*`의 경계(모델 이름 101자 거절, 단가 1000.0001 거절, `quit` 동작 거절, 키 값 줄바꿈 거절).
+- [x] **Step 2~4:** `npx vitest run test/gui-ipc.test.ts test/gui-ipcArgs.test.ts` 실패 → 구현 → 통과(preload는 `INVOKE_CHANNELS`에서 자동이면 손대지 않음)
+- [x] **Step 5: Commit** — `feat: 관리 창 IPC 계약을 더한다`
 
 ---
 
@@ -429,7 +429,7 @@ it("startedAt이 없고 startedOn만 있으면 다음 날 0시부터 확정", ..
     - 모든 쓰기 실패가 "파일이 깨져 덮어쓰지 않음"이면 `configBroken`.
     - 상태가 바뀔 때마다 `onStateChanged(await manageState())`.
 
-- [ ] **Step 1: 실패하는 테스트** (가짜 deps)
+- [x] **Step 1: 실패하는 테스트** (가짜 deps)
 
 ```ts
 it("saveKey는 날짜를 적고 캐시를 지우고 연결을 확인한다", ...); // keychain.write("api","sk..."), config.write({ keys: { api: { changedOn: "2026-12-22" } }, costSync: {} }), invalidate("api"), check "ok"
@@ -444,8 +444,8 @@ it("Admin 키 삭제는 costSync.keysChanged를 부른다", ...);
 ```
 `test/gui-appState.test.ts`: `manage.section`이 목록 밖이면 기본값.
 
-- [ ] **Step 2~4:** `npx vitest run test/gui-manageHost.test.ts test/gui-appState.test.ts`
-- [ ] **Step 5: Commit** — `feat: 관리 창 설정 처리기를 더한다`
+- [x] **Step 2~4:** `npx vitest run test/gui-manageHost.test.ts test/gui-appState.test.ts`
+- [x] **Step 5: Commit** — `feat: 관리 창 설정 처리기를 더한다`
 
 ---
 
@@ -468,9 +468,9 @@ it("Admin 키 삭제는 costSync.keysChanged를 부른다", ...);
     - `setRecordingShortcut(on)`: 관리 창 `webContents.setIgnoreMenuShortcuts(on)`.
     - 관리 창 닫을 때 `manage.bounds` 저장.
     - `applySavedTheme`과 메뉴의 밝기 변경도 `onSettingsChanged`를 거쳐 관리 창 상태가 맞게.
-- [ ] **Step 1: 실패하는 테스트** — windowManager: 관리 창 id 설정·해제, 인격 잠금과 독립. windowPolicy: `manage` 크기. index의 언어 결정 도우미 `resolveUiLanguage(setting: UiLanguage, systemLanguages: string[]): "ko" | "en"`을 `src/gui/main/language.ts`(새, Electron 모름)로 뽑아 시험(`"system", ["ko-KR"]` → ko, `["en-US"]` → en, `[]` → ko).
-- [ ] **Step 2~4:** 관련 테스트 실패 → 구현 → `npm test`·`npm run typecheck`·`npm run gui:build` 통과
-- [ ] **Step 5: Commit** — `feat: 관리 창을 열고 설정 변경을 모든 창과 메뉴에 알린다`
+- [x] **Step 1: 실패하는 테스트** — windowManager: 관리 창 id 설정·해제, 인격 잠금과 독립. windowPolicy: `manage` 크기. index의 언어 결정 도우미 `resolveUiLanguage(setting: UiLanguage, systemLanguages: string[]): "ko" | "en"`을 `src/gui/main/language.ts`(새, Electron 모름)로 뽑아 시험(`"system", ["ko-KR"]` → ko, `["en-US"]` → en, `[]` → ko).
+- [x] **Step 2~4:** 관련 테스트 실패 → 구현 → `npm test`·`npm run typecheck`·`npm run gui:build` 통과
+- [x] **Step 5: Commit** — `feat: 관리 창을 열고 설정 변경을 모든 창과 메뉴에 알린다`
 
 ---
 
@@ -485,7 +485,7 @@ it("Admin 키 삭제는 costSync.keysChanged를 부른다", ...);
   - `export const ko = { … }`(지금 `M` 내용, 이후 task의 새 키 포함), `export type MessageKey = keyof typeof ko`, `export const en: Record<MessageKey, string>`
   - `setLanguage(lang: "ko" | "en"): void`, `t(key: MessageKey, vars?)`(현재 언어), `useLanguage(): "ko" | "en"`(언어가 바뀌면 다시 그리게 하는 훅, 창 최상위 컴포넌트가 씀)
   - 지금 `M.xxx`를 직접 쓰는 곳이 있으면 `t("xxx")`로 바꾼다
-- [ ] **Step 1: 실패하는 테스트**
+- [x] **Step 1: 실패하는 테스트**
 
 ```ts
 it("en은 ko와 같은 키를 모두 가진다", () => expect(Object.keys(en).sort()).toEqual(Object.keys(ko).sort()));
@@ -493,8 +493,8 @@ it("자리표시자 이름이 같다", () => { for (const k of Object.keys(ko) a
 it("setLanguage('en') 뒤 t는 영어", () => { setLanguage("en"); expect(t("send")).toBe("Send"); });
 it("영어 문구에 한글이 없다", () => { for (const v of Object.values(en)) expect(v).not.toMatch(/[가-힣]/); });
 ```
-- [ ] **Step 2~4:** `npx vitest run test/gui-messages.test.ts` 실패 → 영어 사전 작성·구현 → 전체 `npm test` 통과(화면 테스트는 기본 ko)
-- [ ] **Step 5: Commit** — `feat: GUI 문구를 한국어·영어 두 사전으로 나눈다`
+- [x] **Step 2~4:** `npx vitest run test/gui-messages.test.ts` 실패 → 영어 사전 작성·구현 → 전체 `npm test` 통과(화면 테스트는 기본 ko)
+- [x] **Step 5: Commit** — `feat: GUI 문구를 한국어·영어 두 사전으로 나눈다`
 
 ---
 
@@ -510,7 +510,7 @@ it("영어 문구에 한글이 없다", () => { for (const v of Object.values(en
 - Produces: 화면만(다른 task가 쓰는 것 없음)
 - 모양·문구는 시안과 spec 5.1~5.5 그대로. 핵심 문구 키(ko): 사이드바(`manageNavPersona` "인격", `manageNavHarness` "하네스", `manageNavSettings` "설정", 하위 항목 이름), `keysTitle` "연동과 키", `keyRegistered` "등록됨", `keyMissing` "미등록", `keyChangedOn` "{date} 변경", `keyCheckOk` "✓ 연결 정상", `keyCheckUnauthorized` "✕ 키가 맞지 않음", `keyCheckFailed` "✕ 연결 실패", `keyOptional` "선택", `adminKeyDesc` "확정 금액 동기화 · 조직 계정 전용", `appKeyId` "앱 키 ID", `appKeyAuto` "Admin 키 등록 후 자동 확인", `syncDisabled` "사용 안 함", `syncNeedsKey` "앱 키 선택 필요", `syncRunning` "동기화 중", `syncOk` "정상", `syncFailed` "실패", `syncNow` "지금 동기화", `syncNeedsAdmin` "Admin 키 필요 · 연동과 키에서 등록", `priceAddModel` "모델 추가", `resetToDefault` "기본값으로 재설정", `priceDefaultValue` "기본값 {value}", `priceInvalid` "0~1000 사이 숫자", `shortcutRecording` "새 키 입력… (Esc 취소)", `shortcutConflict` "{key}가 '{action}'과 겹칩니다. 바꾸면 '{action}'의 단축키가 해제됩니다.", `shortcutSystem` "시스템 키", `shortcutRejected` "사용할 수 없는 키", `placeholder` "준비 중", `configBroken` "설정 파일을 읽을 수 없어 저장하지 못했습니다", 일반 화면 설명 줄의 적용 시점(spec D21).
 
-- [ ] **Step 1: 실패하는 테스트** (가짜 `window.app`)
+- [x] **Step 1: 실패하는 테스트** (가짜 `window.app`)
 
 ```tsx
 it("사이드바에서 고르면 setManageSection을 부르고 그 화면을 보인다", ...);
@@ -526,8 +526,8 @@ it("룰북 이름 체크가 하나만 남으면 그것은 비활성", ...);
 it("하네스 항목은 '준비 중'", ...);
 it("가져오기 배지는 importPending > 0일 때만", ...);
 ```
-- [ ] **Step 2~4:** `npx vitest run test/gui-manage.test.tsx test/gui/renderer/styleColors.test.ts test/gui-boundary.test.ts test/gui-messages.test.ts` 실패 → 구현 → 통과
-- [ ] **Step 5: Commit** — `feat: 관리 창과 설정 네 화면을 만든다`
+- [x] **Step 2~4:** `npx vitest run test/gui-manage.test.tsx test/gui/renderer/styleColors.test.ts test/gui-boundary.test.ts test/gui-messages.test.ts` 실패 → 구현 → 통과
+- [x] **Step 5: Commit** — `feat: 관리 창과 설정 네 화면을 만든다`
 
 ---
 
@@ -544,9 +544,9 @@ it("가져오기 배지는 importPending > 0일 때만", ...);
   - 상태 줄: 세션 `≈ $x ▸` 그대로, 툴팁의 오늘·잔액은 확정 반영(`$` / `≈ $`).
   - ⇧Tab 모드 바꾸기: `ChatWindow`가 `settings:changed.shortcuts.cyclePermissionMode`를 `matchesKey`로 확인(해제면 동작 안 함). 언어도 `setLanguage`.
   - 시작 창 키 오류 화면: "키 등록" 버튼 → `openManage("settings:keys")`.
-- [ ] **Step 1: 실패하는 테스트** — 확정+추정 줄 문구, 확정만이면 `$`, disabled 안내와 링크 클릭 → `openManage("settings:keys")`, ⇧Tab을 `Alt+Shift+M`으로 바꾼 표에서 ⇧Tab은 무시·⌥⇧M은 동작, 시작 창 버튼.
-- [ ] **Step 2~4:** 관련 테스트 실패 → 구현 → `npm test`·`npm run typecheck`·`npm run gui:build` 통과
-- [ ] **Step 5: Commit** — `feat: 비용 탭·상태 줄에 확정 금액을 보이고 단축키·언어 설정을 대화 창에 반영한다`
+- [x] **Step 1: 실패하는 테스트** — 확정+추정 줄 문구, 확정만이면 `$`, disabled 안내와 링크 클릭 → `openManage("settings:keys")`, ⇧Tab을 `Alt+Shift+M`으로 바꾼 표에서 ⇧Tab은 무시·⌥⇧M은 동작, 시작 창 버튼.
+- [x] **Step 2~4:** 관련 테스트 실패 → 구현 → `npm test`·`npm run typecheck`·`npm run gui:build` 통과
+- [x] **Step 5: Commit** — `feat: 비용 탭·상태 줄에 확정 금액을 보이고 단축키·언어 설정을 대화 창에 반영한다`
 
 ---
 
@@ -556,6 +556,6 @@ it("가져오기 배지는 importPending > 0일 때만", ...);
 - Modify: `CLAUDE.md`(구조 표: spec 10절 목록), `docs/gui/screens/manage-settings.md`, `docs/gui/screens/side-panel-cost.md`, `docs/gui/shortcuts.md`, `docs/roadmap.md`, `docs/suberpowers/notes/probe-results.md`("spec 3c-1 사용자 확인" = spec 11절 항목), spec 3c-1 본문(구현 중 Ruling으로 바뀐 것)
 - Test: 없음(문서). `npm test`·`npm run typecheck` 한 번 더 통과 확인
 
-- [ ] **Step 1:** 각 문서를 spec 10절대로 고친다. PRD와 다른 점(D3 서비스 이름, D9 세션 줄 추정, D7 저장 위치, D20 음소거)을 PRD에 반영.
-- [ ] **Step 2:** `npm test`, `npm run typecheck`, `npm run gui:build` 통과 확인
-- [ ] **Step 3: Commit** — `docs: spec 3c-1 구현을 구조 표·PRD·로드맵·사용자 확인 목록에 반영한다`
+- [x] **Step 1:** 각 문서를 spec 10절대로 고친다. PRD와 다른 점(D3 서비스 이름, D9 세션 줄 추정, D7 저장 위치, D20 음소거)을 PRD에 반영.
+- [x] **Step 2:** `npm test`, `npm run typecheck`, `npm run gui:build` 통과 확인
+- [x] **Step 3: Commit** — `docs: spec 3c-1 구현을 구조 표·PRD·로드맵·사용자 확인 목록에 반영한다`
