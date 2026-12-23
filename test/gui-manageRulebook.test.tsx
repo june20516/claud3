@@ -200,6 +200,29 @@ describe("룰북 편집·저장", () => {
     expect(editor().value).toBe("되찾음");
   });
 
+  it("모두 CRLF인 룰북은 고치지 않으면 저장 안 됨이 아니고, 저장할 때 CRLF로 되돌린다", async () => {
+    const api = await renderWindow({ readRulebook: vi.fn(async () => ({ text: "하나\r\n둘\r\n", version: "v0" })) });
+    expect(screen.queryByText(t("rulebookUnsaved"))).toBeNull();
+    await type("하나\n둘\n셋\n");
+    await act(async () => fireEvent.click(saveButton()));
+    expect(api.saveRulebook).toHaveBeenCalledWith("하나\r\n둘\r\n셋\r\n", "v0", false);
+    expect(screen.queryByText(t("rulebookUnsaved"))).toBeNull();
+  });
+
+  it("화면을 떠난 뒤 온 저장 응답은 읽는 파일 목록을 다시 부르지 않는다(열기 허용 목록이 옛 프로젝트로 바뀌지 않게)", async () => {
+    let finish: ((result: RulebookSaveResult) => void) | undefined;
+    const api = await renderWindow({
+      saveRulebook: vi.fn(() => new Promise<RulebookSaveResult>((resolve) => { finish = resolve; })),
+    });
+    await type("고침");
+    await act(async () => fireEvent.click(saveButton()));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: t("manageNavGeneral") })));
+    await click(t("manageDiscard"));
+    const before = vi.mocked(api.rulebookFiles).mock.calls.length;
+    await act(async () => finish?.({ ok: true, version: "v1" }));
+    expect(vi.mocked(api.rulebookFiles).mock.calls.length).toBe(before);
+  });
+
   it("미리보기는 마크다운으로 그린다", async () => {
     await renderWindow();
     await act(async () => fireEvent.click(screen.getByRole("radio", { name: t("rulebookPreview") })));

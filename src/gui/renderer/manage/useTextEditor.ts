@@ -17,6 +17,11 @@ export type TextReadResult = { text: string; version: string } | { error: TextRe
 export type TextEditorDoc = { kind: "loading" } | { kind: "error"; error: TextReadError } | { kind: "ready" };
 export type TextEditorStatus = "saved" | "failed" | "tooLarge";
 
+/** 줄바꿈이 있고 모두 CRLF인지. 섞여 있으면 거짓 */
+function isAllCrlf(text: string): boolean {
+  return text.includes("\r\n") && !/[\r\n]/.test(text.replaceAll("\r\n", ""));
+}
+
 export interface TextEditorOptions {
   /** 바뀌면 다시 읽으므로 useCallback으로 고정해 넘긴다 */
   read(): Promise<TextReadResult>;
@@ -27,13 +32,14 @@ export interface TextEditorOptions {
   onDirtyChange(dirty: boolean): void;
   /** 편집기가 보이는 동안 관리 창이 쓸 저장 함수를 넘긴다(사라지면 undefined) */
   registerSave(save: SaveForLeave | undefined): void;
-  /** 저장한 글을 알린다. useCallback으로 고정해 넘긴다 */
+  /** 저장한 글(디스크에 쓴 그대로)을 알린다. 저장 중에 편집기가 사라졌어도 부른다. useCallback으로 고정해 넘긴다 */
   onSaved?(text: string): void;
 }
 
 /**
  * 글 파일 하나의 읽기·버전 확인 저장·충돌·⌘S(룰북과 스킬이 함께 쓴다). 다른 파일로 바꿀 때는 부품을 `key`로 새로
- * 만든다: 사라진 편집기로 늦게 온 응답은 버리므로 다른 파일의 글이나 상태를 바꾸지 않는다
+ * 만든다: 사라진 편집기로 늦게 온 응답은
+ * 글·상태에 반영하지 않으므로 다른 파일을 바꾸지 않는다(저장했다는 것만 `onSaved`로 알린다)
  */
 export function useTextEditor(options: TextEditorOptions) {
   const { read, write, shortcuts, readOnly, onDirtyChange, registerSave, onSaved } = options;
@@ -50,6 +56,8 @@ export function useTextEditor(options: TextEditorOptions) {
   const textRef = useRef("");
   /** 마지막으로 읽거나 저장한 글(기다린 저장 뒤 아직 고친 것이 남았는지 보려고) */
   const savedRef = useRef("");
+  /** 읽은 글이 모두 CRLF였다. textarea가 줄바꿈을 LF로 바꾸므로 편집은 LF로 하고 저장할 때 되돌린다 */
+  const crlf = useRef(false);
   /** 진행 중인 저장. 그동안 부른 저장(관리 창 시트)은 이것을 기다린다 */
   const inFlight = useRef<Promise<boolean> | undefined>(undefined);
   const mounted = useRef(false);
@@ -76,11 +84,13 @@ export function useTextEditor(options: TextEditorOptions) {
       setDoc({ kind: "error", error: result.error });
       return;
     }
+    crlf.current = isAllCrlf(result.text);
+    const loaded = crlf.current ? result.text.replaceAll("\r\n", "\n") : result.text;
     version.current = result.version;
-    textRef.current = result.text;
-    savedRef.current = result.text;
-    setText(result.text);
-    setSavedText(result.text);
+    textRef.current = loaded;
+    savedRef.current = loaded;
+    setText(loaded);
+    setSavedText(loaded);
     setStatus(undefined);
     setDoc({ kind: "ready" });
   }, [read]);
@@ -98,14 +108,16 @@ export function useTextEditor(options: TextEditorOptions) {
   const saveOnce = useCallback(
     async (force: boolean): Promise<boolean> => {
       const sent = textRef.current;
+      const written = crlf.current ? sent.replaceAll("\n", "\r\n") : sent;
       setSaving(true);
       setStatus(undefined);
       let result: TextSaveResult;
       try {
-        result = await write(sent, version.current, force);
+        result = await write(written, version.current, force);
       } catch {
         result = { ok: false, reason: "write" };
       }
+      if (result.ok) onSaved?.(written);
       if (!mounted.current) return result.ok;
       setSaving(false);
       if (result.ok) {
@@ -114,7 +126,6 @@ export function useTextEditor(options: TextEditorOptions) {
         setSavedText(sent);
         setConflict(false);
         setStatus("saved");
-        onSaved?.(sent);
         return true;
       }
       if (result.reason === "conflict") setConflict(true);

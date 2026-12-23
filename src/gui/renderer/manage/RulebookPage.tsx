@@ -54,8 +54,17 @@ export function RulebookPage({ api, state, locked = false, onDirtyChange, regist
     void loadFiles();
   }, [loadFiles]);
 
-  // 전역 룰북의 비어 있음이 바뀌었을 수 있다
-  const onSaved = useCallback((): void => void loadFiles(selectedProject.current), [loadFiles]);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // 전역 룰북의 비어 있음이 바뀌었을 수 있다. 화면을 떠난 뒤면 읽지 않는다(main의 열기 허용 목록이 옛 프로젝트로 바뀐다)
+  const onSaved = useCallback((): void => {
+    if (mounted.current) void loadFiles(selectedProject.current);
+  }, [loadFiles]);
 
   const open = async (path: string): Promise<void> => {
     let opened: boolean;

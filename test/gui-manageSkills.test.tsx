@@ -328,7 +328,7 @@ describe("저장 안 한 편집", () => {
     expect(editor("guide.md").value).toBe("# 안내");
   });
 
-  it("저장 중에 버리고 옮기면 늦은 저장 응답이 지금 파일의 상태와 제목을 바꾸지 않는다", async () => {
+  it("저장 중에 버리고 옮기면 늦은 저장 응답은 제목만 바꾸고 지금 파일의 상태는 바꾸지 않는다", async () => {
     const saves = deferred<TextSaveResult>();
     const api = await openSkill("review", { saveSkillFile: vi.fn(saves.next) });
     await type("SKILL.md", "---\nname: late\n---\n");
@@ -337,11 +337,59 @@ describe("저장 안 한 편집", () => {
     await click(within(leaveSheet()).getByRole("button", { name: t("manageDiscard") }));
     await type("guide.md", "# 고친 안내");
     await act(async () => saves.finish({ ok: true, version: "늦음" }));
-    expect(screen.getByRole("heading", { name: "review" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "late" })).toBeTruthy();
     expect(screen.getByText(t("rulebookUnsaved"))).toBeTruthy();
     expect(api.setManageDirty).toHaveBeenLastCalledWith(true);
     await click(button(new RegExp(`^${t("manageSave")}`)));
     expect(api.saveSkillFile).toHaveBeenLastCalledWith("/s/review", "guide.md", "# 고친 안내", "v:guide.md", false);
+  });
+});
+
+describe("늦은 저장과 화면 옮기기", () => {
+  it("다른 스킬 상세로 옮긴 뒤 온 저장 응답은 그 제목을 바꾸지 않는다", async () => {
+    const saves = deferred<TextSaveResult>();
+    await openSkill("review", { saveSkillFile: vi.fn(saves.next) });
+    await type("SKILL.md", "---\nname: late\n---\n");
+    await click(button(new RegExp(`^${t("manageSave")}`)));
+    await click(button(t("skillBack")));
+    await click(within(leaveSheet()).getByRole("button", { name: t("manageDiscard") }));
+    await click(openButton("notes"));
+    await act(async () => saves.finish({ ok: true, version: "늦음" }));
+    expect(screen.getByRole("heading", { name: "notes" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "late" })).toBeNull();
+  });
+});
+
+describe("줄바꿈", () => {
+  const CRLF = "---\r\nname: review\r\n---\r\n본문\r\n";
+
+  async function openText(text: string): Promise<Fake> {
+    return openSkill("review", { readSkillFile: vi.fn(async () => ({ text, version: "v0" })) });
+  }
+  const save = () => click(button(new RegExp(`^${t("manageSave")}`)));
+
+  it("모두 CRLF면 고치지 않은 동안 저장 안 됨이 아니고, 저장할 때 CRLF로 되돌린다", async () => {
+    const api = await openText(CRLF);
+    expect(screen.queryByText(t("rulebookUnsaved"))).toBeNull();
+    const lf = CRLF.replaceAll("\r\n", "\n");
+    await type("SKILL.md", `${lf}한 줄\n`);
+    await type("SKILL.md", lf);
+    expect(screen.queryByText(t("rulebookUnsaved"))).toBeNull();
+    await type("SKILL.md", `${lf}한 줄\n`);
+    await save();
+    expect(api.saveSkillFile).toHaveBeenLastCalledWith("/s/review", "SKILL.md", `${CRLF}한 줄\r\n`, "v0", false);
+    expect(screen.queryByText(t("rulebookUnsaved"))).toBeNull();
+    expect(screen.getByText(t("rulebookSaved"))).toBeTruthy();
+  });
+
+  it("섞여 있으면 읽은 그대로 두고 편집칸의 글을 보낸다", async () => {
+    const api = await openText("a\r\nb\nc");
+    expect(screen.queryByText(t("rulebookUnsaved"))).toBeNull();
+    await save();
+    expect(api.saveSkillFile).toHaveBeenLastCalledWith("/s/review", "SKILL.md", "a\r\nb\nc", "v0", false);
+    await type("SKILL.md", "a\nb\nc\nd");
+    await save();
+    expect(api.saveSkillFile).toHaveBeenLastCalledWith("/s/review", "SKILL.md", "a\nb\nc\nd", "v2", false);
   });
 });
 
