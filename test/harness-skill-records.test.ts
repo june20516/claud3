@@ -64,7 +64,13 @@ describe("withSkillRenamed", () => {
     );
   });
 
-  it("켜져 있었거나 이름이 그대로면 바꾸지 않는다", () => {
+  it("켜져 있었으면 새 이름에 남은 끄기를 지운다. 새 이름을 쓰는 다른 앱 스킬이 있으면 둔다", () => {
+    const leftover = file({ "app:skill:new": appRecord("new"), "a:old": record("old") });
+    expect(withSkillRenamed(leftover, "old", "new", [])).toEqual(file({ "a:old": record("old") }));
+    expect(withSkillRenamed(leftover, "old", "new", ["new"])).toEqual(leftover);
+  });
+
+  it("남은 끄기가 없이 켜져 있었거나 이름이 그대로면 바꾸지 않는다", () => {
     const before = file({ "a:old": record("old") });
     expect(withSkillRenamed(before, "old", "new", [])).toEqual(before);
     const off = file({ "app:skill:old": appRecord("old") });
@@ -97,6 +103,14 @@ describe("withSkillDeleted", () => {
   it("가져온 적 없는 기록(다시 묻지 않기)의 지문은 그대로 둔다", () => {
     const ignored = record("x", { importedFingerprint: "", appFingerprint: "", ignored: { fingerprint: "seen" } });
     expect(withSkillDeleted(file({ k: ignored }), { folder: "x", name: "x" }, [])).toEqual(file({ k: ignored }));
+  });
+
+  it("가져온 뒤 다시 묻지 않기를 고른 기록은 그 지문을 두고, 빈 지문이면 마지막으로 가져온 지문을 쓴다", () => {
+    const after = (ignored: string) =>
+      withSkillDeleted(file({ k: record("x", { ignored: { fingerprint: ignored } }) }), { folder: "x", name: "x" }, []);
+    const forgotten = { importedFingerprint: "", appFingerprint: "" };
+    expect(after("newer").items.k).toEqual(record("x", { ...forgotten, ignored: { fingerprint: "newer" } }));
+    expect(after("").items.k).toEqual(record("x", { ...forgotten, ignored: { fingerprint: "fp-x" } }));
   });
 
   it("같은 이름을 쓰는 다른 앱 스킬이 꺼져 있었으면 지운 뒤에도 꺼져 있다", () => {

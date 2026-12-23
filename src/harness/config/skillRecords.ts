@@ -2,7 +2,7 @@
  * 스킬 끄기·지우기를 `sources.json` 기록에 반영한다 (spec 3c-2b). 기록을 받아 새 기록을 돌려준다(I/O 없음).
  * 끄기는 구성 해석과 같은 규칙으로 (출처, 이름)에 맞춘다
  */
-import { NEVER_IMPORTED, isPluginSubRecord, recordKey } from "../import/status.js";
+import { KEPT_AFTER_GONE, NEVER_IMPORTED, isPluginSubRecord, recordKey } from "../import/status.js";
 import type { SourceRecord, SourcesFile } from "../store/types.js";
 import { USER_RECORD_SOURCE, pluginItemRecordName, recordOrigin, skillDisabledBy, type SkillRef } from "./resolve.js";
 
@@ -68,22 +68,33 @@ export function withSkillEnabled(file: SourcesFile, skill: SkillRef, enabled: bo
   return enabled ? turnOn(file, skill) : turnOff(file, skill);
 }
 
-/** 앱 스킬의 이름이 바뀌었다: 꺼져 있었으면 새 이름도 끈다. `others`는 다른 앱 스킬들의 이름 */
+/**
+ * 앱 스킬의 이름이 바뀌었다: 켜짐·꺼짐을 새 이름으로 이어 간다. `others`는 다른 앱 스킬들의 이름이고,
+ * 그 스킬들이 쓰는 이름의 켜짐·꺼짐은 바꾸지 않는다(새 이름을 끄는 것은 예외)
+ */
 export function withSkillRenamed(file: SourcesFile, from: string, to: string, others: readonly string[]): SourcesFile {
-  if (from === to || !isSkillOff(file, { origin: "app", name: from })) return file;
+  if (from === to) return file;
+  if (!isSkillOff(file, { origin: "app", name: from })) {
+    // 지워진 스킬이 남긴 끄기 때문에 켜진 스킬이 꺼지지 않게 한다
+    return others.includes(to) ? file : turnOn(file, { origin: "app", name: to });
+  }
   const next = turnOff(file, { origin: "app", name: to });
   return others.includes(from) ? next : turnOn(next, { origin: "app", name: from });
 }
 
-/** 가져온 기록 → 다시 묻지 않기. 소스가 마지막으로 가져온 그대로면 묻지 않고, 바뀌면 새 항목으로 묻는다 */
+/**
+ * 가져온 기록 → 다시 묻지 않기. 이미 다시 묻지 않기를 고른 소스 지문이 있으면 그것을, 없으면 마지막으로 가져온
+ * 지문을 쓴다. 소스가 그 지문 그대로면 묻지 않고, 바뀌면 새 항목으로 묻는다
+ */
 function asIgnored(record: SourceRecord): SourceRecord {
   const kept = withoutDisabled(record);
   if (record.importedFingerprint === NEVER_IMPORTED) return kept;
+  const chosen = record.ignored?.fingerprint ?? KEPT_AFTER_GONE;
   return {
     ...kept,
     importedFingerprint: NEVER_IMPORTED,
     appFingerprint: "",
-    ignored: { fingerprint: record.importedFingerprint },
+    ignored: { fingerprint: chosen === KEPT_AFTER_GONE ? record.importedFingerprint : chosen },
   };
 }
 

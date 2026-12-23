@@ -349,6 +349,16 @@ describe("파일 저장", () => {
     expect(Object.keys((await store.readSources()).items)).toEqual(["app:skill:y"]);
   });
 
+  it("켜진 스킬을 끄기만 남은 이름으로 바꿔 저장하면 켜진 채다", async () => {
+    const { page, dir } = await opened();
+    await put(join(appSkill("gone"), "SKILL.md"), doc("gone"));
+    await rows(page);
+    await page.setEnabled(appSkill("gone"), false);
+    await rm(appSkill("gone"), { recursive: true });
+    await page.saveFile(dir, "SKILL.md", doc("gone"), contentVersion(doc("x")), false);
+    expect(await rows(page)).toMatchObject([{ name: "gone", enabled: true }]);
+  });
+
   it("옛 이름을 쓰는 다른 앱 스킬이 있으면 그 스킬도 계속 꺼져 있다", async () => {
     const { page, dir } = await opened();
     await put(join(appSkill("z"), "SKILL.md"), doc("x"));
@@ -437,6 +447,25 @@ describe("지우기", () => {
     expect(await pending()).toBe(1);
     expect(await importIt()).toEqual({ ok: true });
     expect(await rows(page)).toMatchObject([{ name: "x", description: "바뀜", enabled: true }]);
+  });
+
+  it("소스가 바뀐 것을 다시 묻지 않기로 고른 스킬을 지워도 다시 묻지 않는다", async () => {
+    const { page, store } = setup();
+    const sourceDir = join(root, "source", "x");
+    await put(join(sourceDir, "SKILL.md"), doc("x", "A"));
+    const source = fakeSource("claude-code", join(root, "source"), [await skillEntry(sourceDir, "x")]);
+    const appSettings = memorySettings();
+    const apply = (choice: "import" | "ignore") =>
+      applyItem({ store, source, item: source.entries[0]!.item, choice, homeDir: root, appSettings });
+    const pending = async () => pendingCount(await scanSources({ sources: [source], store, appSettings }));
+    await apply("import");
+    await put(join(sourceDir, "SKILL.md"), doc("x", "B"));
+    putEntry(source, await skillEntry(sourceDir, "x"));
+    await apply("ignore");
+    expect(await pending()).toBe(0);
+    await rows(page);
+    expect(await page.remove(appSkill("x"))).toBe(true);
+    expect(await pending()).toBe(0);
   });
 
   it("휴지통으로 옮기지 못하면 false이고 기록을 바꾸지 않는다", async () => {
