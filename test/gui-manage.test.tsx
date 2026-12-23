@@ -103,8 +103,8 @@ describe("관리 창 사이드바", () => {
   });
 
   it("하네스 항목은 '준비 중'", async () => {
-    await renderWindow(baseState({ section: "harness:skills" }));
-    expect(screen.getByRole("heading", { name: t("manageNavSkills") })).toBeTruthy();
+    await renderWindow(baseState({ section: "harness:mcp" }));
+    expect(screen.getByRole("heading", { name: t("manageNavMcp") })).toBeTruthy();
     expect(screen.getByText(t("placeholder"))).toBeTruthy();
   });
 
