@@ -9,6 +9,9 @@ import { TEXT_FILE_MAX_BYTES, type SkillRow } from "../src/gui/shared/ipc.js";
 import { resolveHarnessConfig } from "../src/harness/config/resolve.js";
 import { contentVersion, createHarnessStore } from "../src/harness/store/store.js";
 import type { SourceRecord } from "../src/harness/store/types.js";
+import { applyItem } from "../src/harness/import/apply.js";
+import { pendingCount, scanSources } from "../src/harness/import/status.js";
+import { fakeSource, memorySettings, putEntry, skillEntry } from "./importFakes.js";
 
 let root: string;
 let configDir: string;
@@ -412,6 +415,27 @@ describe("지우기", () => {
     });
     expect(await rows(page)).toEqual([]);
     expect(await page.remove(appSkill("x"))).toBe(false);
+  });
+
+  it("가져온 스킬을 지우면 가져오기가 다시 묻지 않고, 소스가 바뀌면 새 항목으로 묻고 가져올 수 있다", async () => {
+    const { page, store } = setup();
+    const sourceDir = join(root, "source", "x");
+    await put(join(sourceDir, "SKILL.md"), doc("x"));
+    const source = fakeSource("claude-code", join(root, "source"), [await skillEntry(sourceDir, "x")]);
+    const appSettings = memorySettings();
+    const importIt = () =>
+      applyItem({ store, source, item: source.entries[0]!.item, choice: "import", homeDir: root, appSettings });
+    const pending = async () => pendingCount(await scanSources({ sources: [source], store, appSettings }));
+    expect(await importIt()).toEqual({ ok: true });
+    await rows(page);
+    expect(await page.remove(appSkill("x"))).toBe(true);
+    expect(await pending()).toBe(0);
+
+    await put(join(sourceDir, "SKILL.md"), doc("x", "바뀜"));
+    putEntry(source, await skillEntry(sourceDir, "x"));
+    expect(await pending()).toBe(1);
+    expect(await importIt()).toEqual({ ok: true });
+    expect(await rows(page)).toMatchObject([{ name: "x", description: "바뀜", enabled: true }]);
   });
 
   it("휴지통으로 옮기지 못하면 false이고 기록을 바꾸지 않는다", async () => {
