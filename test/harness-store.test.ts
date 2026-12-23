@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -69,6 +69,14 @@ describe("writeFileAtomic", () => {
     await mkdir(join(dir, "target"), { recursive: true });
     await expect(writeFileAtomic(join(dir, "target"), "x")).rejects.toThrow();
     expect(await readdir(dir)).toEqual(["target"]);
+  });
+});
+
+describe("writeFileAtomic 권한", () => {
+  it("mode를 넘기면 umask와 상관없이 그 권한으로 쓴다", async () => {
+    const file = join(configDir, "run.sh");
+    await writeFileAtomic(file, "echo hi", 0o777);
+    expect((await stat(file)).mode & 0o777).toBe(0o777);
   });
 });
 

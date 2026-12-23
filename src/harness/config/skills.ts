@@ -1,7 +1,8 @@
 /** 스킬 찾기와 시스템 append의 스킬 목록 (spec 2 3절) */
 import { readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { readTextOrWarn, type Warn } from "./rulebook.js";
+import { parseSkillDocument, skillNameOf } from "./skillDocument.js";
 
 export interface SkillInfo {
   name: string;
@@ -24,50 +25,6 @@ export interface DiscoverSkillsOptions {
 }
 
 export const SKILL_FILE = "SKILL.md";
-
-interface SkillDocument {
-  /** 앞머리 키와 값 */
-  fields: Record<string, string>;
-  /** 앞머리를 뺀 본문 */
-  body: string;
-}
-
-function unquote(value: string): string {
-  const trimmed = value.trim();
-  if (trimmed.length >= 2 && (trimmed[0] === '"' || trimmed[0] === "'") && trimmed.at(-1) === trimmed[0]) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-/** YAML 블록 표시(`>`·`|`, 뒤에 `-`·`+`)면 다음 들여 쓴 줄들을 공백으로 이어 값으로 쓴다 */
-const BLOCK_SCALAR = /^[>|][-+]?$/;
-
-/** `---` 사이 앞머리의 `키: 값` 줄을 읽는다. 앞머리가 없으면 전체가 본문이다 */
-export function parseSkillDocument(text: string): SkillDocument {
-  const lines = text.split("\n");
-  if (lines[0]?.trim() !== "---") return { fields: {}, body: text };
-  const end = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
-  if (end === -1) return { fields: {}, body: text };
-
-  const fields: Record<string, string> = {};
-  for (let index = 1; index < end; index += 1) {
-    const match = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(lines[index] ?? "");
-    if (!match) continue;
-    const key = match[1] ?? "";
-    let value = match[2] ?? "";
-    if (BLOCK_SCALAR.test(value.trim())) {
-      const parts: string[] = [];
-      while (index + 1 < end && /^\s+\S/.test(lines[index + 1] ?? "")) {
-        index += 1;
-        parts.push((lines[index] ?? "").trim());
-      }
-      value = parts.join(" ");
-    }
-    fields[key] = unquote(value);
-  }
-  return { fields, body: lines.slice(end + 1).join("\n") };
-}
 
 /** 스킬 폴더 후보(이름순). 심볼릭 링크는 따라가 폴더일 때만 넣고, 깨진 링크는 경고한다 */
 async function subdirectories(dir: string, onWarning?: Warn): Promise<string[]> {
@@ -94,32 +51,36 @@ async function subdirectories(dir: string, onWarning?: Warn): Promise<string[]> 
   return names.sort();
 }
 
-/** 폴더 안 `<이름>/SKILL.md`를 찾는다. 앞 출처가 이기고 진 것은 경고한다 */
-export async function discoverSkills(dirs: SkillDir[], options: DiscoverSkillsOptions = {}): Promise<SkillInfo[]> {
-  const skills: SkillInfo[] = [];
-  const byName = new Map<string, SkillInfo>();
+/** 스킬 폴더 하나를 읽는다. `SKILL.md`가 없거나 읽지 못하면 undefined */
+export async function readSkill(dir: string, origin: string, onWarning?: Warn): Promise<SkillInfo | undefined> {
+  const text = await readTextOrWarn(join(dir, SKILL_FILE), onWarning);
+  if (text === undefined) return undefined;
+  const description = parseSkillDocument(text).fields.description ?? "";
+  return { name: skillNameOf(text, basename(dir)), description, dir, origin };
+}
+
+/** 폴더들의 `<이름>/SKILL.md`를 읽는 순서대로 모두 낸다(이름이 겹치거나 끈 것도). 관리 창 목록과 `discoverSkills`가 함께 쓴다 */
+export async function* readSkills(dirs: SkillDir[], onWarning?: Warn): AsyncGenerator<SkillInfo> {
   for (const { dir, origin } of dirs) {
-    for (const folder of await subdirectories(dir, options.onWarning)) {
-      const skillDir = join(dir, folder);
-      const text = await readTextOrWarn(join(skillDir, SKILL_FILE), options.onWarning);
-      if (text === undefined) continue;
-      const { fields } = parseSkillDocument(text);
-      const skill: SkillInfo = {
-        name: fields.name !== undefined && fields.name !== "" ? fields.name : folder,
-        description: fields.description ?? "",
-        dir: skillDir,
-        origin,
-      };
-      if (options.isDisabled?.(skill)) continue;
-      if (byName.has(skill.name)) {
-        options.onWarning?.(`스킬 "${skill.name}"가 겹쳐 ${origin} 쪽(${skillDir})은 쓰지 않습니다`);
-        continue;
-      }
-      byName.set(skill.name, skill);
-      skills.push(skill);
+    for (const folder of await subdirectories(dir, onWarning)) {
+      const skill = await readSkill(join(dir, folder), origin, onWarning);
+      if (skill !== undefined) yield skill;
     }
   }
-  return skills;
+}
+
+/** 대화가 쓰는 스킬을 찾는다. 끈 것은 빼고, 이름이 겹치면 앞 출처가 이기고 진 것은 경고한다 */
+export async function discoverSkills(dirs: SkillDir[], options: DiscoverSkillsOptions = {}): Promise<SkillInfo[]> {
+  const byName = new Map<string, SkillInfo>();
+  for await (const skill of readSkills(dirs, options.onWarning)) {
+    if (options.isDisabled?.(skill)) continue;
+    if (byName.has(skill.name)) {
+      options.onWarning?.(`스킬 "${skill.name}"가 겹쳐 ${skill.origin} 쪽(${skill.dir})은 쓰지 않습니다`);
+      continue;
+    }
+    byName.set(skill.name, skill);
+  }
+  return [...byName.values()];
 }
 
 /** 시스템 append에 넣을 스킬 목록 문단. 스킬이 없으면 빈 문자열 */

@@ -56,7 +56,7 @@ export interface ResolvedHarnessConfig {
 type Warn = (message: string) => void;
 
 /** 복사본이 있는 켜진 플러그인 */
-interface VendoredPlugin {
+export interface VendoredPlugin {
   name: string;
   root: string;
   dataDir: string;
@@ -74,7 +74,7 @@ interface DisabledItems {
 }
 
 /** 사용자가 직접 만든 항목의 기록 출처(spec 2절) */
-const USER_RECORD_SOURCE = "app";
+export const USER_RECORD_SOURCE = "app";
 
 /** 가져온 훅 그룹(`name` 있음)의 끄기 출처 */
 const IMPORTED_HOOK_ORIGIN = "import";
@@ -98,7 +98,7 @@ function disabledKey(origin: string, name: string): string {
 }
 
 /** 기록 이름 → (출처, 이름). 출처는 `app` 또는 `plugin:<플러그인>`(스킬 출처 표기와 같음) */
-function recordOrigin(recordName: string): { origin: string; name: string } {
+export function recordOrigin(recordName: string): { origin: string; name: string } {
   if (recordName.startsWith(PLUGIN_ITEM_PREFIX)) {
     const rest = recordName.slice(PLUGIN_ITEM_PREFIX.length);
     const colon = rest.indexOf(":");
@@ -169,6 +169,15 @@ function disabledItems(records: SourceRecord[]): DisabledItems {
   return items;
 }
 
+/** 끄기를 맞추는 스킬의 (출처, 이름) */
+export type SkillRef = Pick<SkillInfo, "origin" | "name">;
+
+/** 기록으로 스킬이 꺼져 있는지 보는 함수. 구성 해석과 관리 창 스킬 화면이 함께 쓴다 */
+export function skillDisabledBy(records: SourceRecord[]): (skill: SkillRef) => boolean {
+  const disabled = disabledItems(records);
+  return (skill) => disabled.skill.has(disabledKey(skill.origin, skill.name));
+}
+
 async function isDirectory(path: string): Promise<boolean> {
   try {
     return (await stat(path)).isDirectory();
@@ -177,7 +186,8 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-async function vendoredPlugins(
+/** 켜진 플러그인 중 복사본이 있는 것(기록 순서). 관리 창 스킬 화면도 쓴다 */
+export async function vendoredPlugins(
   store: HarnessStore,
   records: SourceRecord[],
   onWarning: Warn,
@@ -329,6 +339,19 @@ function addHookGroups(
 
 /** 신뢰한 프로젝트에서 읽는 스킬 폴더(프로젝트 루트 기준, 읽는 순서) */
 const PROJECT_SKILL_DIRS = [join(".agents", "skills"), join(".claude", "skills")];
+/**
+ * 대화가 스킬을 읽는 폴더(읽는 순서): 앱 → 플러그인 복사본 → 신뢰한 프로젝트. 신뢰하지 않거나 프로젝트가 없으면
+ * `trustedRoot`를 넘기지 않는다. 구성 해석과 관리 창 스킬 화면이 함께 쓴다
+ */
+export function skillDirsOf(appSkillsDir: string, plugins: VendoredPlugin[], trustedRoot?: string): SkillDir[] {
+  const projectDirs = trustedRoot === undefined ? [] : PROJECT_SKILL_DIRS.map((dir) => join(trustedRoot, dir));
+  return [
+    { dir: appSkillsDir, origin: "app" },
+    ...plugins.map((plugin) => ({ dir: join(plugin.root, "skills"), origin: `plugin:${plugin.name}` })),
+    ...projectDirs.map((dir) => ({ dir, origin: "project" })),
+  ];
+}
+
 /** 신뢰한 프로젝트에서 읽는 MCP 파일 */
 const PROJECT_MCP_FILE = ".mcp.json";
 /** 신뢰한 프로젝트에서 훅·권한 규칙을 읽는 설정 파일(읽는 순서) */
@@ -405,16 +428,9 @@ export async function resolveHarnessConfig(params: ResolveHarnessConfigParams): 
   });
 
   // 스킬: 앱 → 플러그인 → (신뢰) 프로젝트
-  const skillDirs: SkillDir[] = [
-    { dir: store.paths.skillsDir, origin: "app" },
-    ...plugins.map((plugin) => ({ dir: join(plugin.root, "skills"), origin: `plugin:${plugin.name}` })),
-  ];
-  if (trusted) {
-    skillDirs.push(...PROJECT_SKILL_DIRS.map((dir) => ({ dir: join(projectRoot, dir), origin: "project" })));
-  }
-  const skills = await discoverSkills(skillDirs, {
+  const skills = await discoverSkills(skillDirsOf(store.paths.skillsDir, plugins, trusted ? projectRoot : undefined), {
     onWarning,
-    isDisabled: (skill) => disabled.skill.has(disabledKey(skill.origin, skill.name)),
+    isDisabled: skillDisabledBy(records),
   });
 
   // 프로젝트 쪽 설정 파일은 신뢰한 프로젝트에서만 읽는다

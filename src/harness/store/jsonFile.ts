@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 
 export interface Validated<T> {
@@ -55,12 +55,14 @@ function unreadable(path: string, reason: string): string {
   return `${basename(path)}을 읽지 못해 비어 있는 것으로 봅니다: ${reason}`;
 }
 
-/** `<path>.tmp-<임의 8자>`에 쓴 뒤 rename한다. 실패하면 tmp를 지우고 던진다. */
-export async function writeFileAtomic(path: string, content: string | Uint8Array): Promise<void> {
+/** `<path>.tmp-<임의 8자>`에 쓴 뒤 rename한다. 실패하면 tmp를 지우고 던진다. `mode`는 새 파일의 권한 비트(없으면 기본값) */
+export async function writeFileAtomic(path: string, content: string | Uint8Array, mode?: number): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.tmp-${randomBytes(4).toString("hex")}`;
   try {
     await writeFile(tmp, content, "utf8");
+    // rename하면 원래 파일의 권한이 사라지므로 부르는 쪽이 지킬 값을 넘긴다(umask와 상관없게 chmod로)
+    if (mode !== undefined) await chmod(tmp, mode);
     await rename(tmp, path);
   } catch (error) {
     await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
