@@ -122,7 +122,6 @@ const CARRY_CANCEL_FAILED_MESSAGE = "이어가기를 멈추지 못했습니다";
 const RELOAD_GAVE_UP_MESSAGE = "화면이 계속 멈춰 다시 불러오지 않았어요. 창을 닫았다가 다시 열어 주세요";
 const personaBusyMessage = (persona: string): string => `인격 ${persona}은(는) 이 창에서 대화 중이에요`;
 
-
 interface EntryBase {
   window: BrowserWindow;
   /** 화면이 ready()를 불러 메시지를 받을 수 있음 */

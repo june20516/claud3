@@ -339,6 +339,7 @@ function addHookGroups(
 
 /** 신뢰한 프로젝트에서 읽는 스킬 폴더(프로젝트 루트 기준, 읽는 순서) */
 const PROJECT_SKILL_DIRS = [join(".agents", "skills"), join(".claude", "skills")];
+
 /**
  * 대화가 스킬을 읽는 폴더(읽는 순서): 앱 → 플러그인 복사본 → 신뢰한 프로젝트. 신뢰하지 않거나 프로젝트가 없으면
  * `trustedRoot`를 넘기지 않는다. 구성 해석과 관리 창 스킬 화면이 함께 쓴다
