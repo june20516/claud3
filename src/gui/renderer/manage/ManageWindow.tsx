@@ -7,9 +7,10 @@ import { CostPage } from "./CostPage.js";
 import { GeneralPage } from "./GeneralPage.js";
 import { KeysPage } from "./KeysPage.js";
 import { PlaceholderPage } from "./PlaceholderPage.js";
-import { RulebookPage, type SaveForLeave } from "./RulebookPage.js";
+import { RulebookPage } from "./RulebookPage.js";
 import { ShortcutsPage } from "./ShortcutsPage.js";
 import { Sidebar, sectionLabel } from "./Sidebar.js";
+import type { SaveForLeave } from "./useTextEditor.js";
 
 /** 관리 창(spec 3c-1): 사이드바 + 고른 화면. 상태는 main이 `manage:state`로 보낸다 */
 export function ManageWindow({ api }: { api: AppApi }) {
