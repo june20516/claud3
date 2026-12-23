@@ -38,8 +38,8 @@ export interface TextEditorOptions {
 
 /**
  * 글 파일 하나의 읽기·버전 확인 저장·충돌·⌘S(룰북과 스킬이 함께 쓴다). 다른 파일로 바꿀 때는 부품을 `key`로 새로
- * 만든다: 사라진 편집기로 늦게 온 응답은
- * 글·상태에 반영하지 않으므로 다른 파일을 바꾸지 않는다(저장했다는 것만 `onSaved`로 알린다)
+ * 만든다: 사라진 편집기로 늦게 온 응답은 글·상태에 반영하지 않으므로 다른 파일을 바꾸지 않는다(저장했다는 것만
+ * `onSaved`로 알린다)
  */
 export function useTextEditor(options: TextEditorOptions) {
   const { read, write, shortcuts, readOnly, onDirtyChange, registerSave, onSaved } = options;
