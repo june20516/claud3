@@ -188,7 +188,7 @@ async function isDirectory(path: string): Promise<boolean> {
 
 /** 켜진 플러그인 중 복사본이 있는 것(기록 순서). 관리 창 스킬 화면도 쓴다 */
 export async function vendoredPlugins(
-  store: HarnessStore,
+  store: Pick<HarnessStore, "paths">,
   records: SourceRecord[],
   onWarning: Warn,
 ): Promise<VendoredPlugin[]> {

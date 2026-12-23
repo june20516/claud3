@@ -320,17 +320,19 @@ export type ShortcutResult =
   | { conflict: ShortcutAction }
   | { reject: "reserved" | "needsModifier" | "invalid" };
 
-/** 룰북 저장 크기 상한(UTF-8 바이트). 화면과 main이 함께 쓴다 */
-export const RULEBOOK_MAX_BYTES = 1024 * 1024;
+/** 관리 창에서 고치는 글 파일(룰북·스킬)의 크기 상한(UTF-8 바이트). 화면과 main이 함께 쓴다 */
+export const TEXT_FILE_MAX_BYTES = 1024 * 1024;
+export const RULEBOOK_MAX_BYTES = TEXT_FILE_MAX_BYTES;
 
 /** 전역 룰북 읽기. version은 내용의 sha256(파일이 없으면 빈 글의 것). 읽지 못하면 오류 코드 */
 export type RulebookDoc = { text: string; version: string } | { error: "read" };
 
 /**
- * 전역 룰북 저장 결과. conflict는 지금 디스크가 바탕 version과 다름, tooLarge는 상한을 넘어 저장하지 않음,
+ * 글 파일(룰북·스킬) 저장 결과. conflict는 지금 디스크가 바탕 version과 다름, tooLarge는 상한을 넘어 저장하지 않음,
  * write는 쓰기 실패
  */
-export type RulebookSaveResult = { ok: true; version: string } | { ok: false; reason: "conflict" | "tooLarge" | "write" };
+export type TextSaveResult = { ok: true; version: string } | { ok: false; reason: "conflict" | "tooLarge" | "write" };
+export type RulebookSaveResult = TextSaveResult;
 
 /** 대화가 읽는 룰북 파일 한 줄 */
 export interface RulebookFile {
@@ -346,6 +348,55 @@ export interface RulebookFile {
 export type RulebookFiles =
   | { projects: { path: string; label: string }[]; selected?: string; files: RulebookFile[] }
   | { error: "read" };
+
+/** 스킬 목록 한 줄 */
+export interface SkillRow {
+  /** 스킬 폴더 절대 경로 */
+  id: string;
+  name: string;
+  description: string;
+  origin: "app" | "plugin" | "project";
+  /** origin이 plugin일 때 플러그인 이름 */
+  plugin?: string;
+  enabled: boolean;
+  /** 켜져 있지만 앞 출처의 같은 이름이 이겨 쓰이지 않는다 */
+  shadowed: boolean;
+}
+
+/** 스킬 목록(대화가 읽는 순서). 최근 프로젝트가 없으면 selected·projectTrusted가 없다 */
+export type SkillList =
+  | { projects: { path: string; label: string }[]; selected?: string; projectTrusted?: boolean; skills: SkillRow[] }
+  | { error: "read" };
+
+/** 스킬 폴더의 파일 상대 경로(`SKILL.md`가 맨 앞)와 다 보이지 못한 수 */
+export interface SkillFileList {
+  files: string[];
+  more: number;
+}
+
+/** 스킬 파일 읽기. binary는 UTF-8 글이 아님, tooLarge는 상한을 넘음 */
+export type SkillFileDoc = { text: string; version: string } | { error: "read" | "binary" | "tooLarge" };
+
+export type SkillCreateResult = { ok: true; id: string } | { ok: false; reason: "invalid" | "exists" | "write" };
+
+export const SKILL_NAME_MAX = 64;
+export const SKILL_DESCRIPTION_MAX = 1024;
+const SKILL_NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/** 새 스킬 이름: 소문자·숫자·하이픈(폴더 이름이 된다) */
+export function isSkillName(name: string): boolean {
+  return name.length <= SKILL_NAME_MAX && SKILL_NAME_PATTERN.test(name);
+}
+
+/** 줄바꿈은 공백으로 바꾸고 앞뒤 공백을 자른다 */
+export function normalizeSkillDescription(text: string): string {
+  return text.replace(/\s*[\r\n]+\s*/g, " ").trim();
+}
+
+/** 다듬은(`normalizeSkillDescription`) 설명이 비지 않고 상한 안인지 */
+export function isSkillDescription(description: string): boolean {
+  return description !== "" && [...description].length <= SKILL_DESCRIPTION_MAX;
+}
 
 export type SettingsResult = { ok: true } | { ok: false; reason: "configBroken" | "keychain" | "invalid" };
 
@@ -467,6 +518,20 @@ export interface AppApi {
   rulebookFiles(projectPath?: string): Promise<RulebookFiles>;
   /** 마지막 rulebookFiles 결과에 든 `.md` 경로만 기본 앱으로 연다. 열었으면 true */
   openRulebookFile(path: string): Promise<boolean>;
+  /** projectPath는 최근 프로젝트 목록에 든 것만, 아니면(없으면) 가장 최근. 아래 호출의 id는 마지막 결과에 든 것(과 새로 만든 것)만 받는다 */
+  skillList(projectPath?: string): Promise<SkillList>;
+  skillFiles(id: string): Promise<SkillFileList | { error: "read" }>;
+  /** file은 `skillFiles`가 주는 상대 경로 */
+  readSkillFile(id: string, file: string): Promise<SkillFileDoc>;
+  /** 앱 스킬만. baseVersion·force는 `saveRulebook`과 같다 */
+  saveSkillFile(id: string, file: string, text: string, baseVersion: string, force: boolean): Promise<TextSaveResult>;
+  /** 앱·플러그인 스킬만. 저장했으면 true */
+  setSkillEnabled(id: string, enabled: boolean): Promise<boolean>;
+  createSkill(name: string, description: string): Promise<SkillCreateResult>;
+  /** 앱 스킬만. 폴더째 휴지통으로 옮겼으면 true */
+  deleteSkill(id: string): Promise<boolean>;
+  /** Finder에서 스킬 폴더 위치만 보인다 */
+  revealSkill(id: string): Promise<boolean>;
   /** 저장 안 한 편집이 있는지. 참이면 main이 창 닫기·앱 종료를 막고 `manage:closeRequested`를 보낸다 */
   setManageDirty(dirty: boolean): Promise<void>;
   /** 편집을 저장하거나 버린 뒤 관리 창을 닫는다(종료 중에 막았으면 종료를 이어 간다) */
@@ -490,6 +555,8 @@ export const INVOKE_CHANNELS = [
   "setPrice", "resetPrices", "syncCost", "listAppKeys", "setAppKeyId", "setShortcut", "forceShortcut",
   "resetShortcuts", "setRecordingShortcut",
   "readRulebook", "saveRulebook", "rulebookFiles", "openRulebookFile", "setManageDirty", "closeManage",
+  "skillList", "skillFiles", "readSkillFile", "saveSkillFile", "setSkillEnabled", "createSkill", "deleteSkill",
+  "revealSkill",
 ] as const satisfies readonly InvokeName[];
 
 /** invoke 채널 이름은 `app:<메서드 이름>` */

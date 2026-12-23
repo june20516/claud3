@@ -59,6 +59,7 @@ import { createManageCloseGuard } from "./manageClose.js";
 import { manageOnly } from "./manageOnly.js";
 import { createManageRuntime, createMenuSettings, syncStateOf } from "./manageWiring.js";
 import { createRulebookPage } from "./rulebookPage.js";
+import { createSkillsPage } from "./skillsPage.js";
 import { uiSettings, type UiSettings } from "./uiSettings.js";
 import { createFileAccess, type FileAccess } from "./fileAccess.js";
 import { CONTENT_SECURITY_POLICY } from "./csp.js";
@@ -85,6 +86,11 @@ import {
   parsePriceArgs,
   parseRecordingArg,
   parseSaveRulebookArgs,
+  parseCreateSkillArgs,
+  parseReadSkillFileArgs,
+  parseSaveSkillFileArgs,
+  parseSetSkillEnabledArgs,
+  parseSkillIdArg,
   parseSendArgs,
   parseShortcutArgs,
   parseStringArg,
@@ -203,16 +209,30 @@ const {
 });
 
 /**
- * 관리 창 › 룰북(spec 3c-2a). 공용 기능이 없어도(시작 오류 화면) 돌게 저장소를 따로 만든다(잠금은 파일이라 공용 기능의
- * 저장소와 함께 써도 된다)
+ * 관리 창 › 하네스 화면(룰북·스킬)의 저장소. 공용 기능이 없어도(시작 오류 화면) 돌게 따로 만든다(잠금은 파일이라
+ * 공용 기능의 저장소와 함께 써도 된다)
  */
+const manageHarnessStore = createHarnessStore({ configDir: configRoot, onWarning: warn });
+const recentProjectPaths = async (): Promise<string[]> =>
+  (await appStateStore.read()).recentProjects.map((project) => project.path);
+
+/** 관리 창 › 룰북(spec 3c-2a) */
 const rulebookPage = createRulebookPage({
-  store: createHarnessStore({ configDir: configRoot, onWarning: warn }),
+  store: manageHarnessStore,
   rulebookNames: () => appConfig.read().rulebookNames ?? DEFAULT_RULEBOOK_NAMES,
-  recentProjects: async () => (await appStateStore.read()).recentProjects.map((project) => project.path),
+  recentProjects: recentProjectPaths,
   homeDir: homedir(),
   shell,
   onWarning: warn,
+});
+
+/** 관리 창 › 스킬(spec 3c-2b). 켜고 끌 때마다 목록을 다시 읽으므로 같은 경고는 한 번만 낸다 */
+const skillsPage = createSkillsPage({
+  store: manageHarnessStore,
+  recentProjects: recentProjectPaths,
+  showItemInFolder: (path) => shell.showItemInFolder(path),
+  trashItem: (path) => shell.trashItem(path),
+  onWarning: createOnceWarning(warn),
 });
 
 /** 관리 창의 저장 안 한 편집: 닫기·종료를 막고 화면에 묻는다 */
@@ -1147,6 +1167,42 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   openRulebookFile: (entry, args) => {
     manageOnly(entry, "openRulebookFile");
     return rulebookPage.open(required(parsePathArg(args), "openRulebookFile"));
+  },
+  skillList: (entry, args) => {
+    manageOnly(entry, "skillList");
+    return skillsPage.list(required(parseOpenProjectArgs(args), "skillList").path);
+  },
+  skillFiles: (entry, args) => {
+    manageOnly(entry, "skillFiles");
+    return skillsPage.files(required(parseSkillIdArg(args), "skillFiles"));
+  },
+  readSkillFile: (entry, args) => {
+    manageOnly(entry, "readSkillFile");
+    const { id, file } = required(parseReadSkillFileArgs(args), "readSkillFile");
+    return skillsPage.readFile(id, file);
+  },
+  saveSkillFile: (entry, args) => {
+    manageOnly(entry, "saveSkillFile");
+    const { id, file, text, baseVersion, force } = required(parseSaveSkillFileArgs(args), "saveSkillFile");
+    return skillsPage.saveFile(id, file, text, baseVersion, force);
+  },
+  setSkillEnabled: (entry, args) => {
+    manageOnly(entry, "setSkillEnabled");
+    const { id, enabled } = required(parseSetSkillEnabledArgs(args), "setSkillEnabled");
+    return skillsPage.setEnabled(id, enabled);
+  },
+  createSkill: (entry, args) => {
+    manageOnly(entry, "createSkill");
+    const { name, description } = required(parseCreateSkillArgs(args), "createSkill");
+    return skillsPage.create(name, description);
+  },
+  deleteSkill: (entry, args) => {
+    manageOnly(entry, "deleteSkill");
+    return skillsPage.remove(required(parseSkillIdArg(args), "deleteSkill"));
+  },
+  revealSkill: (entry, args) => {
+    manageOnly(entry, "revealSkill");
+    return skillsPage.reveal(required(parseSkillIdArg(args), "revealSkill"));
   },
   setManageDirty: (entry, args) => {
     manageOnly(entry, "setManageDirty");

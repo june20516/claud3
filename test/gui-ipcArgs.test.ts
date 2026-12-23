@@ -15,6 +15,11 @@ import {
   parseAppKeyIdArg,
   parseRecordingArg,
   parseSaveRulebookArgs,
+  parseCreateSkillArgs,
+  parseReadSkillFileArgs,
+  parseSaveSkillFileArgs,
+  parseSetSkillEnabledArgs,
+  parseSkillIdArg,
   parseModeArgs,
   parseNewConversationArgs,
   parseOpenProjectArgs,
@@ -253,6 +258,25 @@ describe("IPC 인자 좁히기", () => {
     expect(parseSaveRulebookArgs(["x", "v1", false])).toBeUndefined();
     expect(parseSaveRulebookArgs(["x", version, "true"])).toBeUndefined();
     expect(parseSaveRulebookArgs(["x", version])).toBeUndefined();
+  });
+
+  it("스킬 호출: id는 절대 경로, 파일은 비지 않은 글", () => {
+    const version = "a".repeat(64);
+    expect(parseSkillIdArg(["/s/x"])).toBe("/s/x");
+    expect(parseSkillIdArg(["s/x"])).toBeUndefined();
+    expect(parseSkillIdArg([1])).toBeUndefined();
+    expect(parseReadSkillFileArgs(["/s/x", "a.md"])).toEqual({ id: "/s/x", file: "a.md" });
+    expect(parseReadSkillFileArgs(["/s/x", ""])).toBeUndefined();
+    expect(parseReadSkillFileArgs(["x", "a.md"])).toBeUndefined();
+    expect(parseSaveSkillFileArgs(["/s/x", "a.md", "글", version, false])).toEqual({
+      id: "/s/x", file: "a.md", text: "글", baseVersion: version, force: false,
+    });
+    expect(parseSaveSkillFileArgs(["/s/x", "a.md", "글", "v1", false])).toBeUndefined();
+    expect(parseSaveSkillFileArgs(["/s/x", "", "글", version, false])).toBeUndefined();
+    expect(parseSetSkillEnabledArgs(["/s/x", true])).toEqual({ id: "/s/x", enabled: true });
+    expect(parseSetSkillEnabledArgs(["/s/x", "true"])).toBeUndefined();
+    expect(parseCreateSkillArgs(["x", "설명"])).toEqual({ name: "x", description: "설명" });
+    expect(parseCreateSkillArgs(["x"])).toBeUndefined();
   });
 
   it("parseManageSection: 관리 창의 화면 이름만", () => {
