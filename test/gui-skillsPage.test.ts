@@ -369,6 +369,7 @@ describe("만들기", () => {
   it.each([
     ["", "설명"], ["Review", "설명"], ["a--b", "설명"], ["-a", "설명"], ["../x", "설명"], ["a".repeat(65), "설명"],
     ["ok", " \n "], ["ok", "가".repeat(1025)],
+    ["ok", "---"], ["ok", "\n --- \n"],
   ])("이름 %j·설명 규칙에 맞지 않으면 invalid", async (name, description) => {
     expect(await setup().page.create(name, description)).toEqual({ ok: false, reason: "invalid" });
   });

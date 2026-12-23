@@ -376,7 +376,13 @@ describe("새 스킬", () => {
     await click(createButton());
     expect(create).not.toHaveBeenCalled();
     expect(within(sheet()).getByText(t("skillNameInvalid"))).toBeTruthy();
+    await fill("good", " ---\n");
+    await click(createButton());
+    expect(create).not.toHaveBeenCalled();
+    expect(within(sheet()).getByText(t("skillDescriptionInvalid"))).toBeTruthy();
+    expect(within(sheet()).queryByText(t("skillNameInvalid"))).toBeNull();
     await fill("good", "설명");
+    expect(within(sheet()).queryByText(t("skillDescriptionInvalid"))).toBeNull();
     expect(within(sheet()).queryByText(t("skillNameInvalid"))).toBeNull();
     await click(createButton());
     expect(within(sheet()).getByText(t("skillExists"))).toBeTruthy();

@@ -393,9 +393,9 @@ export function normalizeSkillDescription(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, " ").trim();
 }
 
-/** 다듬은(`normalizeSkillDescription`) 설명이 비지 않고 상한 안인지 */
+/** 다듬은(`normalizeSkillDescription`) 설명이 비지 않고 상한 안인지. `---`는 `SKILL.md` 앞머리를 끝내므로 받지 않는다 */
 export function isSkillDescription(description: string): boolean {
-  return description !== "" && [...description].length <= SKILL_DESCRIPTION_MAX;
+  return description !== "" && description !== "---" && [...description].length <= SKILL_DESCRIPTION_MAX;
 }
 
 export type SettingsResult = { ok: true } | { ok: false; reason: "configBroken" | "keychain" | "invalid" };

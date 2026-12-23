@@ -11,13 +11,11 @@ import {
 } from "../../shared/ipc.js";
 import { t, type MessageKey } from "../messages.js";
 
-type FailReason = Extract<SkillCreateResult, { ok: false }>["reason"];
-
-const FAIL_TEXT: Record<FailReason, MessageKey> = {
-  invalid: "skillNameInvalid",
-  exists: "skillExists",
-  write: "manageFailed",
-};
+/** main과 같은 판정으로 어느 칸이 틀렸는지 고른다. 맞으면 undefined */
+function inputError(name: string, description: string): MessageKey | undefined {
+  if (!isSkillName(name)) return "skillNameInvalid";
+  return isSkillDescription(description) ? undefined : "skillDescriptionInvalid";
+}
 
 export interface NewSkillSheetProps {
   api: AppApi;
@@ -30,21 +28,20 @@ export function NewSkillSheet({ api, onCreated, onClose }: NewSkillSheetProps) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<FailReason | undefined>(undefined);
+  const [failure, setFailure] = useState<MessageKey | undefined>(undefined);
   const nameRef = useRef<HTMLInputElement>(null);
   useEffect(() => { nameRef.current?.focus(); }, []);
 
-  const filled = name !== "" && isSkillDescription(normalizeSkillDescription(description));
+  const normalized = normalizeSkillDescription(description);
+  const filled = name !== "" && normalized !== "";
 
   const create = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (busy || !filled) return;
-    if (!isSkillName(name)) {
-      setFailure("invalid");
-      return;
-    }
+    const invalid = inputError(name, normalized);
+    setFailure(invalid);
+    if (invalid !== undefined) return;
     setBusy(true);
-    setFailure(undefined);
     let result: SkillCreateResult;
     try {
       result = await api.createSkill(name, description);
@@ -53,7 +50,7 @@ export function NewSkillSheet({ api, onCreated, onClose }: NewSkillSheetProps) {
     }
     setBusy(false);
     if (result.ok) onCreated(result.id, name);
-    else setFailure(result.reason);
+    else setFailure(result.reason === "exists" ? "skillExists" : "manageFailed");
   };
 
   return (
@@ -69,9 +66,9 @@ export function NewSkillSheet({ api, onCreated, onClose }: NewSkillSheetProps) {
         <label className="manage-field">
           {t("skillDescription")}
           <textarea rows={3} value={description} maxLength={SKILL_DESCRIPTION_MAX} placeholder={t("skillDescriptionHint")}
-            onChange={(event) => setDescription(event.target.value)} />
+            onChange={(event) => { setDescription(event.target.value); setFailure(undefined); }} />
         </label>
-        {failure !== undefined && <p className="manage-error" role="status">{t(FAIL_TEXT[failure])}</p>}
+        {failure !== undefined && <p className="manage-error" role="status">{t(failure)}</p>}
         <div className="sheet-actions">
           <button type="submit" className="primary" disabled={busy || !filled}>{t("skillCreate")}</button>
           <button type="button" disabled={busy} onClick={onClose}>{t("manageCancel")}</button>
