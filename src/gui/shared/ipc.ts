@@ -540,7 +540,7 @@ export interface AppApi {
   pathForFile(file: File): string;
 }
 
-type InvokeName = keyof Omit<AppApi, "on" | "pathForFile">;
+export type InvokeName = keyof Omit<AppApi, "on" | "pathForFile">;
 
 /** invoke로 부르는 메서드 이름 전부(타입으로 `AppApi`와 어긋나면 컴파일 오류) */
 export const INVOKE_CHANNELS = [

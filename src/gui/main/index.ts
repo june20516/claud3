@@ -39,6 +39,7 @@ import {
   INVOKE_CHANNELS,
   invokeChannel,
   MAIN_CHANNEL,
+  type InvokeName,
   type MainToRenderer,
   type ManageSection,
   type PersonaCard,
@@ -56,7 +57,7 @@ import { createConversationHost, type ConversationHost } from "./conversationHos
 import { createCostReader, dayKey } from "./costSummary.js";
 import { createConfirmedReader } from "./costSync.js";
 import { createManageCloseGuard } from "./manageClose.js";
-import { manageOnly } from "./manageOnly.js";
+import { assertCallAllowed } from "./manageOnly.js";
 import { createManageRuntime, createMenuSettings, syncStateOf } from "./manageWiring.js";
 import { createRulebookPage } from "./rulebookPage.js";
 import { createSkillsPage } from "./skillsPage.js";
@@ -121,7 +122,6 @@ const CARRY_CANCEL_FAILED_MESSAGE = "이어가기를 멈추지 못했습니다";
 const RELOAD_GAVE_UP_MESSAGE = "화면이 계속 멈춰 다시 불러오지 않았어요. 창을 닫았다가 다시 열어 주세요";
 const personaBusyMessage = (persona: string): string => `인격 ${persona}은(는) 이 창에서 대화 중이에요`;
 
-type InvokeName = (typeof INVOKE_CHANNELS)[number];
 
 interface EntryBase {
   window: BrowserWindow;
@@ -1149,69 +1149,37 @@ const handlers: Record<InvokeName, (entry: Entry, args: unknown[]) => unknown> =
   setRecordingShortcut: (entry, args) => {
     const on = required(parseRecordingArg(args), "setRecordingShortcut");
     // 관리 창에서 단축키를 기록하는 동안 메뉴 단축키가 먼저 먹지 않게 한다(spec 5.5)
-    if (entry.kind === "manage") entry.window.webContents.setIgnoreMenuShortcuts(on);
+    entry.window.webContents.setIgnoreMenuShortcuts(on);
   },
-  readRulebook: (entry) => {
-    manageOnly(entry, "readRulebook");
-    return rulebookPage.read();
-  },
-  saveRulebook: (entry, args) => {
-    manageOnly(entry, "saveRulebook");
+  readRulebook: () => rulebookPage.read(),
+  saveRulebook: (_entry, args) => {
     const { text, baseVersion, force } = required(parseSaveRulebookArgs(args), "saveRulebook");
     return rulebookPage.save(text, baseVersion, force);
   },
-  rulebookFiles: (entry, args) => {
-    manageOnly(entry, "rulebookFiles");
-    return rulebookPage.files(required(parseOpenProjectArgs(args), "rulebookFiles").path);
-  },
-  openRulebookFile: (entry, args) => {
-    manageOnly(entry, "openRulebookFile");
-    return rulebookPage.open(required(parsePathArg(args), "openRulebookFile"));
-  },
-  skillList: (entry, args) => {
-    manageOnly(entry, "skillList");
-    return skillsPage.list(required(parseOpenProjectArgs(args), "skillList").path);
-  },
-  skillFiles: (entry, args) => {
-    manageOnly(entry, "skillFiles");
-    return skillsPage.files(required(parseSkillIdArg(args), "skillFiles"));
-  },
-  readSkillFile: (entry, args) => {
-    manageOnly(entry, "readSkillFile");
+  rulebookFiles: (_entry, args) => rulebookPage.files(required(parseOpenProjectArgs(args), "rulebookFiles").path),
+  openRulebookFile: (_entry, args) => rulebookPage.open(required(parsePathArg(args), "openRulebookFile")),
+  skillList: (_entry, args) => skillsPage.list(required(parseOpenProjectArgs(args), "skillList").path),
+  skillFiles: (_entry, args) => skillsPage.files(required(parseSkillIdArg(args), "skillFiles")),
+  readSkillFile: (_entry, args) => {
     const { id, file } = required(parseReadSkillFileArgs(args), "readSkillFile");
     return skillsPage.readFile(id, file);
   },
-  saveSkillFile: (entry, args) => {
-    manageOnly(entry, "saveSkillFile");
+  saveSkillFile: (_entry, args) => {
     const { id, file, text, baseVersion, force } = required(parseSaveSkillFileArgs(args), "saveSkillFile");
     return skillsPage.saveFile(id, file, text, baseVersion, force);
   },
-  setSkillEnabled: (entry, args) => {
-    manageOnly(entry, "setSkillEnabled");
+  setSkillEnabled: (_entry, args) => {
     const { id, enabled } = required(parseSetSkillEnabledArgs(args), "setSkillEnabled");
     return skillsPage.setEnabled(id, enabled);
   },
-  createSkill: (entry, args) => {
-    manageOnly(entry, "createSkill");
+  createSkill: (_entry, args) => {
     const { name, description } = required(parseCreateSkillArgs(args), "createSkill");
     return skillsPage.create(name, description);
   },
-  deleteSkill: (entry, args) => {
-    manageOnly(entry, "deleteSkill");
-    return skillsPage.remove(required(parseSkillIdArg(args), "deleteSkill"));
-  },
-  revealSkill: (entry, args) => {
-    manageOnly(entry, "revealSkill");
-    return skillsPage.reveal(required(parseSkillIdArg(args), "revealSkill"));
-  },
-  setManageDirty: (entry, args) => {
-    manageOnly(entry, "setManageDirty");
-    manageClose.setDirty(required(parseRecordingArg(args), "setManageDirty"));
-  },
-  closeManage: (entry) => {
-    manageOnly(entry, "closeManage");
-    manageClose.closeManage();
-  },
+  deleteSkill: (_entry, args) => skillsPage.remove(required(parseSkillIdArg(args), "deleteSkill")),
+  revealSkill: (_entry, args) => skillsPage.reveal(required(parseSkillIdArg(args), "revealSkill")),
+  setManageDirty: (_entry, args) => manageClose.setDirty(required(parseRecordingArg(args), "setManageDirty")),
+  closeManage: () => manageClose.closeManage(),
 };
 
 function registerIpc(): void {
@@ -1219,6 +1187,7 @@ function registerIpc(): void {
     ipcMain.handle(invokeChannel(name), async (event, ...args: unknown[]) => {
       const entry = entryOf(event.sender);
       if (entry === undefined) throw new Error("알 수 없는 창입니다");
+      assertCallAllowed(entry.kind, name);
       return handlers[name](entry, args);
     });
   }
