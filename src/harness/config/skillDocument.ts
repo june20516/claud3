@@ -18,8 +18,9 @@ function unquote(value: string): string {
 /** YAML 블록 표시(`>`·`|`, 뒤에 `-`·`+`)면 다음 들여 쓴 줄들을 공백으로 이어 값으로 쓴다 */
 const BLOCK_SCALAR = /^[>|][-+]?$/;
 
-/** `---` 사이 앞머리의 `키: 값` 줄을 읽는다. 앞머리가 없으면 전체가 본문이다 */
-export function parseSkillDocument(text: string): SkillDocument {
+/** `---` 사이 앞머리의 `키: 값` 줄을 읽는다. 앞머리가 없으면 전체가 본문이다. CRLF는 LF로 바꿔 읽는다 */
+export function parseSkillDocument(source: string): SkillDocument {
+  const text = source.replaceAll("\r\n", "\n");
   const lines = text.split("\n");
   if (lines[0]?.trim() !== "---") return { fields: {}, body: text };
   const end = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
