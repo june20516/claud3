@@ -33,10 +33,14 @@ export function projectSettingsKey(projectRoot: string): string {
   return `${projectKey(projectRoot)}-${hash}`;
 }
 
-/** 룰북 내용의 버전(내용의 sha256). 파일이 없으면 빈 글의 것 */
-export function rulebookVersion(text: string): string {
-  return createHash("sha256").update(text, "utf8").digest("hex");
+/** 글 파일 내용의 버전(내용의 sha256). 글은 UTF-8로 본다 */
+export function contentVersion(content: string | Uint8Array): string {
+  const hash = createHash("sha256");
+  return (typeof content === "string" ? hash.update(content, "utf8") : hash.update(content)).digest("hex");
 }
+
+/** 룰북 내용의 버전. 파일이 없으면 빈 글의 것 */
+export const rulebookVersion: (text: string) => string = contentVersion;
 
 /** 버전 확인 쓰기 결과. 쓰지 않았으면 version은 지금 디스크의 것 */
 export interface RulebookWriteResult {

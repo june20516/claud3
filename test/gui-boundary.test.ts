@@ -16,6 +16,7 @@ const ALLOWED_FILES = [
   "harness/toolSummary.ts",
   "harness/carryOver.ts",
   "harness/guards.ts",
+  "harness/config/skillDocument.ts",
   "harness/record/types.ts",
   "historyFilter.ts",
   "diffModel.ts",

@@ -82,6 +82,8 @@ describe("IPC 계약", () => {
       "setPrice", "resetPrices", "syncCost", "listAppKeys", "setAppKeyId", "setShortcut", "forceShortcut",
       "resetShortcuts", "setRecordingShortcut",
       "readRulebook", "saveRulebook", "rulebookFiles", "openRulebookFile", "setManageDirty", "closeManage",
+      "skillList", "skillFiles", "readSkillFile", "saveSkillFile", "setSkillEnabled", "createSkill", "deleteSkill",
+      "revealSkill",
     ];
     expect([...INVOKE_CHANNELS].sort()).toEqual([...expected].sort());
     expect(new Set(INVOKE_CHANNELS).size).toBe(INVOKE_CHANNELS.length);
@@ -285,6 +287,14 @@ describe("preload", () => {
       openRulebookFile: ["/p/AGENTS.md"],
       setManageDirty: [true],
       closeManage: [],
+      skillList: ["/p"],
+      skillFiles: ["/s/x"],
+      readSkillFile: ["/s/x", "SKILL.md"],
+      saveSkillFile: ["/s/x", "SKILL.md", "글", "v1", false],
+      setSkillEnabled: ["/s/x", false],
+      createSkill: ["x", "설명"],
+      deleteSkill: ["/s/x"],
+      revealSkill: ["/s/x"],
     };
     expect(Object.keys(table).sort()).toEqual([...INVOKE_CHANNELS].sort());
     for (const name of INVOKE_CHANNELS) {

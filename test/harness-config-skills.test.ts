@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { discoverSkills, skillsSection, type SkillInfo } from "../src/harness/config/skills.js";
+import { discoverSkills, readSkills, skillsSection, type SkillInfo } from "../src/harness/config/skills.js";
 import { createUseSkillTool } from "../src/harness/tools.js";
 
 /** root는 chmod 000 파일도 읽으므로 권한 오류 테스트를 건너뛴다 */
@@ -21,6 +21,26 @@ async function put(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, text);
 }
+
+describe("readSkills", () => {
+  it("겹치거나 끈 스킬도 거르지 않고 폴더 순서대로 모두 읽는다", async () => {
+    await put(join(base, "app", "a", "SKILL.md"), "---\nname: same\n---\n");
+    await put(join(base, "app", "b", "SKILL.md"), "---\nname: same\n---\n");
+    await put(join(base, "project", "c", "SKILL.md"), "본문");
+    const found: SkillInfo[] = [];
+    for await (const skill of readSkills([
+      { dir: join(base, "app"), origin: "app" },
+      { dir: join(base, "project"), origin: "project" },
+    ])) {
+      found.push(skill);
+    }
+    expect(found.map((skill) => [skill.name, skill.dir, skill.origin])).toEqual([
+      ["same", join(base, "app", "a"), "app"],
+      ["same", join(base, "app", "b"), "app"],
+      ["c", join(base, "project", "c"), "project"],
+    ]);
+  });
+});
 
 describe("discoverSkills", () => {
   it("SKILL.md 앞머리의 name·description을 읽고, name이 없으면 폴더 이름을 쓴다", async () => {

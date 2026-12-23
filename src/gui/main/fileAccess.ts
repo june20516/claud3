@@ -74,7 +74,7 @@ const MAX_LINK_HOPS = 40;
  * 링크를 모두 푼 경로. 없는 경로면 가장 가까운 있는 부모의 realpath에 나머지를 붙인다.
  * 가리키는 곳이 없는 링크는 링크 대상을 따라간다(부모 기준으로 안쪽이라고 잘못 보지 않게)
  */
-async function realOrNearest(path: string, hops = 0): Promise<string> {
+export async function realOrNearest(path: string, hops = 0): Promise<string> {
   try {
     return await realpath(path);
   } catch (error) {
@@ -106,7 +106,7 @@ function extensionOf(path: string): string | undefined {
  * 보통 파일이면 앞 `limit`바이트까지 읽는다. 파일이 아니면 undefined.
  * FIFO 등은 열면 쓰는 쪽을 기다리며 멈추므로 열기 전에 거르고, 그 사이 바뀌어도 멈추지 않게 O_NONBLOCK으로 연다
  */
-async function readHead(path: string, limit: number): Promise<Buffer | undefined> {
+export async function readHead(path: string, limit: number): Promise<Buffer | undefined> {
   if (!(await stat(path)).isFile()) return undefined;
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {

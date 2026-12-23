@@ -7,9 +7,16 @@ import { CostPage } from "./CostPage.js";
 import { GeneralPage } from "./GeneralPage.js";
 import { KeysPage } from "./KeysPage.js";
 import { PlaceholderPage } from "./PlaceholderPage.js";
-import { RulebookPage, type SaveForLeave } from "./RulebookPage.js";
+import { RulebookPage } from "./RulebookPage.js";
 import { ShortcutsPage } from "./ShortcutsPage.js";
 import { Sidebar, sectionLabel } from "./Sidebar.js";
+import { SkillsPage } from "./SkillsPage.js";
+import type { SaveForLeave } from "./useTextEditor.js";
+
+/** 화면을 만든 항목인지. 나머지는 "준비 중" */
+function isBuilt(section: ManageSection): boolean {
+  return section.startsWith("settings:") || section === "harness:rulebook" || section === "harness:skills";
+}
 
 /** 관리 창(spec 3c-1): 사이드바 + 고른 화면. 상태는 main이 `manage:state`로 보낸다 */
 export function ManageWindow({ api }: { api: AppApi }) {
@@ -113,7 +120,11 @@ export function ManageWindow({ api }: { api: AppApi }) {
         {section === "harness:rulebook" && (
           <RulebookPage api={api} state={state} locked={quitting} onDirtyChange={onDirtyChange} registerSave={registerSave} />
         )}
-        {!section.startsWith("settings:") && section !== "harness:rulebook" && <PlaceholderPage title={sectionLabel(section)} />}
+        {section === "harness:skills" && (
+          <SkillsPage api={api} state={state} locked={quitting} guarded={guarded} onDirtyChange={onDirtyChange}
+            registerSave={registerSave} />
+        )}
+        {!isBuilt(section) && <PlaceholderPage title={sectionLabel(section)} />}
       </main>
       {leave !== undefined && (
         <ChoiceSheet text={t("manageUnsaved")} busy={leaving}

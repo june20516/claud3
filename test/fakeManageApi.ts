@@ -7,7 +7,8 @@ type ManageApi = Pick<
   | "openManage" | "manageState" | "setManageSection" | "saveKey" | "deleteKey" | "checkKey" | "setGeneral"
   | "setPrice" | "resetPrices" | "syncCost" | "listAppKeys" | "setAppKeyId" | "setShortcut" | "forceShortcut"
   | "resetShortcuts" | "setRecordingShortcut" | "readRulebook" | "saveRulebook" | "rulebookFiles" | "openRulebookFile"
-  | "setManageDirty" | "closeManage"
+  | "setManageDirty" | "closeManage" | "skillList" | "skillFiles" | "readSkillFile" | "saveSkillFile"
+  | "setSkillEnabled" | "createSkill" | "deleteSkill" | "revealSkill"
 >;
 
 export function fakeManageApi(): ManageApi {
@@ -21,5 +22,7 @@ export function fakeManageApi(): ManageApi {
     forceShortcut: unused(), resetShortcuts: unused(), setRecordingShortcut: unused(),
     readRulebook: unused(), saveRulebook: unused(), rulebookFiles: unused(), openRulebookFile: unused(),
     setManageDirty: unused(), closeManage: unused(),
+    skillList: unused(), skillFiles: unused(), readSkillFile: unused(), saveSkillFile: unused(),
+    setSkillEnabled: unused(), createSkill: unused(), deleteSkill: unused(), revealSkill: unused(),
   };
 }

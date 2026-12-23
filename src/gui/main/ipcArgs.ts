@@ -269,3 +269,36 @@ export function parseSaveRulebookArgs(args: unknown[]): { text: string; baseVers
   if (typeof baseVersion !== "string" || !RULEBOOK_VERSION_PATTERN.test(baseVersion)) return undefined;
   return { text, baseVersion, force };
 }
+
+/** 스킬 id: 폴더 절대 경로 */
+export function parseSkillIdArg(args: unknown[]): string | undefined {
+  const [id] = args;
+  return typeof id === "string" && isAbsolute(id) ? id : undefined;
+}
+
+/** 파일이 목록에 든 것인지는 처리기가 본다 */
+export function parseReadSkillFileArgs(args: unknown[]): { id: string; file: string } | undefined {
+  const id = parseSkillIdArg(args);
+  const file = args[1];
+  return id !== undefined && isNonEmptyString(file) ? { id, file } : undefined;
+}
+
+export function parseSaveSkillFileArgs(
+  args: unknown[],
+): { id: string; file: string; text: string; baseVersion: string; force: boolean } | undefined {
+  const target = parseReadSkillFileArgs(args);
+  const content = parseSaveRulebookArgs(args.slice(2));
+  return target !== undefined && content !== undefined ? { ...target, ...content } : undefined;
+}
+
+export function parseSetSkillEnabledArgs(args: unknown[]): { id: string; enabled: boolean } | undefined {
+  const id = parseSkillIdArg(args);
+  const enabled = args[1];
+  return id !== undefined && typeof enabled === "boolean" ? { id, enabled } : undefined;
+}
+
+/** 이름·설명 규칙은 처리기가 보고 invalid로 답한다 */
+export function parseCreateSkillArgs(args: unknown[]): { name: string; description: string } | undefined {
+  const [name, description] = args;
+  return typeof name === "string" && typeof description === "string" ? { name, description } : undefined;
+}
